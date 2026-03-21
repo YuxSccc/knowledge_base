@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "personal-knowledge-base"
+version = "0.1.0"
+description = "Personal investment knowledge base ingestion pipeline"
+requires-python = ">=3.10"
+dependencies = [
+  "faster-whisper>=1.1.1",
+  "dateparser>=1.2.0",
+  "httpx>=0.28.1",
+  "qdrant-client>=1.14.2",
+  "rapidfuzz>=3.9.6",
+  "sentence-transformers>=3.0.1",
+]
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]

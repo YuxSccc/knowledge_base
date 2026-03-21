@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+*.so
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+
+# Build / packaging
+build/
+dist/
+*.egg-info/
+
+# Local environments
+.venv/
+venv/
+.env
+
+# Generated knowledge-base data
+data/
+exports/
+
+# Local tool state / credentials
+BBDown.data
+
+# Vendored binary / ad-hoc local artifacts
+BBDown
+*的投稿视频.txt
+*.m4a
+*.aac
+*.mp3
+*.wav
+*.flac
+*.mp4
+
+# Editor / OS noise
+.DS_Store
