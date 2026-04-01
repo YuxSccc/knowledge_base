@@ -23,6 +23,7 @@ exports/
 
 # Local tool state / credentials
 BBDown.data
+.zsxq_credentials.json
 
 # Vendored binary / ad-hoc local artifacts
 BBDown

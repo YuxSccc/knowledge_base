@@ -23,7 +23,11 @@ QUESTION_SHELLS = [
 
 SOURCE_KEYWORDS = {
     "bilibili_video": ["b站", "bilibili", "视频", "up主", "up"],
-    "pdf": ["pdf", "研报", "报告"],
+    "xiaohongshu_live_replay": ["小红书", "xhs", "直播回放", "回放", "录像"],
+    "tencent_meeting_recording": ["腾讯会议", "会议录制", "会议回放", "录制回放"],
+    "pdf_document": ["pdf", "研报", "报告"],
+    "markdown_document": ["markdown", "md"],
+    "text_document": ["txt", "文本", "笔记"],
     "news": ["新闻", "快讯", "简讯"],
 }
 
@@ -32,6 +36,7 @@ KIND_KEYWORDS = {
     "theory": ["理论", "知识点", "原理", "机制", "方法", "教程", "讲解"],
     "prediction": ["预测", "接下来", "下一步", "会不会", "会怎样"],
     "action": ["建议", "操作", "配置", "仓位", "买入", "加仓", "减仓"],
+    "watch": ["关注", "跟踪", "观察", "观测", "留意", "盯住"],
     "risk": ["风险", "失效", "不确定性"],
     "fact": ["热点", "新闻", "发生了什么", "事件", "消息"],
     "overview": ["主要在讲什么", "最近主要在讲什么", "最近讲什么", "概览", "总结"],
@@ -65,7 +70,7 @@ LOW_SIGNAL_TERMS = {
     "一下",
 }
 
-DEFAULT_FALLBACK_UNIT_TYPES = ["transcript_chunk"]
+DEFAULT_FALLBACK_UNIT_TYPES = ["transcript_chunk", "document_chunk"]
 
 _DIGITS = {
     "零": 0,
@@ -179,28 +184,16 @@ def match_creators(query: str, creator_records: list[dict[str, Any]], *, top_n: 
     normalized_query = normalize_for_match(query)
     exact_hits: list[dict[str, Any]] = []
     for creator in creator_records:
-        name = creator["display_name"]
-        normalized_name = normalize_for_match(name)
-        if normalized_name and normalized_name in normalized_query:
-            exact_hits.append(
-                {
-                    "display_name": name,
-                    "creator_id": creator["creator_id"],
-                    "score": 100.0,
-                    "reason": "exact_substring",
-                    "matched_text": name,
-                }
-            )
-            continue
-        for alias in _creator_aliases(name):
+        name = str(creator["display_name"])
+        for alias in _creator_aliases(creator):
             normalized_alias = normalize_for_match(alias)
             if normalized_alias and normalized_alias in normalized_query:
                 exact_hits.append(
                     {
                         "display_name": name,
                         "creator_id": creator["creator_id"],
-                        "score": 96.0,
-                        "reason": "alias_substring",
+                        "score": 100.0 if alias == name else 96.0,
+                        "reason": "exact_substring" if alias == name else "alias_substring",
                         "matched_text": alias,
                     }
                 )
@@ -211,44 +204,75 @@ def match_creators(query: str, creator_records: list[dict[str, Any]], *, top_n: 
     try:
         from rapidfuzz import fuzz, process
 
-        candidates = {creator["display_name"]: creator for creator in creator_records}
+        candidate_pairs: list[tuple[str, dict[str, Any]]] = []
+        seen_aliases: set[str] = set()
+        for creator in creator_records:
+            for alias in _creator_aliases(creator):
+                if alias in seen_aliases:
+                    continue
+                seen_aliases.add(alias)
+                candidate_pairs.append((alias, creator))
+        candidates = {alias: creator for alias, creator in candidate_pairs}
         matches = process.extract(
             query,
             list(candidates.keys()),
             scorer=fuzz.WRatio,
-            limit=top_n,
+            limit=max(top_n * 3, 10),
             score_cutoff=score_cutoff,
         )
-        return [
-            {
-                "display_name": name,
-                "creator_id": candidates[name]["creator_id"],
-                "score": float(score),
-                "reason": "rapidfuzz",
-                "matched_text": name,
-            }
-            for name, score, _ in matches
-        ]
+        deduped: list[dict[str, Any]] = []
+        seen_creator_ids: set[str] = set()
+        for alias, score, _ in matches:
+            creator = candidates[alias]
+            creator_id = str(creator["creator_id"])
+            if creator_id in seen_creator_ids:
+                continue
+            seen_creator_ids.add(creator_id)
+            deduped.append(
+                {
+                    "display_name": creator["display_name"],
+                    "creator_id": creator_id,
+                    "score": float(score),
+                    "reason": "rapidfuzz",
+                    "matched_text": alias,
+                }
+            )
+            if len(deduped) >= top_n:
+                break
+        return deduped
     except ImportError:
         scored: list[dict[str, Any]] = []
         for creator in creator_records:
-            score = SequenceMatcher(None, query, creator["display_name"]).ratio() * 100
-            if score >= score_cutoff:
+            best_score = 0.0
+            best_alias = str(creator["display_name"])
+            for alias in _creator_aliases(creator):
+                score = SequenceMatcher(None, query, alias).ratio() * 100
+                if score > best_score:
+                    best_score = score
+                    best_alias = alias
+            if best_score >= score_cutoff:
                 scored.append(
                     {
                         "display_name": creator["display_name"],
                         "creator_id": creator["creator_id"],
-                        "score": round(score, 2),
+                        "score": round(best_score, 2),
                         "reason": "difflib",
-                        "matched_text": creator["display_name"],
+                        "matched_text": best_alias,
                     }
                 )
         scored.sort(key=lambda item: item["score"], reverse=True)
         return scored[:top_n]
 
 
-def _creator_aliases(display_name: str) -> list[str]:
+def _creator_aliases(creator: dict[str, Any]) -> list[str]:
+    display_name = str(creator.get("display_name") or "")
+    source_native = creator.get("source_native") or {}
     aliases = [display_name]
+    aliases.extend(str(alias or "").strip() for alias in source_native.get("aliases") or [])
+    organization_name = str(source_native.get("organization_name") or "").strip()
+    if organization_name:
+        aliases.append(organization_name)
+    aliases.extend(str(alias or "").strip() for alias in source_native.get("organization_aliases") or [])
     parts = [part.strip() for part in re.split(r"[_\\-\\s/|]+", display_name) if part.strip()]
     for part in parts:
         if len(part) >= 2:

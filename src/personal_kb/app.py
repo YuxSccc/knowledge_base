@@ -1,20 +1,34 @@
 from __future__ import annotations
 
 import logging
+import re
+import shutil
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .bilibili import BilibiliIngestor
 from .config import AppPaths, Settings
 from .db import Database
+from .documents import LocalDocumentIngestor, is_supported_document_path
 from .exporter import Exporter
+from .ingest_common import is_ready_item_status
 from .normalize import NormalizationService
 from .query_parser import SearchRequest, parse_search_request_from_ask
-from .search import SearchService
 from .storage import item_paths
+from .tencent_meeting import TencentMeetingRecordingIngestor, is_tencent_meeting_curl_recipe
+from .xiaohongshu import XiaohongshuReplayIngestor, is_xiaohongshu_replay_url
+from .zsxq import ZsxqIngestor, extract_zsxq_group_id, is_zsxq_group_url
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class UrlRoute:
+    name: str
+    matcher: Callable[[str], bool]
+    handler: Callable[[str], list[dict[str, object]]]
 
 
 class KnowledgeBaseApp:
@@ -25,47 +39,161 @@ class KnowledgeBaseApp:
         self.settings = Settings.from_env(self.root)
         self.db = Database(self.paths.meta_db)
         self.bilibili = BilibiliIngestor(self.root, self.paths, self.settings, self.db)
+        self.documents = LocalDocumentIngestor(self.root, self.paths, self.settings, self.db)
+        self.xiaohongshu = XiaohongshuReplayIngestor(self.root, self.paths, self.settings, self.db)
+        self.tencent_meeting = TencentMeetingRecordingIngestor(self.root, self.paths, self.settings, self.db)
+        self.zsxq = ZsxqIngestor(self.root, self.paths, self.settings, self.db, self.documents)
         self.exporter = Exporter()
         self.normalizer = NormalizationService(root=self.root, paths=self.paths, settings=self.settings, db=self.db)
-        self.search_service = SearchService(paths=self.paths, settings=self.settings, db=self.db)
+        self._search_service = None
+        self._url_routes = [
+            UrlRoute("bilibili_space", self._is_bilibili_space_url, self._add_bilibili_space),
+            UrlRoute("bilibili_video", self._is_bilibili_video_url, self._add_bilibili_video),
+            UrlRoute("xiaohongshu_live_replay", is_xiaohongshu_replay_url, self._add_xiaohongshu_replay),
+            UrlRoute("zsxq_group", is_zsxq_group_url, self._add_zsxq_group),
+        ]
+
+    def add(self, target: str) -> list[dict[str, object]]:
+        if is_tencent_meeting_curl_recipe(target):
+            logger.info("dispatching tencent meeting add from curl recipe")
+            return self.tencent_meeting.add(target)
+        path = self._resolve_existing_local_path(target)
+        if path is not None:
+            if path.is_dir():
+                return self._add_directory(path)
+            return self._add_file(path)
+        return self.add_url(target)
 
     def add_url(self, url: str) -> list[dict[str, object]]:
-        if "space.bilibili.com/" in url:
-            logger.info("dispatching bulk add for creator space %s", url)
-            video_urls = self.bilibili.list_creator_videos(url)
-            results: list[dict[str, object]] = []
-            total = len(video_urls)
-            for index, video_url in enumerate(video_urls, start=1):
-                logger.info("bulk ingest progress %s/%s url=%s", index, total, video_url)
-                try:
-                    batch_results = self.bilibili.add(video_url)
-                    results.extend(batch_results)
-                except Exception as exc:  # noqa: BLE001
-                    logger.exception("bulk ingest failed for url=%s", video_url)
-                    results.append(
-                        {
-                            "source_url": video_url,
-                            "status": "failed",
-                            "error": str(exc),
-                        }
-                    )
-            return results
+        direct = self.db.get_item_by_source_url(url)
+        if direct and is_ready_item_status(direct.get("status")):
+            return [
+                {
+                    "item_id": direct["item_id"],
+                    "title": direct["title"],
+                    "status": "skipped",
+                    "reason": "already_ingested",
+                    "source_url": direct["source_url"],
+                    "group_key": direct["group_key"],
+                }
+            ]
 
-        if "bilibili.com/video/" not in url and "b23.tv/" not in url:
-            raise ValueError(f"unsupported source url: {url}")
-        logger.info("dispatching add_url for %s", url)
+        bilibili_existing = self._existing_bilibili_items_for_url(url)
+        if bilibili_existing:
+            return [
+                {
+                    "item_id": item["item_id"],
+                    "title": item["title"],
+                    "status": "skipped",
+                    "reason": "already_ingested",
+                    "source_url": item["source_url"],
+                    "group_key": item["group_key"],
+                }
+                for item in bilibili_existing
+            ]
+
+        if is_xiaohongshu_replay_url(url):
+            existing = self.xiaohongshu.get_existing_item_for_url(url)
+            if existing:
+                logger.info("short-circuit existing xiaohongshu replay item_id=%s url=%s", existing["item_id"], url)
+                return [
+                    {
+                        "item_id": existing["item_id"],
+                        "title": existing["title"],
+                        "status": "skipped",
+                        "reason": "already_ingested",
+                        "source_url": existing["source_url"],
+                        "group_key": existing["group_key"],
+                    }
+                ]
+
+        for route in self._url_routes:
+            if route.matcher(url):
+                logger.info("dispatching %s add_url for %s", route.name, url)
+                return route.handler(url)
+        raise ValueError(f"unsupported source url: {url}")
+
+    def _add_bilibili_space(self, url: str) -> list[dict[str, object]]:
+        video_urls = self.bilibili.list_creator_videos(url)
+        results: list[dict[str, object]] = []
+        total = len(video_urls)
+        for index, video_url in enumerate(video_urls, start=1):
+            logger.info("bulk ingest progress %s/%s url=%s", index, total, video_url)
+            try:
+                batch_results = self.bilibili.add(video_url)
+                results.extend(batch_results)
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("bulk ingest failed for url=%s", video_url)
+                results.append(
+                    {
+                        "source_url": video_url,
+                        "status": "failed",
+                        "error": str(exc),
+                    }
+                )
+        return results
+
+    def _add_bilibili_video(self, url: str) -> list[dict[str, object]]:
         return self.bilibili.add(url)
+
+    def _add_xiaohongshu_replay(self, url: str) -> list[dict[str, object]]:
+        return self.xiaohongshu.add(url)
+
+    def _add_zsxq_group(self, url: str) -> list[dict[str, object]]:
+        return self.zsxq.add(url)
+
+    def batch_add(self, file_path: Path) -> list[dict[str, Any]]:
+        resolved = file_path.expanduser().resolve()
+        lines = resolved.read_text(encoding="utf-8").splitlines()
+        results: list[dict[str, Any]] = []
+        seen_inputs: set[str] = set()
+        base_dir = resolved.parent
+        for line_no, raw_line in enumerate(lines, start=1):
+            value = raw_line.strip()
+            if not value or value.startswith("#"):
+                continue
+            candidate = self._resolve_batch_value(value, base_dir=base_dir)
+            seen_key = candidate if isinstance(candidate, str) else str(candidate)
+            if seen_key in seen_inputs:
+                results.append(
+                    {
+                        "line": line_no,
+                        "input": value,
+                        "status": "skipped",
+                        "reason": "duplicate_in_batch",
+                    }
+                )
+                continue
+            seen_inputs.add(seen_key)
+            try:
+                batch_results = self.add(candidate if isinstance(candidate, str) else str(candidate))
+                for row in batch_results:
+                    results.append({"line": line_no, "input": value, **row})
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("batch add failed line=%s input=%s", line_no, value)
+                results.append({"line": line_no, "input": value, "status": "failed", "error": str(exc)})
+        return results
+
+    def login_bilibili(self) -> dict[str, Any]:
+        self.bilibili.login()
+        return {"status": "logged_in"}
 
     def list_up_videos(self, space_url: str) -> list[str]:
         return self.bilibili.list_creator_videos(space_url)
 
-    def normalize(self, target: str | None = None) -> list[dict[str, Any]]:
+    def normalize(self, target: str | None = None, *, use_batch: bool = False) -> list[dict[str, Any]]:
         items = self._resolve_items(target)
+        if not items and target is not None:
+            logger.info("normalize target not ingested yet; adding first target=%s", target)
+            self.add(target)
+            items = self._resolve_items(target)
         if not items:
-            return []
+            if target is None:
+                return []
+            raise ValueError(f"no ingested items found for target: {target}")
         for item in items:
             self._ensure_export_assets(item)
-        return self.normalizer.normalize_items(items)
+        return self.normalizer.normalize_items(items, use_batch=use_batch)
 
     def index(self, target: str | None = None) -> list[dict[str, Any]]:
         items = self._resolve_items(target)
@@ -85,6 +213,36 @@ class KnowledgeBaseApp:
         if target is None:
             return self.search_service.delete_index(item_ids=None)
         return self.search_service.delete_index(item_ids=[str(item["item_id"]) for item in items])
+
+    def delete_item(self, target: str | None = None) -> dict[str, Any]:
+        items = self._resolve_items(target)
+        item_ids = [str(item["item_id"]) for item in items]
+        sync_cleanup: dict[str, Any] | None = None
+        if not item_ids:
+            if target is not None and is_zsxq_group_url(target):
+                deleted = self.zsxq.delete_sync_state(target)
+                return {"status": "deleted", "item_ids": [], "count": 0, "sync_cleanup": {"deleted": deleted}}
+            return {"status": "deleted", "item_ids": [], "count": 0}
+        note_result = self.normalizer.delete_notes(item_ids)
+        index_result = self.search_service.delete_index(item_ids=item_ids)
+        removed_dirs: list[str] = []
+        for item_id in item_ids:
+            item_dir = item_paths(self.paths, item_id).item_dir
+            if item_dir.exists():
+                shutil.rmtree(item_dir, ignore_errors=True)
+                removed_dirs.append(str(item_dir))
+        deleted_count = self.db.delete_items(item_ids)
+        if target is not None and is_zsxq_group_url(target):
+            sync_cleanup = {"deleted": self.zsxq.delete_sync_state(target)}
+        return {
+            "status": "deleted",
+            "item_ids": item_ids,
+            "count": deleted_count,
+            "note_cleanup": note_result,
+            "index_cleanup": index_result,
+            "removed_dirs": removed_dirs,
+            "sync_cleanup": sync_cleanup,
+        }
 
     def search(self, request: SearchRequest) -> dict[str, Any]:
         return self.search_service.search(request, base_now=self._base_now())
@@ -116,35 +274,71 @@ class KnowledgeBaseApp:
         )
 
     def _ensure_export_assets(self, item: dict[str, Any]) -> None:
-        if item.get("source_type") != "bilibili_video":
-            return
         paths = item_paths(self.paths, str(item["item_id"]))
         transcript_json_path = paths.extracted_dir / "transcript.json"
         if not transcript_json_path.exists():
             return
-        self.bilibili._ensure_rendered_transcript_files(
-            item,
-            transcript_json_path,
-            paths.extracted_dir / "transcript.md",
-            paths.extracted_dir / "transcript_sparse.md",
-            paths.extracted_dir / "transcript.txt",
-        )
+        if item.get("source_type") == "bilibili_video":
+            self.bilibili.media.ensure_rendered_transcript_files(item, transcript_json_path)
+        elif item.get("source_type") == "xiaohongshu_live_replay":
+            self.xiaohongshu.media.ensure_rendered_transcript_files(item, transcript_json_path)
+        elif item.get("source_type") == "tencent_meeting_recording":
+            self.tencent_meeting.media.ensure_rendered_transcript_files(item, transcript_json_path)
 
     def _resolve_items(self, target: str | None) -> list[dict[str, Any]]:
         if target is None:
             return self.db.list_items()
 
+        path = self._resolve_existing_local_path(target)
+        if path is not None:
+            if path.is_dir():
+                items: list[dict[str, Any]] = []
+                for candidate in sorted(path.rglob("*")):
+                    if not is_supported_document_path(candidate):
+                        continue
+                    canonical_key = self.documents.canonical_key_for_path(candidate)
+                    if not canonical_key:
+                        continue
+                    record = self.db.get_item_by_key(canonical_key)
+                    if not record:
+                        continue
+                    item = self.db.get_item(record["item_id"])
+                    if item:
+                        items.append(item)
+                return items
+            canonical_key = self.documents.canonical_key_for_path(path)
+            if canonical_key:
+                record = self.db.get_item_by_key(canonical_key)
+                if record:
+                    item = self.db.get_item(record["item_id"])
+                    return [item] if item else []
+
         if target.startswith("item_"):
             item = self.db.get_item(target)
             return [item] if item else []
 
-        if "space.bilibili.com/" in target:
+        tencent_meeting_id = self._extract_tencent_meeting_recording_id(target)
+        if tencent_meeting_id:
+            return self.db.list_tencent_meeting_items_by_recording_id(tencent_meeting_id)
+
+        if is_tencent_meeting_curl_recipe(target):
+            canonical_key = self.tencent_meeting.recipe_to_canonical_key(target)
+            record = self.db.get_item_by_key(canonical_key)
+            if record:
+                item = self.db.get_item(record["item_id"])
+                return [item] if item else []
+            return []
+
+        if self._is_bilibili_space_url(target):
             creator = self.db.get_creator_by_source_url(target)
             if not creator:
                 return []
             return self.db.list_items_by_creator_id(creator["creator_id"])
 
-        if "bilibili.com/video/" in target or "b23.tv/" in target:
+        if is_zsxq_group_url(target):
+            return self.db.list_zsxq_items_by_group_id(extract_zsxq_group_id(target))
+
+        if self._is_bilibili_video_url(target):
             inspection = self.bilibili.inspect(target)
             items: list[dict[str, Any]] = []
             for page, _, _ in self.bilibili._select_kept_pages(inspection):
@@ -156,6 +350,17 @@ class KnowledgeBaseApp:
                     items.append(item)
             return items
 
+        if is_xiaohongshu_replay_url(target):
+            direct = self.db.get_item_by_source_url(target)
+            if direct:
+                return [direct]
+            inspection = self.xiaohongshu.inspect(target)
+            record = self.db.get_item_by_key(self.xiaohongshu._canonical_item_key(inspection))
+            if not record:
+                return []
+            item = self.db.get_item(record["item_id"])
+            return [item] if item else []
+
         creator = self.db.get_creator_by_name(target)
         if creator:
             return self.db.list_items_by_creator_id(creator["creator_id"])
@@ -165,3 +370,75 @@ class KnowledgeBaseApp:
 
     def _base_now(self) -> datetime:
         return datetime.now().astimezone()
+
+    def _is_bilibili_space_url(self, url: str) -> bool:
+        return "space.bilibili.com/" in url
+
+    def _is_bilibili_video_url(self, url: str) -> bool:
+        return "bilibili.com/video/" in url or "b23.tv/" in url
+
+    def _existing_bilibili_items_for_url(self, url: str) -> list[dict[str, Any]]:
+        if not self._is_bilibili_video_url(url):
+            return []
+        bvid_match = re.search(r"(BV[0-9A-Za-z]+)", url)
+        aid_match = re.search(r"/video/av(\d+)", url, re.IGNORECASE)
+        items = self.db.list_bilibili_items_by_video_identity(
+            bvid=bvid_match.group(1) if bvid_match else None,
+            aid=aid_match.group(1) if aid_match else None,
+        )
+        return [
+            item
+            for item in items
+            if is_ready_item_status(item.get("status"))
+        ]
+
+    @property
+    def search_service(self):
+        if self._search_service is None:
+            from .search import SearchService
+
+            self._search_service = SearchService(paths=self.paths, settings=self.settings, db=self.db)
+        return self._search_service
+
+    def _resolve_existing_local_path(self, target: str) -> Path | None:
+        candidate = Path(target).expanduser()
+        if not candidate.is_absolute():
+            candidate = (self.root / candidate).resolve()
+        else:
+            candidate = candidate.resolve()
+        if candidate.exists():
+            return candidate
+        return None
+
+    def _resolve_batch_value(self, value: str, *, base_dir: Path) -> str | Path:
+        if "://" in value:
+            return value
+        candidate = Path(value).expanduser()
+        if not candidate.is_absolute():
+            candidate = (base_dir / candidate).resolve()
+        else:
+            candidate = candidate.resolve()
+        return candidate if candidate.exists() else value
+
+    def _extract_tencent_meeting_recording_id(self, target: str) -> str | None:
+        match = re.fullmatch(r"tm:(\d+)", target.strip(), re.IGNORECASE)
+        if not match:
+            return None
+        return match.group(1)
+
+    def _add_directory(self, path: Path) -> list[dict[str, object]]:
+        results: list[dict[str, object]] = []
+        for candidate in sorted(path.rglob("*")):
+            if not candidate.is_file():
+                continue
+            if not is_supported_document_path(candidate):
+                continue
+            for row in self._add_file(candidate):
+                results.append({"input": str(candidate), **row})
+        return results
+
+    def _add_file(self, path: Path) -> list[dict[str, object]]:
+        if is_supported_document_path(path):
+            logger.info("dispatching local document add for %s", path)
+            return self.documents.add(path)
+        raise ValueError(f"unsupported local file: {path}")

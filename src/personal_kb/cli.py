@@ -14,8 +14,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="kb", description="Personal knowledge base CLI")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    add_parser = subparsers.add_parser("add", help="Ingest a supported video URL or Bilibili creator space URL")
-    add_parser.add_argument("url", help="Video URL or Bilibili creator space URL")
+    add_parser = subparsers.add_parser("add", help="Ingest a supported source URL, file, or directory")
+    add_parser.add_argument("target", nargs="?", help="Source URL, local file, local directory, or omit to paste a curl recipe interactively")
+
+    batch_add_parser = subparsers.add_parser("batch-add", help="Read a text file and run kb add for each non-empty line")
+    batch_add_parser.add_argument("file", help="Text file containing one source target per line")
+
+    login_parser = subparsers.add_parser("login-bilibili", help="Run BBDown QR-code login and create/update BBDown.data")
 
     export_parser = subparsers.add_parser("export", help="Export ingested transcript files with readable names")
     export_parser.add_argument("target", help="Creator name, creator space URL, item ID, or supported video URL")
@@ -40,6 +45,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     normalize_parser = subparsers.add_parser("normalize", help="Generate structured_note.json for items")
     normalize_parser.add_argument("target", nargs="?", help="Item ID, video URL, creator name, creator space URL, or omit for all items")
+    normalize_parser.add_argument(
+        "--batch",
+        action="store_true",
+        help="Submit batch-file normalize requests instead of running synchronous chat completions",
+    )
 
     index_parser = subparsers.add_parser("index", help="Build retrieval index for items")
     index_parser.add_argument("target", nargs="?", help="Item ID, video URL, creator name, creator space URL, or omit for all items")
@@ -50,6 +60,9 @@ def build_parser() -> argparse.ArgumentParser:
     delete_index_parser = subparsers.add_parser("delete-index", help="Delete retrieval index entries")
     delete_index_parser.add_argument("target", nargs="?", help="Item ID, video URL, creator name, creator space URL, or omit for all items")
 
+    delete_item_parser = subparsers.add_parser("delete-item", help="Delete item records, files, normalized notes, and index entries")
+    delete_item_parser.add_argument("target", nargs="?", help="Item ID, video URL, creator name, creator space URL, local path, or omit for all items")
+
     search_parser = subparsers.add_parser("search", help="Search indexed retrieval units with structured filters")
     search_parser.add_argument("--creator", help="Creator display name")
     search_parser.add_argument("--from", dest="from_date", help="Inclusive published_at lower bound (ISO 8601)")
@@ -59,7 +72,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--kind",
         action="append",
         default=[],
-        choices=["viewpoint", "theory", "prediction", "action", "risk", "fact", "overview"],
+        choices=["viewpoint", "theory", "prediction", "action", "watch", "risk", "fact", "overview"],
         help="Repeatable retrieval kind filter",
     )
     search_parser.add_argument("--keyword", action="append", default=[], help="Repeatable keyword filter")
@@ -79,6 +92,31 @@ def configure_logging() -> None:
     )
 
 
+def _read_add_target() -> str:
+    if not sys.stdin.isatty():
+        target = sys.stdin.read().strip()
+        if target:
+            return target
+        raise SystemExit("kb add: expected URL or curl recipe on stdin")
+
+    print("粘贴来源链接或 curl，结束请再输入一个空行。", file=sys.stderr)
+    lines: list[str] = []
+    while True:
+        try:
+            line = input()
+        except EOFError:
+            break
+        if not line.strip() and lines:
+            break
+        if not line.strip() and not lines:
+            continue
+        lines.append(line)
+    target = "\n".join(lines).strip()
+    if not target:
+        raise SystemExit("kb add: no input provided")
+    return target
+
+
 def main(argv: list[str] | None = None) -> int:
     configure_logging()
     parser = build_parser()
@@ -87,8 +125,18 @@ def main(argv: list[str] | None = None) -> int:
     app = KnowledgeBaseApp(root)
 
     if args.command == "add":
-        results = app.add_url(args.url)
+        target = args.target or _read_add_target()
+        results = app.add(target)
         print(json.dumps(results, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "batch-add":
+        results = app.batch_add((root / args.file).resolve() if not Path(args.file).is_absolute() else Path(args.file))
+        print(json.dumps(results, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "login-bilibili":
+        print(json.dumps(app.login_bilibili(), ensure_ascii=False, indent=2))
         return 0
 
     if args.command == "export":
@@ -120,7 +168,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "normalize":
-        print(json.dumps(app.normalize(args.target), ensure_ascii=False, indent=2))
+        print(json.dumps(app.normalize(args.target, use_batch=args.batch), ensure_ascii=False, indent=2))
         return 0
 
     if args.command == "index":
@@ -133,6 +181,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "delete-index":
         print(json.dumps(app.delete_index(args.target), ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "delete-item":
+        print(json.dumps(app.delete_item(args.target), ensure_ascii=False, indent=2))
         return 0
 
     if args.command == "search":

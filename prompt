@@ -69,7 +69,8 @@
 - 为大众解释而加入的冗余比喻或口语化重复
 
 如果材料明显偏投资研究，则优先完整保留 theses / predictions / watch_items / risks。
-如果材料明显偏知识讲解或技术讲解，则优先完整保留 knowledge_points / methods。
+如果材料明显偏知识讲解或技术讲解，则优先完整保留 methods，如果在其中夹杂了部分理论可以补充到knowledge_points。
+如果材料明显偏理论讲解或课堂录像，则优先完整保留 knowledge_points
 如果材料只是单纯的观点表达，而没有真正的知识点、方法、预测或观测点，对应字段应为空数组。
 不要为了“平衡结构”去强行补齐其他字段。
 
@@ -84,14 +85,17 @@
 5. summary_bullets 应该是全篇最重要内容的压缩，不是逐段摘要。
 
 以下数量只是上限和常见范围，不是硬性要求：
-- summary_bullets: 1-8 条
-- theses: 2-6 条
+- summary_bullets: 1-12 条
+- theses: 2-8 条
 - knowledge_points: 0-5 条
 - methods: 0-5 条
-- predictions: 0-5 条
-- watch_items: 0-5 条
-- risks: 0-5 条
-- key_facts: 0-8 条
+- predictions: 0-10 条
+- watch_items: 0-10 条
+- risks: 0-8 条
+- key_facts: 0-12 条
+
+这些较高上限主要是为“周报、周会、多市场汇总、多资产列表式点评”准备的，因为这类材料可能天然包含较多并列项目。
+对普通单主题材料，不应为了凑满上限而生成更多条目，仍应优先聚合、去重、保留高价值单元。
 
 ====================
 五、输出结构要求

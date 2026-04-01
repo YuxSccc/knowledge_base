@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import re
 import shutil
@@ -16,7 +17,7 @@ from .config import AppPaths, Settings
 from .db import Database
 from .note_adapter import build_note_units
 from .query_parser import DEFAULT_FALLBACK_UNIT_TYPES, SearchRequest
-from .storage import stable_id
+from .storage import item_paths, stable_id
 from .utils import format_hms, utc_now_iso
 
 logger = logging.getLogger(__name__)
@@ -25,7 +26,8 @@ KIND_TO_UNIT_TYPES = {
     "viewpoint": ["thesis"],
     "theory": ["knowledge_point", "method"],
     "prediction": ["prediction"],
-    "action": ["actionable_idea"],
+    "action": ["prediction"],
+    "watch": ["watch_item"],
     "risk": ["risk"],
     "fact": ["key_fact"],
     "overview": ["item_overview"],
@@ -37,7 +39,7 @@ DEFAULT_PRIMARY_UNIT_TYPES = [
     "knowledge_point",
     "method",
     "prediction",
-    "actionable_idea",
+    "watch_item",
     "risk",
     "key_fact",
 ]
@@ -171,7 +173,8 @@ class SearchService:
         for item in items:
             item_id = str(item["item_id"])
             note = self.db.get_normalized_note(item_id)
-            desired_stages = {"transcript_fallback"}
+            fallback_stage = self._fallback_stage(item)
+            desired_stages = {fallback_stage}
             if note and note.get("status") == "succeeded":
                 desired_stages.add("normalized")
             existing_stages = self.db.get_retrieval_unit_stages(item_id)
@@ -186,7 +189,7 @@ class SearchService:
             units: list[dict[str, Any]] = []
             if note and note.get("status") == "succeeded":
                 units.extend(build_note_units(note["note_json"], item=item, created_at=generated_at))
-            units.extend(self._build_transcript_units(item, created_at=generated_at))
+            units.extend(self._build_fallback_units(item, created_at=generated_at))
             prepared_units = [self._prepare_unit(unit) for unit in units if unit.get("text")]
             self.db.replace_retrieval_units(item_id, prepared_units)
             if prepared_units:
@@ -432,6 +435,46 @@ class SearchService:
             units.append(self._make_chunk_unit(item, creator, published_at, current, chunk_index, created_at))
         return units
 
+    def _build_fallback_units(self, item: dict[str, Any], *, created_at: str) -> list[dict[str, Any]]:
+        if str(item.get("source_type")) in {"bilibili_video", "xiaohongshu_live_replay", "tencent_meeting_recording"}:
+            return self._build_transcript_units(item, created_at=created_at)
+        return self._build_document_units(item, created_at=created_at)
+
+    def _build_document_units(
+        self,
+        item: dict[str, Any],
+        *,
+        created_at: str,
+        chunk_target_chars: int = 1200,
+    ) -> list[dict[str, Any]]:
+        payload_path = item_paths(self.paths, str(item["item_id"])).extracted_dir / "source_text.json"
+        if not payload_path.exists():
+            return []
+        payload = json.loads(payload_path.read_text(encoding="utf-8"))
+        blocks = payload.get("blocks") or []
+        if not blocks:
+            return []
+        creator = str(item.get("creator_name") or "")
+        published_at = str(item.get("source_published_at") or "")
+        units: list[dict[str, Any]] = []
+        current_blocks: list[dict[str, Any]] = []
+        current_chars = 0
+        chunk_index = 0
+        for block in blocks:
+            text = str(block.get("text") or "").strip()
+            if not text:
+                continue
+            current_blocks.append(block)
+            current_chars += len(text)
+            if current_chars >= chunk_target_chars:
+                units.append(self._make_document_unit(item, creator, published_at, current_blocks, chunk_index, created_at))
+                chunk_index += 1
+                current_blocks = []
+                current_chars = 0
+        if current_blocks:
+            units.append(self._make_document_unit(item, creator, published_at, current_blocks, chunk_index, created_at))
+        return units
+
     def _carry_overlap(self, segments: list[dict[str, Any]], overlap_chars: int) -> list[dict[str, Any]]:
         if overlap_chars <= 0 or not segments:
             return []
@@ -477,12 +520,13 @@ class SearchService:
             "text": text,
             "metadata_json": {
                 "content_modes": [],
-                "topics": [],
                 "domains": [],
-                "markets": [],
                 "instruments": [],
                 "entities": [],
-                "time_horizons": [],
+                "time_sensitivity": "unknown",
+                "quality_flags": [],
+                "time_horizon": "",
+                "keywords": [],
                 "evidence_refs": [
                     {
                         "start": format_hms(start_ms / 1000),
@@ -493,6 +537,55 @@ class SearchService:
             "created_at": created_at,
             "updated_at": created_at,
         }
+
+    def _make_document_unit(
+        self,
+        item: dict[str, Any],
+        creator: str,
+        published_at: str,
+        blocks: list[dict[str, Any]],
+        chunk_index: int,
+        created_at: str,
+    ) -> dict[str, Any]:
+        labels = [str(block.get("label") or f"Block {index + 1}") for index, block in enumerate(blocks)]
+        body_parts = [f"[{label}]\n{str(block.get('text') or '').strip()}" for label, block in zip(labels, blocks)]
+        text = (
+            f"标题: {item['title']}\n"
+            f"作者: {creator}\n"
+            f"发布时间: {published_at}\n"
+            f"来源: {item['source_type']}\n"
+            f"正文:\n" + "\n\n".join(body_parts)
+        )
+        return {
+            "unit_id": stable_id("unit", f"{item['item_id']}:doc:{chunk_index:03d}", length=24),
+            "item_id": str(item["item_id"]),
+            "source_stage": "text_fallback",
+            "unit_type": "document_chunk",
+            "creator": creator,
+            "title": str(item["title"]),
+            "source_type": str(item["source_type"]),
+            "source_url": str(item["source_url"]),
+            "published_at": published_at,
+            "text": text,
+            "metadata_json": {
+                "content_modes": [],
+                "domains": [],
+                "instruments": [],
+                "entities": [],
+                "time_sensitivity": "unknown",
+                "quality_flags": [],
+                "time_horizon": "",
+                "keywords": [],
+                "evidence_refs": [{"label": label} for label in labels],
+            },
+            "created_at": created_at,
+            "updated_at": created_at,
+        }
+
+    def _fallback_stage(self, item: dict[str, Any]) -> str:
+        if str(item.get("source_type")) in {"bilibili_video", "xiaohongshu_live_replay", "tencent_meeting_recording"}:
+            return "transcript_fallback"
+        return "text_fallback"
 
     def _qdrant_client(self) -> QdrantClient:
         self.paths.qdrant_dir.mkdir(parents=True, exist_ok=True)

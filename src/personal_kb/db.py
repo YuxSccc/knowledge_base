@@ -166,6 +166,20 @@ class Database:
                 unit_id UNINDEXED,
                 tokenized_text
             );
+
+            CREATE TABLE IF NOT EXISTS sync_states (
+                source_type TEXT NOT NULL,
+                source_key TEXT NOT NULL,
+                source_url TEXT NOT NULL,
+                rule_name TEXT,
+                last_synced_at TEXT,
+                last_successful_cursor TEXT,
+                lookback_days INTEGER NOT NULL,
+                overlap_days INTEGER NOT NULL,
+                state_json TEXT NOT NULL DEFAULT '{}',
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (source_type, source_key)
+            );
             """
         )
         self.conn.commit()
@@ -288,6 +302,88 @@ class Database:
         ).fetchone()
         return _decode_json_fields(row, ("source_native",))
 
+    def get_item_by_source_url(self, source_url: str) -> dict[str, Any] | None:
+        row = self.conn.execute(
+            """
+            SELECT items.*, creators.display_name AS creator_name
+            FROM items
+            LEFT JOIN creators ON creators.creator_id = items.creator_id
+            WHERE items.source_url = ?
+            ORDER BY items.updated_at DESC
+            LIMIT 1
+            """,
+            (source_url,),
+        ).fetchone()
+        return _decode_json_fields(row, ("source_native",))
+
+    def get_sync_state(self, source_type: str, source_key: str) -> dict[str, Any] | None:
+        row = self.conn.execute(
+            """
+            SELECT *
+            FROM sync_states
+            WHERE source_type = ? AND source_key = ?
+            """,
+            (source_type, source_key),
+        ).fetchone()
+        return _decode_json_fields(row, ("state_json",))
+
+    def upsert_sync_state(self, state: dict[str, Any]) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO sync_states (
+                source_type, source_key, source_url, rule_name, last_synced_at,
+                last_successful_cursor, lookback_days, overlap_days, state_json, updated_at
+            ) VALUES (
+                :source_type, :source_key, :source_url, :rule_name, :last_synced_at,
+                :last_successful_cursor, :lookback_days, :overlap_days, :state_json, :updated_at
+            )
+            ON CONFLICT(source_type, source_key) DO UPDATE SET
+                source_url = excluded.source_url,
+                rule_name = excluded.rule_name,
+                last_synced_at = excluded.last_synced_at,
+                last_successful_cursor = excluded.last_successful_cursor,
+                lookback_days = excluded.lookback_days,
+                overlap_days = excluded.overlap_days,
+                state_json = excluded.state_json,
+                updated_at = excluded.updated_at
+            """,
+            {**state, "state_json": _json_text(state.get("state_json", {}))},
+        )
+        self.conn.commit()
+
+    def delete_sync_state(self, source_type: str, source_key: str) -> int:
+        cursor = self.conn.execute(
+            "DELETE FROM sync_states WHERE source_type = ? AND source_key = ?",
+            (source_type, source_key),
+        )
+        self.conn.commit()
+        return int(cursor.rowcount or 0)
+
+    def get_item_by_asset_sha256(
+        self,
+        sha256: str,
+        *,
+        asset_types: Iterable[str] | None = None,
+    ) -> dict[str, Any] | None:
+        sql = """
+            SELECT items.*, creators.display_name AS creator_name
+            FROM assets
+            JOIN items ON items.item_id = assets.item_id
+            LEFT JOIN creators ON creators.creator_id = items.creator_id
+            WHERE assets.sha256 = ?
+        """
+        params: list[Any] = [sha256]
+        if asset_types is not None:
+            asset_types = list(asset_types)
+            if not asset_types:
+                return None
+            placeholders = ", ".join("?" for _ in asset_types)
+            sql += f" AND assets.asset_type IN ({placeholders})"
+            params.extend(asset_types)
+        sql += " ORDER BY items.updated_at DESC LIMIT 1"
+        row = self.conn.execute(sql, params).fetchone()
+        return _decode_json_fields(row, ("source_native",))
+
     def list_items(self) -> list[dict[str, Any]]:
         rows = self.conn.execute(
             """
@@ -309,6 +405,87 @@ class Database:
             ORDER BY items.source_published_at DESC, items.sequence_no ASC, items.title ASC
             """,
             (creator_id,),
+        ).fetchall()
+        return [_decode_json_fields(row, ("source_native",)) for row in rows]
+
+    def list_bilibili_items_by_video_identity(self, *, bvid: str | None, aid: str | None) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if bvid:
+            clauses.append("json_extract(items.source_native, '$.bvid') = ?")
+            params.append(bvid)
+        if aid:
+            clauses.append("json_extract(items.source_native, '$.aid') = ?")
+            params.append(aid)
+        if not clauses:
+            return []
+        sql = f"""
+            SELECT items.*, creators.display_name AS creator_name
+            FROM items
+            LEFT JOIN creators ON creators.creator_id = items.creator_id
+            WHERE items.source_type = 'bilibili_video'
+              AND ({' OR '.join(clauses)})
+            ORDER BY items.sequence_no ASC, items.title ASC
+        """
+        rows = self.conn.execute(sql, params).fetchall()
+        return [_decode_json_fields(row, ("source_native",)) for row in rows]
+
+    def get_zsxq_item_by_topic_id(self, topic_id: str) -> dict[str, Any] | None:
+        row = self.conn.execute(
+            """
+            SELECT items.*, creators.display_name AS creator_name
+            FROM items
+            LEFT JOIN creators ON creators.creator_id = items.creator_id
+            WHERE json_extract(items.source_native, '$.platform') = 'zsxq'
+              AND json_extract(items.source_native, '$.topic_id') = ?
+            ORDER BY items.updated_at DESC
+            LIMIT 1
+            """,
+            (topic_id,),
+        ).fetchone()
+        return _decode_json_fields(row, ("source_native",))
+
+    def get_zsxq_item_by_file_id(self, file_id: str) -> dict[str, Any] | None:
+        row = self.conn.execute(
+            """
+            SELECT items.*, creators.display_name AS creator_name
+            FROM items
+            LEFT JOIN creators ON creators.creator_id = items.creator_id
+            WHERE json_extract(items.source_native, '$.platform') = 'zsxq'
+              AND json_extract(items.source_native, '$.file_id') = ?
+            ORDER BY items.updated_at DESC
+            LIMIT 1
+            """,
+            (file_id,),
+        ).fetchone()
+        return _decode_json_fields(row, ("source_native",))
+
+    def list_zsxq_items_by_group_id(self, group_id: str) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            """
+            SELECT items.*, creators.display_name AS creator_name
+            FROM items
+            LEFT JOIN creators ON creators.creator_id = items.creator_id
+            WHERE json_extract(items.source_native, '$.platform') = 'zsxq'
+              AND json_extract(items.source_native, '$.group_id') = ?
+            ORDER BY items.source_published_at DESC, items.title ASC
+            """,
+            (group_id,),
+        ).fetchall()
+        return [_decode_json_fields(row, ("source_native",)) for row in rows]
+
+    def list_tencent_meeting_items_by_recording_id(self, recording_id: str) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            """
+            SELECT items.*, creators.display_name AS creator_name
+            FROM items
+            LEFT JOIN creators ON creators.creator_id = items.creator_id
+            WHERE items.source_type = 'tencent_meeting_recording'
+              AND json_extract(items.source_native, '$.platform') = 'tencent_meeting'
+              AND json_extract(items.source_native, '$.recording_id') = ?
+            ORDER BY items.source_published_at DESC, items.title ASC
+            """,
+            (recording_id,),
         ).fetchall()
         return [_decode_json_fields(row, ("source_native",)) for row in rows]
 
@@ -464,6 +641,28 @@ class Database:
     def delete_normalized_note(self, item_id: str) -> None:
         self.conn.execute("DELETE FROM normalized_notes WHERE item_id = ?", (item_id,))
         self.conn.commit()
+
+    def delete_items(self, item_ids: Iterable[str]) -> int:
+        item_ids = [str(item_id) for item_id in item_ids]
+        if not item_ids:
+            return 0
+        placeholders = ", ".join("?" for _ in item_ids)
+        cursor = self.conn.execute(
+            f"DELETE FROM items WHERE item_id IN ({placeholders})",
+            item_ids,
+        )
+        self.conn.execute(
+            """
+            DELETE FROM creators
+            WHERE creator_id NOT IN (
+                SELECT DISTINCT creator_id
+                FROM items
+                WHERE creator_id IS NOT NULL
+            )
+            """
+        )
+        self.conn.commit()
+        return int(cursor.rowcount or 0)
 
     def get_retrieval_unit_stages(self, item_id: str) -> set[str]:
         rows = self.conn.execute(

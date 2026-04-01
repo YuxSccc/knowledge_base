@@ -6,47 +6,71 @@ from .storage import stable_id
 
 TOP_LEVEL_LIST_FIELDS = (
     "content_modes",
-    "topics",
-    "domains",
-    "markets",
-    "instruments",
-    "entities",
-    "time_horizons",
     "summary_bullets",
-    "key_facts",
-    "keywords",
     "quality_flags",
-    "omitted_low_value_content",
 )
 
-UNIT_LIST_FIELDS = {
-    "knowledge_points": (
-        "conditions",
-        "limitations",
-        "evidence_refs",
-    ),
-    "theses": (
-        "markets",
-        "instruments",
-        "evidence_refs",
-    ),
-    "methods": (
-        "mechanism_or_steps",
-        "use_cases",
-        "limitations",
-        "evidence_refs",
-    ),
-    "predictions": (
-        "evidence_refs",
-    ),
-    "actionable_ideas": (
-        "constraints",
-        "evidence_refs",
-    ),
-    "risks": (
-        "evidence_refs",
-    ),
+UNIT_SCHEMAS: dict[str, dict[str, tuple[str, ...]]] = {
+    "knowledge_points": {
+        "required_string_fields": ("concept", "explanation"),
+        "string_fields": ("concept", "explanation", "why_it_matters", "time_horizon"),
+        "list_fields": ("domains", "instruments", "entities", "keywords", "evidence_refs"),
+    },
+    "theses": {
+        "required_string_fields": ("statement",),
+        "string_fields": ("statement", "logic", "time_horizon", "confidence"),
+        "list_fields": ("domains", "instruments", "entities", "keywords", "evidence_refs"),
+    },
+    "methods": {
+        "required_string_fields": ("name",),
+        "string_fields": ("name", "time_horizon"),
+        "list_fields": (
+            "mechanism_or_steps",
+            "use_cases",
+            "domains",
+            "instruments",
+            "entities",
+            "keywords",
+            "evidence_refs",
+        ),
+    },
+    "predictions": {
+        "required_string_fields": ("statement",),
+        "string_fields": (
+            "statement",
+            "target_instrument",
+            "direction",
+            "target_level",
+            "time_window",
+            "logic",
+            "time_horizon",
+            "confidence",
+        ),
+        "list_fields": ("domains", "instruments", "entities", "keywords", "evidence_refs"),
+    },
+    "watch_items": {
+        "required_string_fields": ("statement",),
+        "string_fields": ("statement", "why_watch", "trigger_or_date", "time_horizon"),
+        "list_fields": ("domains", "instruments", "entities", "keywords", "evidence_refs"),
+    },
+    "risks": {
+        "required_string_fields": ("statement",),
+        "string_fields": ("statement", "type", "time_horizon"),
+        "list_fields": ("domains", "instruments", "entities", "keywords", "evidence_refs"),
+    },
+    "key_facts": {
+        "required_string_fields": ("statement",),
+        "string_fields": ("statement", "time_horizon"),
+        "list_fields": ("domains", "instruments", "entities", "keywords", "evidence_refs"),
+    },
 }
+
+
+def _as_string(value: Any, *, default: str = "") -> str:
+    if value is None:
+        return default
+    text = str(value).strip()
+    return text or default
 
 
 def _as_string_list(value: Any) -> list[str]:
@@ -69,84 +93,63 @@ def _as_dict_list(value: Any) -> list[dict[str, Any]]:
 
 
 def canonicalize_structured_note(payload: dict[str, Any], *, item: dict[str, Any], generated_at: str) -> dict[str, Any]:
-    note: dict[str, Any] = {}
-    note["content_modes"] = _as_string_list(payload.get("content_modes"))
-    note["creator"] = str(item.get("creator_name") or payload.get("creator") or "")
-    note["title"] = str(item.get("title") or payload.get("title") or "")
-    note["source_type"] = str(item.get("source_type") or payload.get("source_type") or "")
-    note["source_url"] = str(item.get("source_url") or payload.get("source_url") or "")
-    note["published_at"] = str(item.get("source_published_at") or payload.get("published_at") or "")
-    note["analysis_as_of"] = str(payload.get("analysis_as_of") or generated_at)
-    note["topics"] = _as_string_list(payload.get("topics"))
-    note["domains"] = _as_string_list(payload.get("domains"))
-    note["markets"] = _as_string_list(payload.get("markets"))
-    note["instruments"] = _as_string_list(payload.get("instruments"))
-    note["entities"] = _as_string_list(payload.get("entities"))
-    note["time_horizons"] = _as_string_list(payload.get("time_horizons"))
-    note["time_sensitivity"] = str(payload.get("time_sensitivity") or "unknown")
+    note: dict[str, Any] = {
+        "creator": _as_string(item.get("creator_name")),
+        "title": _as_string(item.get("title")),
+        "source_type": _as_string(item.get("source_type")),
+        "source_url": _as_string(item.get("source_url")),
+        "published_at": _as_string(item.get("source_published_at")),
+        "generated_at": generated_at,
+        "time_sensitivity": _as_string(payload.get("time_sensitivity"), default="unknown"),
+    }
     for field in TOP_LEVEL_LIST_FIELDS:
-        if field in note:
-            continue
         note[field] = _as_string_list(payload.get(field))
-
-    note["knowledge_points"] = _canonicalize_objects(payload.get("knowledge_points"), "knowledge_points")
-    note["theses"] = _canonicalize_objects(payload.get("theses"), "theses")
-    note["methods"] = _canonicalize_objects(payload.get("methods"), "methods")
-    note["predictions"] = _canonicalize_objects(payload.get("predictions"), "predictions")
-    note["actionable_ideas"] = _canonicalize_objects(payload.get("actionable_ideas"), "actionable_ideas")
-    note["risks"] = _canonicalize_objects(payload.get("risks"), "risks")
-    note["key_facts"] = _canonicalize_key_facts(payload.get("key_facts"))
+    for field_name in UNIT_SCHEMAS:
+        note[field_name] = _canonicalize_objects(payload.get(field_name), field_name)
     return note
 
 
 def _canonicalize_objects(value: Any, field_name: str) -> list[dict[str, Any]]:
     rows = _as_dict_list(value)
-    list_fields = UNIT_LIST_FIELDS.get(field_name, ())
+    schema = UNIT_SCHEMAS[field_name]
+    required_string_fields = schema["required_string_fields"]
+    string_fields = schema["string_fields"]
+    list_fields = schema["list_fields"]
     normalized: list[dict[str, Any]] = []
     for row in rows:
-        item = dict(row)
-        for key, raw_value in list(item.items()):
-            if raw_value is None:
-                item[key] = ""
-            elif isinstance(raw_value, (str, int, float, bool)):
-                item[key] = raw_value
+        item: dict[str, Any] = {}
+        for key in string_fields:
+            if key == "confidence":
+                item[key] = _as_string(row.get(key), default="unknown")
+            else:
+                item[key] = _as_string(row.get(key))
         for key in list_fields:
-            item[key] = _as_string_list(item.get(key))
-        normalized.append(item)
+            item[key] = _as_string_list(row.get(key))
+        if _row_has_content(item, required_string_fields=required_string_fields):
+            normalized.append(item)
     return normalized
 
 
-def _canonicalize_key_facts(value: Any) -> list[str]:
-    result: list[str] = []
-    if not isinstance(value, list):
-        return result
-    for entry in value:
-        if isinstance(entry, str):
-            text = entry.strip()
-        elif isinstance(entry, dict):
-            text = (
-                str(entry.get("statement") or entry.get("fact") or entry.get("text") or "")
-            ).strip()
-        else:
-            text = ""
-        if text and text not in result:
-            result.append(text)
-    return result
+def _row_has_content(
+    row: dict[str, Any],
+    *,
+    required_string_fields: tuple[str, ...],
+) -> bool:
+    for key in required_string_fields:
+        value = row.get(key)
+        if isinstance(value, list) and _as_string_list(value):
+            return True
+        if _as_string(value):
+            return True
+    return False
 
 
 def build_note_units(note: dict[str, Any], *, item: dict[str, Any], created_at: str) -> list[dict[str, Any]]:
     units: list[dict[str, Any]] = []
-    base_metadata = {
-        "content_modes": note.get("content_modes", []),
-        "topics": note.get("topics", []),
-        "domains": note.get("domains", []),
-        "markets": note.get("markets", []),
-        "instruments": note.get("instruments", []),
-        "entities": note.get("entities", []),
-        "time_horizons": note.get("time_horizons", []),
-        "time_sensitivity": note.get("time_sensitivity", "unknown"),
-        "keywords": note.get("keywords", []),
-        "quality_flags": note.get("quality_flags", []),
+    common_metadata = {
+        "content_modes": _as_string_list(note.get("content_modes")),
+        "time_sensitivity": _as_string(note.get("time_sensitivity"), default="unknown"),
+        "quality_flags": _as_string_list(note.get("quality_flags")),
     }
 
     overview_lines = _overview_lines(note)
@@ -158,7 +161,15 @@ def build_note_units(note: dict[str, Any], *, item: dict[str, Any], created_at: 
                 source_stage="normalized",
                 raw_key=f"{item['item_id']}:item_overview",
                 text="\n".join(overview_lines),
-                metadata_json={**base_metadata, "evidence_refs": []},
+                metadata_json={
+                    **common_metadata,
+                    "domains": [],
+                    "instruments": [],
+                    "entities": [],
+                    "time_horizon": "",
+                    "keywords": [],
+                    "evidence_refs": [],
+                },
                 created_at=created_at,
             )
         )
@@ -167,7 +178,7 @@ def build_note_units(note: dict[str, Any], *, item: dict[str, Any], created_at: 
         text = "\n".join(
             line
             for line in [
-                f"结论: {row.get('statement', '')}".strip(),
+                f"观点: {row.get('statement', '')}".strip(),
                 f"逻辑: {row.get('logic', '')}".strip(),
                 f"时间尺度: {row.get('time_horizon', '')}".strip(),
                 f"置信度: {row.get('confidence', '')}".strip(),
@@ -179,17 +190,9 @@ def build_note_units(note: dict[str, Any], *, item: dict[str, Any], created_at: 
                 item=item,
                 unit_type="thesis",
                 source_stage="normalized",
-                raw_key=f"{item['item_id']}:thesis:{row.get('thesis_id') or row.get('statement')}",
+                raw_key=f"{item['item_id']}:thesis:{row.get('statement')}",
                 text=text,
-                metadata_json={
-                    **base_metadata,
-                    "markets": _merge_lists(base_metadata["markets"], row.get("markets")),
-                    "instruments": _merge_lists(base_metadata["instruments"], row.get("instruments")),
-                    "time_horizon": str(row.get("time_horizon") or ""),
-                    "confidence": str(row.get("confidence") or "unknown"),
-                    "source_mode": str(row.get("source_mode") or ""),
-                    "evidence_refs": _as_string_list(row.get("evidence_refs")),
-                },
+                metadata_json=_unit_metadata(common_metadata, row, extra={"confidence": _as_string(row.get("confidence"), default="unknown")}),
                 created_at=created_at,
             )
         )
@@ -198,11 +201,9 @@ def build_note_units(note: dict[str, Any], *, item: dict[str, Any], created_at: 
         text = "\n".join(
             line
             for line in [
-                f"概念: {row.get('concept', '')}".strip(),
+                f"知识点: {row.get('concept', '')}".strip(),
                 f"解释: {row.get('explanation', '')}".strip(),
                 f"意义: {row.get('why_it_matters', '')}".strip(),
-                f"条件: {'；'.join(_as_string_list(row.get('conditions')))}".strip(),
-                f"限制: {'；'.join(_as_string_list(row.get('limitations')))}".strip(),
             ]
             if line.split(": ", 1)[-1]
         )
@@ -211,9 +212,9 @@ def build_note_units(note: dict[str, Any], *, item: dict[str, Any], created_at: 
                 item=item,
                 unit_type="knowledge_point",
                 source_stage="normalized",
-                raw_key=f"{item['item_id']}:knowledge_point:{row.get('point_id') or row.get('concept')}",
+                raw_key=f"{item['item_id']}:knowledge_point:{row.get('concept')}",
                 text=text,
-                metadata_json={**base_metadata, "evidence_refs": _as_string_list(row.get("evidence_refs"))},
+                metadata_json=_unit_metadata(common_metadata, row),
                 created_at=created_at,
             )
         )
@@ -225,7 +226,7 @@ def build_note_units(note: dict[str, Any], *, item: dict[str, Any], created_at: 
                 f"方法: {row.get('name', '')}".strip(),
                 f"步骤/机制: {'；'.join(_as_string_list(row.get('mechanism_or_steps')))}".strip(),
                 f"适用场景: {'；'.join(_as_string_list(row.get('use_cases')))}".strip(),
-                f"限制: {'；'.join(_as_string_list(row.get('limitations')))}".strip(),
+                f"时间尺度: {row.get('time_horizon', '')}".strip(),
             ]
             if line.split(": ", 1)[-1]
         )
@@ -234,9 +235,9 @@ def build_note_units(note: dict[str, Any], *, item: dict[str, Any], created_at: 
                 item=item,
                 unit_type="method",
                 source_stage="normalized",
-                raw_key=f"{item['item_id']}:method:{row.get('method_id') or row.get('name')}",
+                raw_key=f"{item['item_id']}:method:{row.get('name')}",
                 text=text,
-                metadata_json={**base_metadata, "evidence_refs": _as_string_list(row.get("evidence_refs"))},
+                metadata_json=_unit_metadata(common_metadata, row),
                 created_at=created_at,
             )
         )
@@ -246,11 +247,12 @@ def build_note_units(note: dict[str, Any], *, item: dict[str, Any], created_at: 
             line
             for line in [
                 f"预测: {row.get('statement', '')}".strip(),
-                f"目标: {row.get('target', '')}".strip(),
+                f"标的: {row.get('target_instrument', '')}".strip(),
                 f"方向: {row.get('direction', '')}".strip(),
+                f"目标位: {row.get('target_level', '')}".strip(),
                 f"时间窗口: {row.get('time_window', '')}".strip(),
-                f"触发条件: {row.get('trigger', '')}".strip(),
-                f"失效条件: {row.get('invalidator', '')}".strip(),
+                f"逻辑: {row.get('logic', '')}".strip(),
+                f"时间尺度: {row.get('time_horizon', '')}".strip(),
                 f"置信度: {row.get('confidence', '')}".strip(),
             ]
             if line.split(": ", 1)[-1]
@@ -260,39 +262,46 @@ def build_note_units(note: dict[str, Any], *, item: dict[str, Any], created_at: 
                 item=item,
                 unit_type="prediction",
                 source_stage="normalized",
-                raw_key=f"{item['item_id']}:prediction:{row.get('prediction_id') or row.get('statement')}",
+                raw_key=f"{item['item_id']}:prediction:{row.get('statement')}",
                 text=text,
-                metadata_json={
-                    **base_metadata,
-                    "prediction_type": str(row.get("prediction_type") or ""),
-                    "target": str(row.get("target") or ""),
-                    "direction": str(row.get("direction") or ""),
-                    "time_window": str(row.get("time_window") or ""),
-                    "confidence": str(row.get("confidence") or "unknown"),
-                    "evidence_refs": _as_string_list(row.get("evidence_refs")),
-                },
+                metadata_json=_unit_metadata(
+                    common_metadata,
+                    row,
+                    extra={
+                        "target_instrument": _as_string(row.get("target_instrument")),
+                        "direction": _as_string(row.get("direction")),
+                        "target_level": _as_string(row.get("target_level")),
+                        "time_window": _as_string(row.get("time_window")),
+                        "confidence": _as_string(row.get("confidence"), default="unknown"),
+                    },
+                ),
                 created_at=created_at,
             )
         )
 
-    for row in note.get("actionable_ideas", []):
+    for row in note.get("watch_items", []):
         text = "\n".join(
             line
             for line in [
-                f"行动想法: {row.get('statement', '')}".strip(),
-                f"适用条件: {row.get('applicability', '')}".strip(),
-                f"约束: {'；'.join(_as_string_list(row.get('constraints')))}".strip(),
+                f"观测点: {row.get('statement', '')}".strip(),
+                f"关注原因: {row.get('why_watch', '')}".strip(),
+                f"触发/时间: {row.get('trigger_or_date', '')}".strip(),
+                f"时间尺度: {row.get('time_horizon', '')}".strip(),
             ]
             if line.split(": ", 1)[-1]
         )
         units.append(
             _make_unit(
                 item=item,
-                unit_type="actionable_idea",
+                unit_type="watch_item",
                 source_stage="normalized",
-                raw_key=f"{item['item_id']}:action:{row.get('idea_id') or row.get('statement')}",
+                raw_key=f"{item['item_id']}:watch_item:{row.get('statement')}",
                 text=text,
-                metadata_json={**base_metadata, "evidence_refs": _as_string_list(row.get("evidence_refs"))},
+                metadata_json=_unit_metadata(
+                    common_metadata,
+                    row,
+                    extra={"trigger_or_date": _as_string(row.get("trigger_or_date"))},
+                ),
                 created_at=created_at,
             )
         )
@@ -303,6 +312,7 @@ def build_note_units(note: dict[str, Any], *, item: dict[str, Any], created_at: 
             for line in [
                 f"风险: {row.get('statement', '')}".strip(),
                 f"类型: {row.get('type', '')}".strip(),
+                f"时间尺度: {row.get('time_horizon', '')}".strip(),
             ]
             if line.split(": ", 1)[-1]
         )
@@ -311,26 +321,34 @@ def build_note_units(note: dict[str, Any], *, item: dict[str, Any], created_at: 
                 item=item,
                 unit_type="risk",
                 source_stage="normalized",
-                raw_key=f"{item['item_id']}:risk:{row.get('risk_id') or row.get('statement')}",
+                raw_key=f"{item['item_id']}:risk:{row.get('statement')}",
                 text=text,
-                metadata_json={
-                    **base_metadata,
-                    "risk_type": str(row.get("type") or ""),
-                    "evidence_refs": _as_string_list(row.get("evidence_refs")),
-                },
+                metadata_json=_unit_metadata(
+                    common_metadata,
+                    row,
+                    extra={"risk_type": _as_string(row.get("type"))},
+                ),
                 created_at=created_at,
             )
         )
 
-    for index, fact in enumerate(note.get("key_facts", []), start=1):
+    for row in note.get("key_facts", []):
+        text = "\n".join(
+            line
+            for line in [
+                f"事实: {row.get('statement', '')}".strip(),
+                f"时间尺度: {row.get('time_horizon', '')}".strip(),
+            ]
+            if line.split(": ", 1)[-1]
+        )
         units.append(
             _make_unit(
                 item=item,
                 unit_type="key_fact",
                 source_stage="normalized",
-                raw_key=f"{item['item_id']}:fact:{index}",
-                text=f"事实: {fact}",
-                metadata_json={**base_metadata, "evidence_refs": []},
+                raw_key=f"{item['item_id']}:key_fact:{row.get('statement')}",
+                text=text,
+                metadata_json=_unit_metadata(common_metadata, row),
                 created_at=created_at,
             )
         )
@@ -342,24 +360,26 @@ def _overview_lines(note: dict[str, Any]) -> list[str]:
     bullets = _as_string_list(note.get("summary_bullets"))
     if not bullets:
         bullets = [
-            str(row.get("statement") or "").strip()
+            _as_string(row.get("statement"))
             for row in note.get("theses", [])[:3]
-            if str(row.get("statement") or "").strip()
+            if _as_string(row.get("statement"))
         ]
-    lines = []
-    if bullets:
-        lines.append("核心摘要:")
-        lines.extend(f"- {bullet}" for bullet in bullets[:8])
-    return lines
+    return [f"- {bullet}" for bullet in bullets[:8]]
 
 
-def _merge_lists(*values: Any) -> list[str]:
-    merged: list[str] = []
-    for value in values:
-        for item in _as_string_list(value):
-            if item not in merged:
-                merged.append(item)
-    return merged
+def _unit_metadata(common_metadata: dict[str, Any], row: dict[str, Any], extra: dict[str, Any] | None = None) -> dict[str, Any]:
+    payload = {
+        **common_metadata,
+        "domains": _as_string_list(row.get("domains")),
+        "instruments": _as_string_list(row.get("instruments")),
+        "entities": _as_string_list(row.get("entities")),
+        "time_horizon": _as_string(row.get("time_horizon")),
+        "keywords": _as_string_list(row.get("keywords")),
+        "evidence_refs": _as_string_list(row.get("evidence_refs")),
+    }
+    if extra:
+        payload.update(extra)
+    return payload
 
 
 def _make_unit(
@@ -372,16 +392,19 @@ def _make_unit(
     metadata_json: dict[str, Any],
     created_at: str,
 ) -> dict[str, Any]:
-    creator = str(item.get("creator_name") or "")
-    title = str(item.get("title") or "")
-    header = [
-        f"标题: {title}",
-        f"作者: {creator}",
-        f"发布时间: {item.get('source_published_at') or ''}",
-        f"类型: {unit_type}",
-        text.strip(),
-    ]
-    body = "\n".join(line for line in header if line.strip())
+    creator = _as_string(item.get("creator_name"))
+    title = _as_string(item.get("title"))
+    body = "\n".join(
+        line
+        for line in [
+            f"标题: {title}",
+            f"作者: {creator}",
+            f"发布时间: {_as_string(item.get('source_published_at'))}",
+            f"类型: {unit_type}",
+            text.strip(),
+        ]
+        if line.strip()
+    )
     return {
         "unit_id": stable_id("unit", raw_key, length=24),
         "item_id": str(item["item_id"]),
@@ -389,9 +412,9 @@ def _make_unit(
         "unit_type": unit_type,
         "creator": creator,
         "title": title,
-        "source_type": str(item.get("source_type") or ""),
-        "source_url": str(item.get("source_url") or ""),
-        "published_at": str(item.get("source_published_at") or ""),
+        "source_type": _as_string(item.get("source_type")),
+        "source_url": _as_string(item.get("source_url")),
+        "published_at": _as_string(item.get("source_published_at")),
         "text": body,
         "metadata_json": metadata_json,
         "created_at": created_at,

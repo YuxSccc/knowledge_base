@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import json
 import logging
-import mimetypes
+import platform
 import re
 import shutil
 import urllib.error
 import urllib.request
+import zipfile
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -14,7 +15,9 @@ from typing import Any
 
 from .config import AppPaths, Settings
 from .db import Database
-from .storage import item_paths, rel_path, sha256_file, stable_id, write_json
+from .ingest_common import build_creator_native, build_source_native, upsert_creator_record
+from .media_common import MediaItemPipeline
+from .storage import item_paths, stable_id, write_json
 from .transcription import Transcriber
 from .utils import parse_duration_to_seconds, run_command, tmpdir, utc_now_iso
 
@@ -28,6 +31,7 @@ VARIANT_PATTERNS = [
 ]
 
 logger = logging.getLogger(__name__)
+DEFAULT_BBDOWN_RELEASE_API = "https://api.github.com/repos/nilaoda/BBDown/releases/latest"
 
 
 @dataclass
@@ -62,6 +66,13 @@ class BilibiliIngestor:
         self.settings = settings
         self.db = db
         self.transcriber = Transcriber(settings)
+        self.media = MediaItemPipeline(
+            root=root,
+            paths=paths,
+            settings=settings,
+            db=db,
+            transcriber=self.transcriber,
+        )
 
     def add(self, url: str) -> list[dict[str, Any]]:
         logger.info("ingesting bilibili url=%s", url)
@@ -83,7 +94,7 @@ class BilibiliIngestor:
     def inspect(self, url: str) -> VideoInspection:
         logger.info("running BBDown inspect for %s", url)
         bbdown = run_command(
-            [str(self.settings.bbdown_path), "-info", "--show-all", url],
+            [str(self._bbdown_binary()), "-info", "--show-all", url],
             cwd=self.root,
         )
         info = self._parse_bbdown_info(url, bbdown.stdout)
@@ -147,7 +158,7 @@ class BilibiliIngestor:
             temp_dir = Path(temp_root)
             result = run_command(
                 [
-                    str(self.settings.bbdown_path),
+                    str(self._bbdown_binary()),
                     "-info",
                     "--work-dir",
                     str(temp_dir),
@@ -173,6 +184,15 @@ class BilibiliIngestor:
             ]
         logger.info("listed %s video urls for %s", len(lines), space_url)
         return lines
+
+    def login(self) -> None:
+        import subprocess
+
+        bbdown = self._bbdown_binary()
+        logger.info("starting BBDown QR login with binary=%s", bbdown)
+        completed = subprocess.run([str(bbdown), "login"], cwd=str(self.root))
+        if completed.returncode != 0:
+            raise RuntimeError(f"BBDown login failed with exit code {completed.returncode}")
 
     def _parse_bbdown_info(self, url: str, stdout: str) -> dict[str, Any]:
         aid = None
@@ -243,26 +263,22 @@ class BilibiliIngestor:
         if not inspection.creator_name and not inspection.up_url:
             return None
         creator_key = f"bilibili:creator:{inspection.up_mid or inspection.up_url}"
-        existing = self.db.get_creator_by_key(creator_key)
-        creator_id = existing["creator_id"] if existing else stable_id("creator", creator_key)
-        now = utc_now_iso()
-        self.db.upsert_creator(
-            {
-                "creator_id": creator_id,
-                "source_type": "bilibili_creator",
-                "canonical_key": creator_key,
-                "display_name": inspection.creator_name or inspection.up_url.rsplit("/", 1)[-1],
-                "source_url": inspection.up_url,
-                "source_native": {
-                    "platform": "bilibili",
+        display_name = inspection.creator_name or inspection.up_url.rsplit("/", 1)[-1]
+        return upsert_creator_record(
+            self.db,
+            creator_key=creator_key,
+            source_type="bilibili_creator",
+            display_name=display_name,
+            source_url=inspection.up_url,
+            source_native=build_creator_native(
+                "bilibili",
+                display_name=display_name,
+                extra={
                     "up_mid": inspection.up_mid,
                     "up_url": inspection.up_url,
                 },
-                "created_at": existing["created_at"] if existing else now,
-                "updated_at": now,
-            }
+            ),
         )
-        return creator_id
 
     def _select_kept_pages(
         self,
@@ -335,24 +351,15 @@ class BilibiliIngestor:
         item = self.db.get_item(item_id)
         logger.info("prepared item item_id=%s title=%s", item_id, title)
         raw_audio_path = self._ensure_audio_downloaded(item, inspection, page, source_native)
-        self._ensure_audio_probe(item, raw_audio_path)
-        extracted_paths = item_paths(self.paths, item["item_id"])
-        transcript_json_path = extracted_paths.extracted_dir / "transcript.json"
-        transcript_md_path = extracted_paths.extracted_dir / "transcript.md"
-        transcript_sparse_md_path = extracted_paths.extracted_dir / "transcript_sparse.md"
-        transcript_txt_path = extracted_paths.extracted_dir / "transcript.txt"
-        if not transcript_json_path.exists():
-            self._transcribe_item(item, raw_audio_path)
-        else:
-            logger.info("reusing existing transcript json for item_id=%s", item["item_id"])
-            self._ensure_rendered_transcript_files(
-                item,
-                transcript_json_path,
-                transcript_md_path,
-                transcript_sparse_md_path,
-                transcript_txt_path,
-            )
-            self.db.set_item_status(item_id, "transcribed", utc_now_iso())
+        self.media.ensure_probe(
+            item,
+            raw_audio_path,
+            probe_filename="audio_probe.json",
+            asset_type="audio_probe",
+            log_label="audio",
+            validator=self._validate_download_duration,
+        )
+        self.media.ensure_transcript(item, raw_audio_path, log_label="bilibili audio")
         refreshed = self.db.get_item(item_id)
         return {
             "item_id": item_id,
@@ -396,7 +403,7 @@ class BilibiliIngestor:
             with tmpdir() as temp_root:
                 temp_dir = Path(temp_root)
                 args = [
-                    str(self.settings.bbdown_path),
+                    str(self._bbdown_binary()),
                     "--audio-only",
                     "--skip-cover",
                     "--skip-subtitle",
@@ -430,8 +437,8 @@ class BilibiliIngestor:
                 "source_native": source_native,
             }
             write_json(metadata_path, source_metadata)
-            self._register_file_asset(item["item_id"], "raw_audio", destination, {"kind": "audio"})
-            self._register_file_asset(item["item_id"], "raw_metadata", metadata_path, {"kind": "metadata"})
+            self.media.register_asset(item["item_id"], "raw_audio", destination, {"kind": "audio"})
+            self.media.register_asset(item["item_id"], "raw_metadata", metadata_path, {"kind": "metadata"})
             self.db.set_item_status(item["item_id"], "downloaded", utc_now_iso())
             self.db.finish_run(run_id, "succeeded", utc_now_iso())
             logger.info("downloaded audio item_id=%s path=%s", item["item_id"], destination)
@@ -441,168 +448,47 @@ class BilibiliIngestor:
             self.db.finish_run(run_id, "failed", utc_now_iso(), str(exc))
             raise
 
-    def _ensure_audio_probe(self, item: dict[str, Any], audio_path: Path) -> None:
-        probe_path = item_paths(self.paths, item["item_id"]).raw_dir / "audio_probe.json"
-        if probe_path.exists():
-            logger.info("reusing audio probe item_id=%s", item["item_id"])
+    def _validate_download_duration(self, item: dict[str, Any], probe_payload: dict[str, Any]) -> None:
+        source_native = item.get("source_native") or {}
+        expected_seconds = source_native.get("duration_seconds")
+        try:
+            expected = float(expected_seconds)
+        except (TypeError, ValueError):
             return
-        logger.info("probing audio item_id=%s", item["item_id"])
-        run_id = stable_id("run", f"{item['item_id']}:probe:{utc_now_iso()}")
-        self.db.create_run(
-            {
-                "run_id": run_id,
-                "item_id": item["item_id"],
-                "stage": "probe",
-                "tool_name": "ffprobe",
-                "tool_version": None,
-                "tool_config_json": {},
-                "status": "running",
-                "started_at": utc_now_iso(),
-                "finished_at": None,
-                "error_text": None,
-            }
-        )
-        try:
-            probe = run_command(
-                [
-                    self.settings.ffprobe_path,
-                    "-hide_banner",
-                    "-loglevel",
-                    "error",
-                    "-print_format",
-                    "json",
-                    "-show_format",
-                    "-show_streams",
-                    str(audio_path),
-                ],
-                cwd=self.root,
+        if expected <= 0:
+            return
+        actual = self._probe_duration_seconds(probe_payload)
+        if actual is None:
+            return
+        tolerance_seconds = max(15.0, expected * 0.02)
+        if actual + tolerance_seconds < expected:
+            raise RuntimeError(
+                "downloaded audio appears truncated; expected "
+                f"{expected:.1f}s from source metadata but got {actual:.1f}s. "
+                "This usually means BBDown is not logged in or the cookie has expired."
             )
-            payload = json.loads(probe.stdout)
-            write_json(probe_path, payload)
-            self._register_file_asset(item["item_id"], "audio_probe", probe_path, {"kind": "probe"})
-            self.db.finish_run(run_id, "succeeded", utc_now_iso())
-            logger.info("wrote audio probe item_id=%s path=%s", item["item_id"], probe_path)
-        except Exception as exc:
-            self.db.finish_run(run_id, "failed", utc_now_iso(), str(exc))
-            raise
 
-    def _transcribe_item(self, item: dict[str, Any], audio_path: Path) -> None:
-        logger.info("transcribing item_id=%s title=%s", item["item_id"], item["title"])
-        run_id = stable_id("run", f"{item['item_id']}:transcribe:{utc_now_iso()}")
-        self.db.create_run(
-            {
-                "run_id": run_id,
-                "item_id": item["item_id"],
-                "stage": "transcribe",
-                "tool_name": "faster-whisper",
-                "tool_version": None,
-                "tool_config_json": {
-                    "model": self.settings.asr_model,
-                    "device": self.settings.asr_device,
-                    "compute_type": self.settings.asr_compute_type,
-                    "beam_size": self.settings.asr_beam_size,
-                    "vad_filter": self.settings.asr_vad_filter,
-                },
-                "status": "running",
-                "started_at": utc_now_iso(),
-                "finished_at": None,
-                "error_text": None,
-            }
-        )
-        try:
-            with tmpdir() as temp_root:
-                prepared_audio = Path(temp_root) / "transcribe.wav"
-                run_command(
-                    [
-                        self.settings.ffmpeg_path,
-                        "-y",
-                        "-i",
-                        str(audio_path),
-                        "-vn",
-                        "-ac",
-                        "1",
-                        "-ar",
-                        "16000",
-                        str(prepared_audio),
-                    ],
-                    cwd=self.root,
-                )
-                transcript = self.transcriber.transcribe(prepared_audio)
-            extracted_paths = item_paths(self.paths, item["item_id"])
-            transcript_json_path = extracted_paths.extracted_dir / "transcript.json"
-            transcript_md_path = extracted_paths.extracted_dir / "transcript.md"
-            transcript_sparse_md_path = extracted_paths.extracted_dir / "transcript_sparse.md"
-            transcript_txt_path = extracted_paths.extracted_dir / "transcript.txt"
-            creator_name = item.get("creator_name")
-            write_json(transcript_json_path, transcript)
-            self._ensure_rendered_transcript_files(
-                item,
-                transcript_json_path,
-                transcript_md_path,
-                transcript_sparse_md_path,
-                transcript_txt_path,
-            )
-            segment_rows = []
-            for segment in transcript["segments"]:
-                segment_rows.append(
-                    {
-                        "segment_id": stable_id("seg", f"{item['item_id']}:{segment['segment_index']}"),
-                        "item_id": item["item_id"],
-                        "segment_index": segment["segment_index"],
-                        "start_ms": int(round(segment["start"] * 1000)),
-                        "end_ms": int(round(segment["end"] * 1000)),
-                        "text": segment["text"],
-                        "avg_logprob": segment["avg_logprob"],
-                        "no_speech_prob": segment["no_speech_prob"],
-                        "compression_ratio": segment["compression_ratio"],
-                        "language": transcript.get("language"),
-                    }
-                )
-            self.db.replace_transcript_segments(item["item_id"], segment_rows)
-            self._register_file_asset(item["item_id"], "transcript_json", transcript_json_path, {"kind": "transcript_json"})
-            self.db.set_item_status(item["item_id"], "transcribed", utc_now_iso())
-            self.db.finish_run(run_id, "succeeded", utc_now_iso())
-            logger.info("transcribed item_id=%s segments=%s", item["item_id"], len(segment_rows))
-        except Exception as exc:
-            self.db.set_item_status(item["item_id"], "failed", utc_now_iso())
-            self.db.finish_run(run_id, "failed", utc_now_iso(), str(exc))
-            raise
-
-    def _ensure_rendered_transcript_files(
-        self,
-        item: dict[str, Any],
-        transcript_json_path: Path,
-        transcript_md_path: Path,
-        transcript_sparse_md_path: Path,
-        transcript_txt_path: Path,
-    ) -> None:
-        creator_name = item.get("creator_name")
-        transcript = json.loads(transcript_json_path.read_text(encoding="utf-8"))
-        if not transcript_md_path.exists():
-            transcript_md = self.transcriber.render_markdown(item, creator_name, transcript)
-            transcript_md_path.write_text(transcript_md, encoding="utf-8")
-        if not transcript_sparse_md_path.exists():
-            transcript_sparse_md = self.transcriber.render_sparse_markdown(
-                item,
-                creator_name,
-                transcript,
-                self.settings.sparse_timestamp_seconds,
-            )
-            transcript_sparse_md_path.write_text(transcript_sparse_md, encoding="utf-8")
-        if not transcript_txt_path.exists():
-            transcript_txt = self.transcriber.render_plain_text(item, creator_name, transcript)
-            transcript_txt_path.write_text(transcript_txt, encoding="utf-8")
-        self._register_file_asset(item["item_id"], "transcript_md", transcript_md_path, {"kind": "transcript_md"})
-        self._register_file_asset(
-            item["item_id"],
-            "transcript_sparse_md",
-            transcript_sparse_md_path,
-            {
-                "kind": "transcript_sparse_md",
-                "timestamp_interval_seconds": self.settings.sparse_timestamp_seconds,
-            },
-        )
-        self._register_file_asset(item["item_id"], "transcript_txt", transcript_txt_path, {"kind": "transcript_txt"})
+    def _probe_duration_seconds(self, probe_payload: dict[str, Any]) -> float | None:
+        format_payload = probe_payload.get("format")
+        if isinstance(format_payload, dict):
+            try:
+                value = format_payload.get("duration")
+                if value is not None:
+                    return float(value)
+            except (TypeError, ValueError):
+                pass
+        streams = probe_payload.get("streams")
+        if isinstance(streams, list):
+            for stream in streams:
+                if not isinstance(stream, dict):
+                    continue
+                try:
+                    value = stream.get("duration")
+                    if value is not None:
+                        return float(value)
+                except (TypeError, ValueError):
+                    continue
+        return None
 
     def _canonical_item_key(self, inspection: VideoInspection, page: PageInfo) -> str:
         base = self._video_base_key(inspection.bvid, inspection.aid, inspection.source_url)
@@ -627,18 +513,21 @@ class BilibiliIngestor:
         page: PageInfo,
         variants: list[dict[str, Any]],
     ) -> dict[str, Any]:
-        payload = {
-            "platform": "bilibili",
-            "bvid": inspection.bvid,
-            "aid": inspection.aid,
-            "cid": page.cid,
-            "page": page.page,
-            "part_title": page.part_title,
-            "duration_seconds": page.duration_seconds,
-            "part_count": len(inspection.pages),
-            "up_mid": inspection.up_mid,
-            "up_url": inspection.up_url,
-        }
+        payload = build_source_native(
+            "bilibili",
+            author_name=inspection.creator_name,
+            extra={
+                "bvid": inspection.bvid,
+                "aid": inspection.aid,
+                "cid": page.cid,
+                "page": page.page,
+                "part_title": page.part_title,
+                "duration_seconds": page.duration_seconds,
+                "part_count": len(inspection.pages),
+                "up_mid": inspection.up_mid,
+                "up_url": inspection.up_url,
+            },
+        )
         if variants:
             payload["variants"] = variants
         return payload
@@ -663,22 +552,89 @@ class BilibiliIngestor:
             return f"{base}?p={page_no}"
         return base
 
-    def _register_file_asset(self, item_id: str, asset_type: str, path: Path, metadata_json: dict[str, Any]) -> None:
-        mime_type = mimetypes.guess_type(path.name)[0]
-        self.db.upsert_asset(
-            {
-                "asset_id": stable_id("asset", f"{item_id}:{asset_type}:{path.name}"),
-                "item_id": item_id,
-                "asset_type": asset_type,
-                "rel_path": rel_path(self.root, path),
-                "sha256": sha256_file(path),
-                "size_bytes": path.stat().st_size,
-                "mime_type": mime_type,
-                "metadata_json": metadata_json,
-                "created_at": utc_now_iso(),
-            }
+    def _bbdown_binary(self) -> Path:
+        configured = self.settings.bbdown_path
+        if configured and configured.exists():
+            return configured
+        tool_dir = self.paths.tool_cache_dir / "bbdown"
+        binary_path = tool_dir / "BBDown"
+        if binary_path.exists():
+            return binary_path
+        return self._bootstrap_bbdown(tool_dir)
+
+    def _bootstrap_bbdown(self, tool_dir: Path) -> Path:
+        tool_dir.mkdir(parents=True, exist_ok=True)
+        request = urllib.request.Request(
+            DEFAULT_BBDOWN_RELEASE_API,
+            headers={"User-Agent": "personal-kb"},
         )
-        logger.info("registered asset item_id=%s asset_type=%s path=%s", item_id, asset_type, path)
+        with urllib.request.urlopen(request, timeout=30) as response:
+            release = json.load(response)
+        asset = self._select_bbdown_asset(release)
+        archive_path = tool_dir / str(asset["name"])
+        logger.info("downloading BBDown release asset=%s", asset["browser_download_url"])
+        urllib.request.urlretrieve(asset["browser_download_url"], archive_path)
+        with zipfile.ZipFile(archive_path) as archive:
+            member_name = next(
+                (
+                    name
+                    for name in archive.namelist()
+                    if Path(name).name in {"BBDown", "BBDown.exe"}
+                ),
+                None,
+            )
+            if member_name is None:
+                raise RuntimeError(f"BBDown archive does not contain executable: {archive_path}")
+            archive.extract(member_name, path=tool_dir)
+            extracted_path = tool_dir / member_name
+        binary_path = tool_dir / "BBDown"
+        if extracted_path != binary_path:
+            binary_path.parent.mkdir(parents=True, exist_ok=True)
+            if binary_path.exists():
+                binary_path.unlink()
+            shutil.move(str(extracted_path), str(binary_path))
+            parent_dir = extracted_path.parent
+            while parent_dir != tool_dir and parent_dir.exists():
+                try:
+                    parent_dir.rmdir()
+                except OSError:
+                    break
+                parent_dir = parent_dir.parent
+        binary_path.chmod(binary_path.stat().st_mode | 0o111)
+        write_json(
+            tool_dir / "release.json",
+            {
+                "tag_name": release.get("tag_name"),
+                "asset_name": asset["name"],
+                "download_url": asset["browser_download_url"],
+            },
+        )
+        archive_path.unlink(missing_ok=True)
+        return binary_path
+
+    def _select_bbdown_asset(self, release: dict[str, Any]) -> dict[str, Any]:
+        system = platform.system().lower()
+        machine = platform.machine().lower()
+        if system == "linux":
+            os_name = "linux"
+        elif system == "darwin":
+            os_name = "osx"
+        else:
+            raise RuntimeError(f"unsupported platform for automatic BBDown bootstrap: {platform.system()}")
+
+        if machine in {"x86_64", "amd64"}:
+            arch = "x64"
+        elif machine in {"aarch64", "arm64"}:
+            arch = "arm64"
+        else:
+            raise RuntimeError(f"unsupported architecture for automatic BBDown bootstrap: {platform.machine()}")
+
+        expected_suffix = f"_{os_name}-{arch}.zip"
+        for asset in release.get("assets", []):
+            name = str(asset.get("name") or "")
+            if name.endswith(expected_suffix):
+                return asset
+        raise RuntimeError(f"no BBDown release asset found for {os_name}-{arch}")
 
     def _find_downloaded_audio(self, temp_dir: Path) -> Path | None:
         candidates = []
