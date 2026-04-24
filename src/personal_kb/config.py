@@ -11,7 +11,6 @@ class AppPaths:
     data_dir: Path
     items_dir: Path
     tool_cache_dir: Path
-    qdrant_dir: Path
     meta_db: Path
 
     @classmethod
@@ -22,7 +21,6 @@ class AppPaths:
             data_dir=data_dir,
             items_dir=data_dir / "items",
             tool_cache_dir=data_dir / "tool_cache",
-            qdrant_dir=data_dir / "qdrant",
             meta_db=data_dir / "meta.sqlite",
         )
 
@@ -30,7 +28,6 @@ class AppPaths:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.items_dir.mkdir(parents=True, exist_ok=True)
         self.tool_cache_dir.mkdir(parents=True, exist_ok=True)
-        self.qdrant_dir.mkdir(parents=True, exist_ok=True)
 
 
 @dataclass(frozen=True)
@@ -53,12 +50,12 @@ class Settings:
     llm_debug_prompt: str
     zsxq_access_token: str
     zsxq_user_agent: str
-    embedding_model: str
-    embedding_device: str
-    embedding_query_instruction: str
-    embedding_document_instruction: str
-    qdrant_collection: str
-    default_search_months: int
+    es_url: str = "http://127.0.0.1:9200"
+    es_api_key: str = ""
+    es_username: str = ""
+    es_password: str = ""
+    es_index: str = "personal_kb_topic_cards"
+    es_timeout_seconds: int = 30
 
     @classmethod
     def from_env(cls, root: Path) -> "Settings":
@@ -82,16 +79,10 @@ class Settings:
             llm_debug_prompt=os.environ.get("KB_LLM_DEBUG_PROMPT", "").strip(),
             zsxq_access_token=os.environ.get("KB_ZSXQ_ACCESS_TOKEN", "").strip(),
             zsxq_user_agent=os.environ.get("KB_ZSXQ_USER_AGENT", "").strip(),
-            embedding_model=os.environ.get("KB_EMBEDDING_MODEL", "Qwen/Qwen3-Embedding-0.6B").strip(),
-            embedding_device=os.environ.get("KB_EMBEDDING_DEVICE", "auto").strip(),
-            embedding_query_instruction=os.environ.get(
-                "KB_EMBEDDING_QUERY_INSTRUCTION",
-                "query: ",
-            ),
-            embedding_document_instruction=os.environ.get(
-                "KB_EMBEDDING_DOCUMENT_INSTRUCTION",
-                "document: ",
-            ),
-            qdrant_collection=os.environ.get("KB_QDRANT_COLLECTION", "kb_units").strip(),
-            default_search_months=int(os.environ.get("KB_DEFAULT_SEARCH_MONTHS", "3")),
+            es_url=os.environ.get("KB_ES_URL", "http://127.0.0.1:9200").strip().rstrip("/"),
+            es_api_key=os.environ.get("KB_ES_API_KEY", "").strip(),
+            es_username=os.environ.get("KB_ES_USERNAME", "").strip(),
+            es_password=os.environ.get("KB_ES_PASSWORD", "").strip(),
+            es_index=os.environ.get("KB_ES_INDEX", "personal_kb_topic_cards").strip(),
+            es_timeout_seconds=int(os.environ.get("KB_ES_TIMEOUT_SECONDS", "30")),
         )

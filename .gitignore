@@ -37,3 +37,6 @@ BBDown
 
 # Editor / OS noise
 .DS_Store
+
+batch_add_data
+eval

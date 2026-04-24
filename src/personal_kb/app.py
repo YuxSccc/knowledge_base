@@ -4,7 +4,6 @@ import logging
 import re
 import shutil
 from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
@@ -12,10 +11,11 @@ from .bilibili import BilibiliIngestor
 from .config import AppPaths, Settings
 from .db import Database
 from .documents import LocalDocumentIngestor, is_supported_document_path
+from .elasticsearch import ElasticsearchIndexService, ElasticsearchRetrievalService
 from .exporter import Exporter
 from .ingest_common import is_ready_item_status
 from .normalize import NormalizationService
-from .query_parser import SearchRequest, parse_search_request_from_ask
+from .series import SeriesClassifier
 from .storage import item_paths
 from .tencent_meeting import TencentMeetingRecordingIngestor, is_tencent_meeting_curl_recipe
 from .xiaohongshu import XiaohongshuReplayIngestor, is_xiaohongshu_replay_url
@@ -45,7 +45,8 @@ class KnowledgeBaseApp:
         self.zsxq = ZsxqIngestor(self.root, self.paths, self.settings, self.db, self.documents)
         self.exporter = Exporter()
         self.normalizer = NormalizationService(root=self.root, paths=self.paths, settings=self.settings, db=self.db)
-        self._search_service = None
+        self._es_index_service: ElasticsearchIndexService | None = None
+        self._es_retrieval_service: ElasticsearchRetrievalService | None = None
         self._url_routes = [
             UrlRoute("bilibili_space", self._is_bilibili_space_url, self._add_bilibili_space),
             UrlRoute("bilibili_video", self._is_bilibili_video_url, self._add_bilibili_video),
@@ -195,24 +196,12 @@ class KnowledgeBaseApp:
             self._ensure_export_assets(item)
         return self.normalizer.normalize_items(items, use_batch=use_batch)
 
-    def index(self, target: str | None = None) -> list[dict[str, Any]]:
-        items = self._resolve_items(target)
-        if not items:
-            return []
-        return self.search_service.index_items(items)
-
     def delete_note(self, target: str | None = None) -> dict[str, Any]:
         items = self._resolve_items(target)
         item_ids = [str(item["item_id"]) for item in items]
+        es_cleanup = self.es_index_service.delete_items(items, delete_all=False) if item_ids else None
         note_result = self.normalizer.delete_notes(item_ids)
-        index_result = self.search_service.delete_index_stage(item_ids=item_ids, source_stage="normalized")
-        return {"notes": note_result, "index": index_result}
-
-    def delete_index(self, target: str | None = None) -> dict[str, Any]:
-        items = self._resolve_items(target)
-        if target is None:
-            return self.search_service.delete_index(item_ids=None)
-        return self.search_service.delete_index(item_ids=[str(item["item_id"]) for item in items])
+        return {"notes": note_result, "es_cleanup": es_cleanup}
 
     def delete_item(self, target: str | None = None) -> dict[str, Any]:
         items = self._resolve_items(target)
@@ -223,8 +212,8 @@ class KnowledgeBaseApp:
                 deleted = self.zsxq.delete_sync_state(target)
                 return {"status": "deleted", "item_ids": [], "count": 0, "sync_cleanup": {"deleted": deleted}}
             return {"status": "deleted", "item_ids": [], "count": 0}
+        es_cleanup = self.es_index_service.delete_items(items, delete_all=False)
         note_result = self.normalizer.delete_notes(item_ids)
-        index_result = self.search_service.delete_index(item_ids=item_ids)
         removed_dirs: list[str] = []
         for item_id in item_ids:
             item_dir = item_paths(self.paths, item_id).item_dir
@@ -239,26 +228,31 @@ class KnowledgeBaseApp:
             "item_ids": item_ids,
             "count": deleted_count,
             "note_cleanup": note_result,
-            "index_cleanup": index_result,
             "removed_dirs": removed_dirs,
+            "es_cleanup": es_cleanup,
             "sync_cleanup": sync_cleanup,
         }
 
-    def search(self, request: SearchRequest) -> dict[str, Any]:
-        return self.search_service.search(request, base_now=self._base_now())
+    def classify_series(self, target: str | None = None) -> list[dict[str, Any]]:
+        items = self._resolve_items(target)
+        if not items:
+            return []
+        return SeriesClassifier(root=self.root, db=self.db).classify_items(items)
 
-    def ask(self, query: str, *, limit: int = 10) -> dict[str, Any]:
-        request = parse_search_request_from_ask(
-            query,
-            creator_records=self.db.list_creators(),
-            base_now=self._base_now(),
-            limit=limit,
-        )
-        search_result = self.search(request)
-        return {
-            "parsed_search": search_result["search"],
-            "results": search_result["results"],
-        }
+    def index(self, target: str | None = None, *, recreate: bool = False) -> list[dict[str, Any]]:
+        items = self._resolve_items(target)
+        if not items:
+            return []
+        return self.es_index_service.index_items(items, recreate=recreate)
+
+    def index_delete(self, target: str | None = None, *, delete_all: bool = False) -> dict[str, Any]:
+        if delete_all:
+            return self.es_index_service.delete_items(delete_all=True)
+        items = self._resolve_items(target)
+        return self.es_index_service.delete_items(items, delete_all=False)
+
+    def retrieve(self, query: str, *, limit: int | None = None) -> dict[str, Any]:
+        return self.es_retrieval_service.retrieve(query, limit=limit)
 
     def export(self, target: str, *, output_dir: Path, export_format: str) -> list[str]:
         items = self._resolve_items(target)
@@ -368,9 +362,6 @@ class KnowledgeBaseApp:
         item = self.db.get_item(target)
         return [item] if item else []
 
-    def _base_now(self) -> datetime:
-        return datetime.now().astimezone()
-
     def _is_bilibili_space_url(self, url: str) -> bool:
         return "space.bilibili.com/" in url
 
@@ -393,12 +384,16 @@ class KnowledgeBaseApp:
         ]
 
     @property
-    def search_service(self):
-        if self._search_service is None:
-            from .search import SearchService
+    def es_index_service(self) -> ElasticsearchIndexService:
+        if self._es_index_service is None:
+            self._es_index_service = ElasticsearchIndexService(paths=self.paths, settings=self.settings, db=self.db)
+        return self._es_index_service
 
-            self._search_service = SearchService(paths=self.paths, settings=self.settings, db=self.db)
-        return self._search_service
+    @property
+    def es_retrieval_service(self) -> ElasticsearchRetrievalService:
+        if self._es_retrieval_service is None:
+            self._es_retrieval_service = ElasticsearchRetrievalService(root=self.root, paths=self.paths, settings=self.settings, db=self.db)
+        return self._es_retrieval_service
 
     def _resolve_existing_local_path(self, target: str) -> Path | None:
         candidate = Path(target).expanduser()

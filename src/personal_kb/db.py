@@ -135,38 +135,6 @@ class Database:
             CREATE INDEX IF NOT EXISTS idx_normalized_notes_item_status
                 ON normalized_notes(item_id, status);
 
-            CREATE TABLE IF NOT EXISTS retrieval_units (
-                unit_id TEXT PRIMARY KEY,
-                item_id TEXT NOT NULL,
-                source_stage TEXT NOT NULL,
-                unit_type TEXT NOT NULL,
-                creator TEXT NOT NULL,
-                title TEXT NOT NULL,
-                source_type TEXT NOT NULL,
-                source_url TEXT NOT NULL,
-                published_at TEXT NOT NULL,
-                published_at_ts INTEGER NOT NULL,
-                text TEXT NOT NULL,
-                metadata_json TEXT NOT NULL DEFAULT '{}',
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                FOREIGN KEY (item_id) REFERENCES items(item_id) ON DELETE CASCADE
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_retrieval_units_item_stage
-                ON retrieval_units(item_id, source_stage);
-            CREATE INDEX IF NOT EXISTS idx_retrieval_units_type
-                ON retrieval_units(unit_type);
-            CREATE INDEX IF NOT EXISTS idx_retrieval_units_published_at_ts
-                ON retrieval_units(published_at_ts);
-            CREATE INDEX IF NOT EXISTS idx_retrieval_units_creator
-                ON retrieval_units(creator);
-
-            CREATE VIRTUAL TABLE IF NOT EXISTS retrieval_units_fts USING fts5(
-                unit_id UNINDEXED,
-                tokenized_text
-            );
-
             CREATE TABLE IF NOT EXISTS sync_states (
                 source_type TEXT NOT NULL,
                 source_key TEXT NOT NULL,
@@ -180,6 +148,14 @@ class Database:
                 updated_at TEXT NOT NULL,
                 PRIMARY KEY (source_type, source_key)
             );
+
+            """
+        )
+        self.conn.executescript(
+            """
+            DROP TABLE IF EXISTS retrieval_units_fts;
+            DROP TABLE IF EXISTS retrieval_units;
+            DROP TABLE IF EXISTS ragflow_documents;
             """
         )
         self.conn.commit()
@@ -663,176 +639,3 @@ class Database:
         )
         self.conn.commit()
         return int(cursor.rowcount or 0)
-
-    def get_retrieval_unit_stages(self, item_id: str) -> set[str]:
-        rows = self.conn.execute(
-            """
-            SELECT DISTINCT source_stage
-            FROM retrieval_units
-            WHERE item_id = ?
-            """,
-            (item_id,),
-        ).fetchall()
-        return {str(row["source_stage"]) for row in rows}
-
-    def get_retrieval_unit_ids(
-        self,
-        *,
-        item_ids: Iterable[str] | None = None,
-        source_stage: str | None = None,
-    ) -> list[str]:
-        sql = "SELECT unit_id FROM retrieval_units"
-        clauses: list[str] = []
-        params: list[Any] = []
-        if item_ids is not None:
-            item_ids = list(item_ids)
-            if not item_ids:
-                return []
-            placeholders = ", ".join("?" for _ in item_ids)
-            clauses.append(f"item_id IN ({placeholders})")
-            params.extend(item_ids)
-        if source_stage is not None:
-            clauses.append("source_stage = ?")
-            params.append(source_stage)
-        if clauses:
-            sql += " WHERE " + " AND ".join(clauses)
-        rows = self.conn.execute(sql, params).fetchall()
-        return [str(row["unit_id"]) for row in rows]
-
-    def replace_retrieval_units(self, item_id: str, units: list[dict[str, Any]]) -> None:
-        self.delete_retrieval_units(item_ids=[item_id])
-        if not units:
-            return
-        self.conn.executemany(
-            """
-            INSERT INTO retrieval_units (
-                unit_id, item_id, source_stage, unit_type, creator, title, source_type,
-                source_url, published_at, published_at_ts, text, metadata_json,
-                created_at, updated_at
-            ) VALUES (
-                :unit_id, :item_id, :source_stage, :unit_type, :creator, :title, :source_type,
-                :source_url, :published_at, :published_at_ts, :text, :metadata_json,
-                :created_at, :updated_at
-            )
-            """,
-            [{**unit, "metadata_json": _json_text(unit["metadata_json"])} for unit in units],
-        )
-        self.conn.executemany(
-            "INSERT INTO retrieval_units_fts (unit_id, tokenized_text) VALUES (?, ?)",
-            [(unit["unit_id"], str(unit["tokenized_text"])) for unit in units],
-        )
-        self.conn.commit()
-
-    def delete_retrieval_units(
-        self,
-        *,
-        item_ids: Iterable[str] | None = None,
-        source_stage: str | None = None,
-    ) -> list[str]:
-        unit_ids = self.get_retrieval_unit_ids(item_ids=item_ids, source_stage=source_stage)
-        if not unit_ids:
-            return []
-        placeholders = ", ".join("?" for _ in unit_ids)
-        self.conn.execute(f"DELETE FROM retrieval_units_fts WHERE unit_id IN ({placeholders})", unit_ids)
-        self.conn.execute(f"DELETE FROM retrieval_units WHERE unit_id IN ({placeholders})", unit_ids)
-        self.conn.commit()
-        return unit_ids
-
-    def clear_retrieval_units(self) -> None:
-        self.conn.execute("DELETE FROM retrieval_units_fts")
-        self.conn.execute("DELETE FROM retrieval_units")
-        self.conn.commit()
-
-    def query_retrieval_units_fts(
-        self,
-        *,
-        tokenized_query: str,
-        creator: str | None,
-        source_types: list[str],
-        unit_types: list[str],
-        published_at_gte: str | None,
-        published_at_lte: str | None,
-        limit: int,
-    ) -> list[dict[str, Any]]:
-        sql = """
-            SELECT retrieval_units.*, bm25(retrieval_units_fts) AS rank_score
-            FROM retrieval_units_fts
-            JOIN retrieval_units ON retrieval_units.unit_id = retrieval_units_fts.unit_id
-            WHERE retrieval_units_fts MATCH ?
-        """
-        params: list[Any] = [tokenized_query]
-        sql, params = self._append_retrieval_filters(
-            sql,
-            params,
-            creator=creator,
-            source_types=source_types,
-            unit_types=unit_types,
-            published_at_gte=published_at_gte,
-            published_at_lte=published_at_lte,
-        )
-        sql += " ORDER BY rank_score ASC LIMIT ?"
-        params.append(limit)
-        rows = self.conn.execute(sql, params).fetchall()
-        return [self._decode_retrieval_row(row, rank_score=True) for row in rows]
-
-    def query_retrieval_units_filtered(
-        self,
-        *,
-        creator: str | None,
-        source_types: list[str],
-        unit_types: list[str],
-        published_at_gte: str | None,
-        published_at_lte: str | None,
-        limit: int,
-    ) -> list[dict[str, Any]]:
-        sql = "SELECT retrieval_units.* FROM retrieval_units WHERE 1=1"
-        params: list[Any] = []
-        sql, params = self._append_retrieval_filters(
-            sql,
-            params,
-            creator=creator,
-            source_types=source_types,
-            unit_types=unit_types,
-            published_at_gte=published_at_gte,
-            published_at_lte=published_at_lte,
-        )
-        sql += " ORDER BY published_at DESC, unit_id ASC LIMIT ?"
-        params.append(limit)
-        rows = self.conn.execute(sql, params).fetchall()
-        return [self._decode_retrieval_row(row) for row in rows]
-
-    def _append_retrieval_filters(
-        self,
-        sql: str,
-        params: list[Any],
-        *,
-        creator: str | None,
-        source_types: list[str],
-        unit_types: list[str],
-        published_at_gte: str | None,
-        published_at_lte: str | None,
-    ) -> tuple[str, list[Any]]:
-        if creator:
-            sql += " AND retrieval_units.creator = ?"
-            params.append(creator)
-        if source_types:
-            placeholders = ", ".join("?" for _ in source_types)
-            sql += f" AND retrieval_units.source_type IN ({placeholders})"
-            params.extend(source_types)
-        if unit_types:
-            placeholders = ", ".join("?" for _ in unit_types)
-            sql += f" AND retrieval_units.unit_type IN ({placeholders})"
-            params.extend(unit_types)
-        if published_at_gte:
-            sql += " AND retrieval_units.published_at >= ?"
-            params.append(published_at_gte)
-        if published_at_lte:
-            sql += " AND retrieval_units.published_at <= ?"
-            params.append(published_at_lte)
-        return sql, params
-
-    def _decode_retrieval_row(self, row: sqlite3.Row, *, rank_score: bool = False) -> dict[str, Any]:
-        payload = _decode_json_fields(row, ("metadata_json",)) or {}
-        if rank_score:
-            payload["score"] = round(float(-payload.pop("rank_score")), 6)
-        return payload

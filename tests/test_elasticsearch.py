@@ -1,0 +1,295 @@
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+SRC = ROOT / "src"
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+from personal_kb.config import AppPaths, Settings
+from personal_kb.db import Database
+from personal_kb.elasticsearch import ElasticsearchDocumentBuilder, ElasticsearchIndexService, ElasticsearchRetrievalService
+from personal_kb.storage import item_paths, write_json
+
+
+def _settings(root: Path) -> Settings:
+    return Settings.from_env(root).__class__(
+        **{
+            **Settings.from_env(root).__dict__,
+            "es_url": "http://es",
+            "es_index": "kb_test",
+            "es_timeout_seconds": 5,
+        }
+    )
+
+
+def _now() -> str:
+    return "2026-04-01T00:00:00+08:00"
+
+
+def _seed(db: Database, paths: AppPaths, *, item_id: str = "item_a", v2: bool = True) -> dict:
+    db.upsert_creator(
+        {
+            "creator_id": "creator_a",
+            "source_type": "test_creator",
+            "canonical_key": "creator:a",
+            "display_name": "Ariston",
+            "source_url": "",
+            "source_native": {},
+            "created_at": _now(),
+            "updated_at": _now(),
+        }
+    )
+    db.upsert_item(
+        {
+            "item_id": item_id,
+            "source_type": "zsxq_pdf_document",
+            "canonical_key": f"item:{item_id}",
+            "source_url": "https://example.com",
+            "title": "Weekly",
+            "creator_id": "creator_a",
+            "source_published_at": _now(),
+            "source_published_at_raw": _now(),
+            "source_timezone": "Asia/Shanghai",
+            "ingested_at": _now(),
+            "group_key": None,
+            "group_title": "group",
+            "sequence_no": None,
+            "variant_label": None,
+            "source_native": {},
+            "status": "ready",
+            "updated_at": _now(),
+        }
+    )
+    note_json = (
+        {
+            "schema_version": 2,
+            "creator": "Ariston",
+            "title": "Weekly",
+            "canonical_title": "Weekly",
+            "source_type": "zsxq_pdf_document",
+            "source_url": "https://example.com",
+            "published_at": _now(),
+            "generated_at": _now(),
+            "series": [{"id": "weekly_wrap", "name": "WEEKLY WRAP", "organization_name": "地平线"}],
+            "organizations": ["地平线"],
+            "source_shape": "roundup",
+            "coverage_density": "broad",
+            "time_sensitivity": "high",
+            "doc_description": "周报描述",
+            "doc_summary": "周报总结",
+            "primary_topics": ["石油"],
+            "secondary_topics": [],
+            "canonical_terms": ["原油"],
+            "surface_terms": ["石油"],
+            "topic_cards": [
+                {
+                    "topic": "石油",
+                    "types": ["viewpoint"],
+                    "summary": "石油观点",
+                    "details": ["供需改善但地缘风险仍高。"],
+                    "canonical_terms": ["原油"],
+                    "surface_terms": ["石油"],
+                    "instruments": ["原油"],
+                    "entities": [],
+                    "time_horizon": "",
+                    "evidence_refs": [],
+                },
+                {
+                    "topic": "黄金",
+                    "types": ["risk", "prediction"],
+                    "summary": "黄金观点",
+                    "details": ["实际利率下行会提高黄金吸引力。"],
+                    "canonical_terms": ["黄金"],
+                    "surface_terms": ["金"],
+                    "instruments": ["黄金"],
+                    "entities": [],
+                    "time_horizon": "",
+                    "evidence_refs": [],
+                },
+            ],
+            "quality_flags": [],
+        }
+        if v2
+        else {"summary_bullets": ["old"]}
+    )
+    db.upsert_normalized_note(
+        {
+            "note_id": f"note:{item_id}",
+            "item_id": item_id,
+            "provider": "test",
+            "model_name": "test",
+            "status": "succeeded",
+            "note_json": note_json,
+            "generated_at": _now(),
+            "updated_at": _now(),
+            "error_text": None,
+        }
+    )
+    item_paths(paths, item_id).ensure()
+    write_json(item_paths(paths, item_id).normalized_dir / "structured_note.json", note_json)
+    return db.get_item(item_id)
+
+
+class ElasticsearchTests(unittest.TestCase):
+    def test_document_builder_emits_one_doc_per_topic_card_without_raw_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = AppPaths.from_root(root)
+            paths.ensure()
+            db = Database(paths.meta_db)
+            try:
+                item = _seed(db, paths)
+                (item_paths(paths, "item_a").extracted_dir / "transcript.txt").write_text("raw transcript should not leak", encoding="utf-8")
+                docs = ElasticsearchDocumentBuilder(db=db).build(item)
+                self.assertEqual(len(docs), 2)
+                self.assertEqual(docs[0].id, "item_a::card::1")
+                self.assertEqual(docs[0].payload["series_ids"], ["weekly_wrap"])
+                self.assertEqual(docs[0].payload["organizations"], ["地平线"])
+                self.assertIn("石油观点", docs[0].payload["search_text"])
+                self.assertNotIn("raw transcript should not leak", str(docs[0].payload))
+            finally:
+                db.close()
+
+    def test_document_builder_skips_v1_notes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = AppPaths.from_root(root)
+            paths.ensure()
+            db = Database(paths.meta_db)
+            try:
+                item = _seed(db, paths, item_id="item_old", v2=False)
+                self.assertEqual(ElasticsearchDocumentBuilder(db=db).build(item), [])
+            finally:
+                db.close()
+
+    def test_index_replaces_old_item_docs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = AppPaths.from_root(root)
+            paths.ensure()
+            db = Database(paths.meta_db)
+            try:
+                item = _seed(db, paths)
+                settings = _settings(root)
+                with patch("personal_kb.elasticsearch.ElasticsearchClient") as client_cls:
+                    client = client_cls.return_value
+                    result = ElasticsearchIndexService(paths=paths, settings=settings, db=db).index_items([item])
+                    self.assertEqual(result[0]["status"], "indexed")
+                    client.ensure_index.assert_called_once()
+                    client.delete_items.assert_called_once_with(["item_a"])
+                    self.assertEqual(client.index_document.call_count, 2)
+            finally:
+                db.close()
+
+    def test_retrieve_builds_es_filters_and_soft_focus_boost(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = AppPaths.from_root(root)
+            paths.ensure()
+            db = Database(paths.meta_db)
+            try:
+                _seed(db, paths)
+                settings = _settings(root)
+                artifact = SimpleNamespace(
+                    validated_schema={
+                        "mode": "topic_summary",
+                        "creators": ["Ariston"],
+                        "organizations": ["地平线"],
+                        "time_range": {"preset": None, "gte": "2026-04-01T00:00:00+08:00", "lte": None},
+                        "source_types": ["zsxq_pdf_document"],
+                        "series": ["weekly_wrap"],
+                        "topics": ["石油"],
+                        "focus_types": ["viewpoint"],
+                        "sort": [{"field": "published_at", "order": "desc"}],
+                        "limit_items": None,
+                    },
+                    to_dict=lambda: {"validated_schema": "ok"},
+                )
+                raw = {
+                    "hits": {
+                        "hits": [
+                            {
+                                "_score": 9.0,
+                                "_source": {
+                                    "item_id": "item_a",
+                                    "card_index": 1,
+                                    "topic": "石油",
+                                    "canonical_title": "Weekly",
+                                    "creator": "Ariston",
+                                    "published_at": _now(),
+                                    "series_names": ["WEEKLY WRAP"],
+                                    "source_url": "https://example.com",
+                                    "summary": "石油观点",
+                                    "details": ["供需"],
+                                    "organizations": ["地平线"],
+                                    "source_type": "zsxq_pdf_document",
+                                    "types": ["viewpoint"],
+                                    "canonical_terms": ["原油"],
+                                    "surface_terms": ["石油"],
+                                },
+                                "highlight": {"summary": ["<em>石油</em>观点"]},
+                            }
+                        ]
+                    }
+                }
+                with patch("personal_kb.elasticsearch.RemoteOneShotQuerySchemaParser") as parser_cls, patch(
+                    "personal_kb.elasticsearch.ElasticsearchClient"
+                ) as client_cls:
+                    parser_cls.return_value.parse.return_value = artifact
+                    client_cls.return_value.search = MagicMock(return_value=raw)
+                    result = ElasticsearchRetrievalService(root=root, paths=paths, settings=settings, db=db).retrieve("地平线石油")
+                    request = result["retrieval_plan"]["request"]
+                    filters = request["query"]["bool"]["filter"]
+                    self.assertIn({"terms": {"creator": ["Ariston"]}}, filters)
+                    self.assertIn({"terms": {"series_ids": ["weekly_wrap"]}}, filters)
+                    self.assertEqual(request["query"]["bool"]["should"], [{"terms": {"types": ["viewpoint"], "boost": 1.5}}])
+                    self.assertEqual(request["sort"][0], {"_score": {"order": "desc"}})
+                    self.assertEqual(result["hits"][0]["item_id"], "item_a")
+                    self.assertEqual(result["grouped_hits"][0]["cards"][0]["topic"], "石油")
+            finally:
+                db.close()
+
+    def test_retrieve_uses_raw_query_when_topics_empty(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = AppPaths.from_root(root)
+            paths.ensure()
+            db = Database(paths.meta_db)
+            try:
+                settings = _settings(root)
+                artifact = SimpleNamespace(
+                    validated_schema={
+                        "mode": "topic_summary",
+                        "creators": [],
+                        "organizations": [],
+                        "time_range": {},
+                        "source_types": [],
+                        "series": [],
+                        "topics": [],
+                        "focus_types": [],
+                        "sort": [],
+                        "limit_items": None,
+                    },
+                    to_dict=lambda: {},
+                )
+                with patch("personal_kb.elasticsearch.RemoteOneShotQuerySchemaParser") as parser_cls, patch(
+                    "personal_kb.elasticsearch.ElasticsearchClient"
+                ) as client_cls:
+                    parser_cls.return_value.parse.return_value = artifact
+                    client_cls.return_value.search.return_value = {"hits": {"hits": []}}
+                    ElasticsearchRetrievalService(root=root, paths=paths, settings=settings, db=db).retrieve("原始问题")
+                    request = client_cls.return_value.search.call_args.args[0]
+                    self.assertEqual(request["query"]["bool"]["must"][0]["multi_match"]["query"], "原始问题")
+            finally:
+                db.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

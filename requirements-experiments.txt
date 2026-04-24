@@ -1,8 +1,0 @@
-dateparser>=1.2.0
-rapidfuzz>=3.9.6
-gliner>=0.2.12
-qdrant-client[fastembed]>=1.14.2
-sentence-transformers>=3.0.1
-transformers>=4.48.0
-accelerate>=1.0.0
-bitsandbytes>=0.43.0

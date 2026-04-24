@@ -7,7 +7,6 @@ import sys
 from pathlib import Path
 
 from .app import KnowledgeBaseApp
-from .query_parser import SearchRequest
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -51,36 +50,26 @@ def build_parser() -> argparse.ArgumentParser:
         help="Submit batch-file normalize requests instead of running synchronous chat completions",
     )
 
-    index_parser = subparsers.add_parser("index", help="Build retrieval index for items")
-    index_parser.add_argument("target", nargs="?", help="Item ID, video URL, creator name, creator space URL, or omit for all items")
+    classify_series_parser = subparsers.add_parser("classify-series", help="Classify normalized items into stable series metadata")
+    classify_series_parser.add_argument("target", nargs="?", help="Item ID, URL, creator name, or omit for all items")
 
-    delete_note_parser = subparsers.add_parser("delete-note", help="Delete normalized notes and note-derived index entries")
+    index_parser = subparsers.add_parser("index", help="Index normalized V2 topic cards into Elasticsearch")
+    index_parser.add_argument("target", nargs="?", help="Item ID, URL, creator name, or omit for all items")
+    index_parser.add_argument("--recreate", action="store_true", help="Delete and recreate the ES index before indexing")
+
+    index_delete_parser = subparsers.add_parser("index-delete", help="Delete Elasticsearch topic card documents")
+    index_delete_parser.add_argument("target", nargs="?", help="Item ID, URL, creator name, or omit when using --all")
+    index_delete_parser.add_argument("--all", action="store_true", help="Delete the entire ES index")
+
+    retrieve_parser = subparsers.add_parser("retrieve", help="Parse a natural-language query and retrieve topic cards from Elasticsearch")
+    retrieve_parser.add_argument("query", help="Natural-language query")
+    retrieve_parser.add_argument("--limit", type=int, help="Maximum number of grouped items to return")
+
+    delete_note_parser = subparsers.add_parser("delete-note", help="Delete normalized notes")
     delete_note_parser.add_argument("target", nargs="?", help="Item ID, video URL, creator name, creator space URL, or omit for all items")
 
-    delete_index_parser = subparsers.add_parser("delete-index", help="Delete retrieval index entries")
-    delete_index_parser.add_argument("target", nargs="?", help="Item ID, video URL, creator name, creator space URL, or omit for all items")
-
-    delete_item_parser = subparsers.add_parser("delete-item", help="Delete item records, files, normalized notes, and index entries")
+    delete_item_parser = subparsers.add_parser("delete-item", help="Delete item records, files, and normalized notes")
     delete_item_parser.add_argument("target", nargs="?", help="Item ID, video URL, creator name, creator space URL, local path, or omit for all items")
-
-    search_parser = subparsers.add_parser("search", help="Search indexed retrieval units with structured filters")
-    search_parser.add_argument("--creator", help="Creator display name")
-    search_parser.add_argument("--from", dest="from_date", help="Inclusive published_at lower bound (ISO 8601)")
-    search_parser.add_argument("--to", dest="to_date", help="Inclusive published_at upper bound (ISO 8601)")
-    search_parser.add_argument("--source-type", action="append", default=[], help="Repeatable source type filter")
-    search_parser.add_argument(
-        "--kind",
-        action="append",
-        default=[],
-        choices=["viewpoint", "theory", "prediction", "action", "watch", "risk", "fact", "overview"],
-        help="Repeatable retrieval kind filter",
-    )
-    search_parser.add_argument("--keyword", action="append", default=[], help="Repeatable keyword filter")
-    search_parser.add_argument("--limit", type=int, default=10, help="Maximum number of hits to return")
-
-    ask_parser = subparsers.add_parser("ask", help="Natural-language query entrypoint")
-    ask_parser.add_argument("query", help="Natural-language search query")
-    ask_parser.add_argument("--limit", type=int, default=10, help="Maximum number of hits to return")
 
     return parser
 
@@ -171,38 +160,28 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(app.normalize(args.target, use_batch=args.batch), ensure_ascii=False, indent=2))
         return 0
 
+    if args.command == "classify-series":
+        print(json.dumps(app.classify_series(args.target), ensure_ascii=False, indent=2))
+        return 0
+
     if args.command == "index":
-        print(json.dumps(app.index(args.target), ensure_ascii=False, indent=2))
+        print(json.dumps(app.index(args.target, recreate=args.recreate), ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "index-delete":
+        print(json.dumps(app.index_delete(args.target, delete_all=args.all), ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "retrieve":
+        print(json.dumps(app.retrieve(args.query, limit=args.limit), ensure_ascii=False, indent=2))
         return 0
 
     if args.command == "delete-note":
         print(json.dumps(app.delete_note(args.target), ensure_ascii=False, indent=2))
         return 0
 
-    if args.command == "delete-index":
-        print(json.dumps(app.delete_index(args.target), ensure_ascii=False, indent=2))
-        return 0
-
     if args.command == "delete-item":
         print(json.dumps(app.delete_item(args.target), ensure_ascii=False, indent=2))
-        return 0
-
-    if args.command == "search":
-        request = SearchRequest(
-            creator=args.creator,
-            published_at_gte=args.from_date,
-            published_at_lte=args.to_date,
-            source_types=list(args.source_type),
-            kinds=list(args.kind),
-            keywords=list(args.keyword),
-            search_text=" ".join(args.keyword).strip(),
-            limit=args.limit,
-        )
-        print(json.dumps(app.search(request), ensure_ascii=False, indent=2))
-        return 0
-
-    if args.command == "ask":
-        print(json.dumps(app.ask(args.query, limit=args.limit), ensure_ascii=False, indent=2))
         return 0
 
     parser.error(f"unsupported command: {args.command}")

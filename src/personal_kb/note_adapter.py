@@ -1,69 +1,289 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
-from .storage import stable_id
+SCHEMA_VERSION = 2
 
-TOP_LEVEL_LIST_FIELDS = (
-    "content_modes",
-    "summary_bullets",
-    "quality_flags",
+ALLOWED_SOURCE_SHAPES = {
+    "deep_dive",
+    "roundup",
+    "meeting",
+    "lecture",
+    "news_reaction",
+    "mixed",
+    "unknown",
+}
+ALLOWED_COVERAGE_DENSITIES = {"deep", "broad", "balanced", "shallow", "unknown"}
+ALLOWED_TIME_SENSITIVITIES = {"high", "medium", "low", "unknown"}
+ALLOWED_TOPIC_TYPES = {"overview", "viewpoint", "prediction", "risk", "watch", "method", "knowledge", "fact"}
+
+REQUIRED_SECTIONS = (
+    "Doc Description",
+    "Doc Summary",
+    "Primary Topics",
+    "Secondary Topics",
+    "Canonical Terms",
+    "Surface Terms",
+    "Topic Cards",
 )
 
-UNIT_SCHEMAS: dict[str, dict[str, tuple[str, ...]]] = {
-    "knowledge_points": {
-        "required_string_fields": ("concept", "explanation"),
-        "string_fields": ("concept", "explanation", "why_it_matters", "time_horizon"),
-        "list_fields": ("domains", "instruments", "entities", "keywords", "evidence_refs"),
-    },
-    "theses": {
-        "required_string_fields": ("statement",),
-        "string_fields": ("statement", "logic", "time_horizon", "confidence"),
-        "list_fields": ("domains", "instruments", "entities", "keywords", "evidence_refs"),
-    },
-    "methods": {
-        "required_string_fields": ("name",),
-        "string_fields": ("name", "time_horizon"),
-        "list_fields": (
-            "mechanism_or_steps",
-            "use_cases",
-            "domains",
-            "instruments",
-            "entities",
-            "keywords",
-            "evidence_refs",
-        ),
-    },
-    "predictions": {
-        "required_string_fields": ("statement",),
-        "string_fields": (
-            "statement",
-            "target_instrument",
-            "direction",
-            "target_level",
-            "time_window",
-            "logic",
-            "time_horizon",
-            "confidence",
-        ),
-        "list_fields": ("domains", "instruments", "entities", "keywords", "evidence_refs"),
-    },
-    "watch_items": {
-        "required_string_fields": ("statement",),
-        "string_fields": ("statement", "why_watch", "trigger_or_date", "time_horizon"),
-        "list_fields": ("domains", "instruments", "entities", "keywords", "evidence_refs"),
-    },
-    "risks": {
-        "required_string_fields": ("statement",),
-        "string_fields": ("statement", "type", "time_horizon"),
-        "list_fields": ("domains", "instruments", "entities", "keywords", "evidence_refs"),
-    },
-    "key_facts": {
-        "required_string_fields": ("statement",),
-        "string_fields": ("statement", "time_horizon"),
-        "list_fields": ("domains", "instruments", "entities", "keywords", "evidence_refs"),
-    },
-}
+
+class MarkdownNoteParseError(ValueError):
+    pass
+
+
+def canonicalize_model_note(markdown_text: str, *, item: dict[str, Any], generated_at: str) -> dict[str, Any]:
+    payload = parse_model_note_markdown(markdown_text)
+    cards = payload["topic_cards"]
+    canonical_terms = _dedupe(
+        [
+            *payload["canonical_terms"],
+            *(term for card in cards for term in card["canonical_terms"]),
+        ]
+    )
+    surface_terms = _dedupe(
+        [
+            *payload["surface_terms"],
+            *(term for card in cards for term in card["surface_terms"]),
+        ]
+    )
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "creator": _as_string(item.get("creator_name")),
+        "title": _as_string(item.get("title")),
+        "canonical_title": payload["canonical_title"],
+        "source_type": _as_string(item.get("source_type")),
+        "source_url": _as_string(item.get("source_url")),
+        "published_at": _as_string(item.get("source_published_at")),
+        "generated_at": generated_at,
+        "series": _as_dict_list(payload.get("series")),
+        "organizations": _as_string_list(payload.get("organizations")) or _item_organizations(item),
+        "source_shape": payload["source_shape"],
+        "coverage_density": payload["coverage_density"],
+        "time_sensitivity": payload["time_sensitivity"],
+        "doc_description": payload["doc_description"],
+        "doc_summary": payload["doc_summary"],
+        "primary_topics": payload["primary_topics"],
+        "secondary_topics": payload["secondary_topics"],
+        "canonical_terms": canonical_terms,
+        "surface_terms": surface_terms,
+        "topic_cards": cards,
+        "quality_flags": payload["quality_flags"],
+    }
+
+
+def parse_model_note_markdown(markdown_text: str) -> dict[str, Any]:
+    text = _strip_markdown_fence(markdown_text).strip()
+    lines = text.splitlines()
+    first = next((line.strip() for line in lines if line.strip()), "")
+    if first != "# Normalized Note":
+        raise MarkdownNoteParseError("model note must start with '# Normalized Note'")
+
+    top_text, sections = _split_sections(text)
+    for section in REQUIRED_SECTIONS:
+        if section not in sections:
+            raise MarkdownNoteParseError(f"missing required section: {section}")
+
+    top_fields = _parse_top_fields(top_text)
+    schema_version = top_fields.get("Schema Version")
+    if schema_version != "2":
+        raise MarkdownNoteParseError("Schema Version must be 2")
+
+    source_shape = _enum_value(top_fields.get("Source Shape"), ALLOWED_SOURCE_SHAPES, "Source Shape")
+    coverage_density = _enum_value(top_fields.get("Coverage Density"), ALLOWED_COVERAGE_DENSITIES, "Coverage Density")
+    time_sensitivity = _enum_value(top_fields.get("Time Sensitivity"), ALLOWED_TIME_SENSITIVITIES, "Time Sensitivity")
+
+    cards = _parse_topic_cards(sections["Topic Cards"])
+    if not cards:
+        raise MarkdownNoteParseError("at least one topic card is required")
+
+    return {
+        "canonical_title": _required_text(top_fields.get("Canonical Title"), "Canonical Title"),
+        "source_shape": source_shape,
+        "coverage_density": coverage_density,
+        "time_sensitivity": time_sensitivity,
+        "doc_description": _required_text(_plain_section(sections["Doc Description"]), "Doc Description"),
+        "doc_summary": _required_text(_plain_section(sections["Doc Summary"]), "Doc Summary"),
+        "primary_topics": _parse_list_section(sections["Primary Topics"]),
+        "secondary_topics": _parse_list_section(sections["Secondary Topics"]),
+        "canonical_terms": _parse_list_section(sections["Canonical Terms"]),
+        "surface_terms": _parse_list_section(sections["Surface Terms"]),
+        "topic_cards": cards,
+        "quality_flags": _parse_inline_or_section_list(top_fields.get("Quality Flags"), sections.get("Quality Flags", "")),
+    }
+
+
+def is_v2_structured_note(value: Any) -> bool:
+    return isinstance(value, dict) and value.get("schema_version") == SCHEMA_VERSION and isinstance(value.get("topic_cards"), list)
+
+
+def _strip_markdown_fence(text: str) -> str:
+    stripped = text.strip()
+    if not stripped.startswith("```"):
+        return stripped
+    stripped = re.sub(r"^```(?:markdown|md)?\s*", "", stripped)
+    stripped = re.sub(r"\s*```$", "", stripped)
+    return stripped
+
+
+def _split_sections(text: str) -> tuple[str, dict[str, str]]:
+    matches = list(re.finditer(r"(?m)^## ([^\n#]+)\s*$", text))
+    if not matches:
+        raise MarkdownNoteParseError("missing markdown sections")
+    top_text = text[: matches[0].start()]
+    sections: dict[str, str] = {}
+    for index, match in enumerate(matches):
+        title = match.group(1).strip()
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+        sections[title] = text[match.end() : end].strip()
+    return top_text, sections
+
+
+def _parse_top_fields(text: str) -> dict[str, str]:
+    fields: dict[str, str] = {}
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        fields[key.strip()] = value.strip()
+    required = ("Schema Version", "Canonical Title", "Source Shape", "Coverage Density", "Time Sensitivity")
+    for key in required:
+        if not fields.get(key):
+            raise MarkdownNoteParseError(f"missing required top field: {key}")
+    return fields
+
+
+def _parse_topic_cards(text: str) -> list[dict[str, Any]]:
+    matches = list(re.finditer(r"(?m)^### Topic:\s*(.*)$", text))
+    cards: list[dict[str, Any]] = []
+    for index, match in enumerate(matches):
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+        block = text[match.end() : end].strip()
+        topic = match.group(1).strip()
+        card = _parse_topic_card(topic, block)
+        if card is not None:
+            cards.append(card)
+    return cards
+
+
+def _parse_topic_card(topic: str, block: str) -> dict[str, Any] | None:
+    lines = block.splitlines()
+    if not topic:
+        for raw_line in lines:
+            line = raw_line.strip()
+            if line and ":" not in line and not line.startswith("-"):
+                topic = line
+                break
+
+    fields: dict[str, str] = {}
+    summary_lines: list[str] = []
+    details_lines: list[str] = []
+    mode = "fields"
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line:
+            continue
+        lowered = line.lower()
+        if lowered == "summary:":
+            mode = "summary"
+            continue
+        if lowered == "details:":
+            mode = "details"
+            continue
+        if mode == "fields":
+            if ":" in line:
+                key, value = line.split(":", 1)
+                fields[key.strip()] = value.strip()
+            continue
+        if mode == "summary":
+            summary_lines.append(_strip_bullet(line))
+            continue
+        if mode == "details":
+            details_lines.append(_strip_bullet(line))
+
+    summary = _collapse_lines(summary_lines)
+    details = _dedupe([line for line in details_lines if line])
+    if not topic and not summary and not details:
+        return None
+    if not topic:
+        raise MarkdownNoteParseError("topic card missing Topic")
+    types = _parse_values(fields.get("Types"))
+    invalid_types = [value for value in types if value not in ALLOWED_TOPIC_TYPES]
+    if invalid_types:
+        raise MarkdownNoteParseError(f"invalid topic Types: {', '.join(invalid_types)}")
+    if not summary and not details:
+        raise MarkdownNoteParseError(f"topic card has no content: {topic}")
+    return {
+        "topic": topic,
+        "types": types,
+        "summary": summary,
+        "details": details,
+        "canonical_terms": _parse_values(fields.get("Canonical Terms")),
+        "surface_terms": _parse_values(fields.get("Surface Terms")),
+        "instruments": _parse_values(fields.get("Instruments")),
+        "entities": _parse_values(fields.get("Entities")),
+        "time_horizon": _as_string(fields.get("Time Horizon")),
+        "evidence_refs": _parse_values(fields.get("Evidence Refs")),
+    }
+
+
+def _parse_list_section(text: str) -> list[str]:
+    values: list[str] = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith(("-", "*")):
+            values.append(_strip_bullet(line))
+        else:
+            values.extend(_parse_values(line))
+    return _dedupe(values)
+
+
+def _parse_inline_or_section_list(inline: str | None, section: str) -> list[str]:
+    return _dedupe([*_parse_values(inline), *_parse_list_section(section)])
+
+
+def _plain_section(text: str) -> str:
+    lines = [_strip_bullet(line.strip()) for line in text.splitlines() if line.strip()]
+    return _collapse_lines(lines)
+
+
+def _parse_values(value: str | None) -> list[str]:
+    text = _as_string(value)
+    if not text or text in {"-", "无", "none", "None", "null", "[]"}:
+        return []
+    cleaned = text.strip()
+    if cleaned.startswith("[") and cleaned.endswith("]"):
+        cleaned = cleaned[1:-1]
+    parts = re.split(r"[,，、;；|]", cleaned)
+    return _dedupe(part.strip().strip("'\"`") for part in parts)
+
+
+def _enum_value(value: str | None, allowed: set[str], field_name: str) -> str:
+    text = _as_string(value)
+    if text not in allowed:
+        raise MarkdownNoteParseError(f"{field_name} must be one of {sorted(allowed)}")
+    return text
+
+
+def _required_text(value: str | None, field_name: str) -> str:
+    text = _as_string(value)
+    if not text:
+        raise MarkdownNoteParseError(f"{field_name} is required")
+    return text
+
+
+def _strip_bullet(line: str) -> str:
+    return re.sub(r"^\s*[-*]\s+", "", line).strip()
+
+
+def _collapse_lines(lines: list[str]) -> str:
+    return "\n".join(line for line in lines if line).strip()
 
 
 def _as_string(value: Any, *, default: str = "") -> str:
@@ -76,14 +296,7 @@ def _as_string(value: Any, *, default: str = "") -> str:
 def _as_string_list(value: Any) -> list[str]:
     if not isinstance(value, list):
         return []
-    result: list[str] = []
-    for item in value:
-        if item is None:
-            continue
-        text = str(item).strip()
-        if text and text not in result:
-            result.append(text)
-    return result
+    return _dedupe(str(item).strip() for item in value if item is not None)
 
 
 def _as_dict_list(value: Any) -> list[dict[str, Any]]:
@@ -92,331 +305,18 @@ def _as_dict_list(value: Any) -> list[dict[str, Any]]:
     return [dict(item) for item in value if isinstance(item, dict)]
 
 
-def canonicalize_structured_note(payload: dict[str, Any], *, item: dict[str, Any], generated_at: str) -> dict[str, Any]:
-    note: dict[str, Any] = {
-        "creator": _as_string(item.get("creator_name")),
-        "title": _as_string(item.get("title")),
-        "source_type": _as_string(item.get("source_type")),
-        "source_url": _as_string(item.get("source_url")),
-        "published_at": _as_string(item.get("source_published_at")),
-        "generated_at": generated_at,
-        "time_sensitivity": _as_string(payload.get("time_sensitivity"), default="unknown"),
-    }
-    for field in TOP_LEVEL_LIST_FIELDS:
-        note[field] = _as_string_list(payload.get(field))
-    for field_name in UNIT_SCHEMAS:
-        note[field_name] = _canonicalize_objects(payload.get(field_name), field_name)
-    return note
+def _dedupe(values: Any) -> list[str]:
+    result: list[str] = []
+    for value in values:
+        text = str(value or "").strip()
+        if text and text not in result:
+            result.append(text)
+    return result
 
 
-def _canonicalize_objects(value: Any, field_name: str) -> list[dict[str, Any]]:
-    rows = _as_dict_list(value)
-    schema = UNIT_SCHEMAS[field_name]
-    required_string_fields = schema["required_string_fields"]
-    string_fields = schema["string_fields"]
-    list_fields = schema["list_fields"]
-    normalized: list[dict[str, Any]] = []
-    for row in rows:
-        item: dict[str, Any] = {}
-        for key in string_fields:
-            if key == "confidence":
-                item[key] = _as_string(row.get(key), default="unknown")
-            else:
-                item[key] = _as_string(row.get(key))
-        for key in list_fields:
-            item[key] = _as_string_list(row.get(key))
-        if _row_has_content(item, required_string_fields=required_string_fields):
-            normalized.append(item)
-    return normalized
-
-
-def _row_has_content(
-    row: dict[str, Any],
-    *,
-    required_string_fields: tuple[str, ...],
-) -> bool:
-    for key in required_string_fields:
-        value = row.get(key)
-        if isinstance(value, list) and _as_string_list(value):
-            return True
-        if _as_string(value):
-            return True
-    return False
-
-
-def build_note_units(note: dict[str, Any], *, item: dict[str, Any], created_at: str) -> list[dict[str, Any]]:
-    units: list[dict[str, Any]] = []
-    common_metadata = {
-        "content_modes": _as_string_list(note.get("content_modes")),
-        "time_sensitivity": _as_string(note.get("time_sensitivity"), default="unknown"),
-        "quality_flags": _as_string_list(note.get("quality_flags")),
-    }
-
-    overview_lines = _overview_lines(note)
-    if overview_lines:
-        units.append(
-            _make_unit(
-                item=item,
-                unit_type="item_overview",
-                source_stage="normalized",
-                raw_key=f"{item['item_id']}:item_overview",
-                text="\n".join(overview_lines),
-                metadata_json={
-                    **common_metadata,
-                    "domains": [],
-                    "instruments": [],
-                    "entities": [],
-                    "time_horizon": "",
-                    "keywords": [],
-                    "evidence_refs": [],
-                },
-                created_at=created_at,
-            )
-        )
-
-    for row in note.get("theses", []):
-        text = "\n".join(
-            line
-            for line in [
-                f"观点: {row.get('statement', '')}".strip(),
-                f"逻辑: {row.get('logic', '')}".strip(),
-                f"时间尺度: {row.get('time_horizon', '')}".strip(),
-                f"置信度: {row.get('confidence', '')}".strip(),
-            ]
-            if line.split(": ", 1)[-1]
-        )
-        units.append(
-            _make_unit(
-                item=item,
-                unit_type="thesis",
-                source_stage="normalized",
-                raw_key=f"{item['item_id']}:thesis:{row.get('statement')}",
-                text=text,
-                metadata_json=_unit_metadata(common_metadata, row, extra={"confidence": _as_string(row.get("confidence"), default="unknown")}),
-                created_at=created_at,
-            )
-        )
-
-    for row in note.get("knowledge_points", []):
-        text = "\n".join(
-            line
-            for line in [
-                f"知识点: {row.get('concept', '')}".strip(),
-                f"解释: {row.get('explanation', '')}".strip(),
-                f"意义: {row.get('why_it_matters', '')}".strip(),
-            ]
-            if line.split(": ", 1)[-1]
-        )
-        units.append(
-            _make_unit(
-                item=item,
-                unit_type="knowledge_point",
-                source_stage="normalized",
-                raw_key=f"{item['item_id']}:knowledge_point:{row.get('concept')}",
-                text=text,
-                metadata_json=_unit_metadata(common_metadata, row),
-                created_at=created_at,
-            )
-        )
-
-    for row in note.get("methods", []):
-        text = "\n".join(
-            line
-            for line in [
-                f"方法: {row.get('name', '')}".strip(),
-                f"步骤/机制: {'；'.join(_as_string_list(row.get('mechanism_or_steps')))}".strip(),
-                f"适用场景: {'；'.join(_as_string_list(row.get('use_cases')))}".strip(),
-                f"时间尺度: {row.get('time_horizon', '')}".strip(),
-            ]
-            if line.split(": ", 1)[-1]
-        )
-        units.append(
-            _make_unit(
-                item=item,
-                unit_type="method",
-                source_stage="normalized",
-                raw_key=f"{item['item_id']}:method:{row.get('name')}",
-                text=text,
-                metadata_json=_unit_metadata(common_metadata, row),
-                created_at=created_at,
-            )
-        )
-
-    for row in note.get("predictions", []):
-        text = "\n".join(
-            line
-            for line in [
-                f"预测: {row.get('statement', '')}".strip(),
-                f"标的: {row.get('target_instrument', '')}".strip(),
-                f"方向: {row.get('direction', '')}".strip(),
-                f"目标位: {row.get('target_level', '')}".strip(),
-                f"时间窗口: {row.get('time_window', '')}".strip(),
-                f"逻辑: {row.get('logic', '')}".strip(),
-                f"时间尺度: {row.get('time_horizon', '')}".strip(),
-                f"置信度: {row.get('confidence', '')}".strip(),
-            ]
-            if line.split(": ", 1)[-1]
-        )
-        units.append(
-            _make_unit(
-                item=item,
-                unit_type="prediction",
-                source_stage="normalized",
-                raw_key=f"{item['item_id']}:prediction:{row.get('statement')}",
-                text=text,
-                metadata_json=_unit_metadata(
-                    common_metadata,
-                    row,
-                    extra={
-                        "target_instrument": _as_string(row.get("target_instrument")),
-                        "direction": _as_string(row.get("direction")),
-                        "target_level": _as_string(row.get("target_level")),
-                        "time_window": _as_string(row.get("time_window")),
-                        "confidence": _as_string(row.get("confidence"), default="unknown"),
-                    },
-                ),
-                created_at=created_at,
-            )
-        )
-
-    for row in note.get("watch_items", []):
-        text = "\n".join(
-            line
-            for line in [
-                f"观测点: {row.get('statement', '')}".strip(),
-                f"关注原因: {row.get('why_watch', '')}".strip(),
-                f"触发/时间: {row.get('trigger_or_date', '')}".strip(),
-                f"时间尺度: {row.get('time_horizon', '')}".strip(),
-            ]
-            if line.split(": ", 1)[-1]
-        )
-        units.append(
-            _make_unit(
-                item=item,
-                unit_type="watch_item",
-                source_stage="normalized",
-                raw_key=f"{item['item_id']}:watch_item:{row.get('statement')}",
-                text=text,
-                metadata_json=_unit_metadata(
-                    common_metadata,
-                    row,
-                    extra={"trigger_or_date": _as_string(row.get("trigger_or_date"))},
-                ),
-                created_at=created_at,
-            )
-        )
-
-    for row in note.get("risks", []):
-        text = "\n".join(
-            line
-            for line in [
-                f"风险: {row.get('statement', '')}".strip(),
-                f"类型: {row.get('type', '')}".strip(),
-                f"时间尺度: {row.get('time_horizon', '')}".strip(),
-            ]
-            if line.split(": ", 1)[-1]
-        )
-        units.append(
-            _make_unit(
-                item=item,
-                unit_type="risk",
-                source_stage="normalized",
-                raw_key=f"{item['item_id']}:risk:{row.get('statement')}",
-                text=text,
-                metadata_json=_unit_metadata(
-                    common_metadata,
-                    row,
-                    extra={"risk_type": _as_string(row.get("type"))},
-                ),
-                created_at=created_at,
-            )
-        )
-
-    for row in note.get("key_facts", []):
-        text = "\n".join(
-            line
-            for line in [
-                f"事实: {row.get('statement', '')}".strip(),
-                f"时间尺度: {row.get('time_horizon', '')}".strip(),
-            ]
-            if line.split(": ", 1)[-1]
-        )
-        units.append(
-            _make_unit(
-                item=item,
-                unit_type="key_fact",
-                source_stage="normalized",
-                raw_key=f"{item['item_id']}:key_fact:{row.get('statement')}",
-                text=text,
-                metadata_json=_unit_metadata(common_metadata, row),
-                created_at=created_at,
-            )
-        )
-
-    return [unit for unit in units if unit["text"].strip()]
-
-
-def _overview_lines(note: dict[str, Any]) -> list[str]:
-    bullets = _as_string_list(note.get("summary_bullets"))
-    if not bullets:
-        bullets = [
-            _as_string(row.get("statement"))
-            for row in note.get("theses", [])[:3]
-            if _as_string(row.get("statement"))
-        ]
-    return [f"- {bullet}" for bullet in bullets[:8]]
-
-
-def _unit_metadata(common_metadata: dict[str, Any], row: dict[str, Any], extra: dict[str, Any] | None = None) -> dict[str, Any]:
-    payload = {
-        **common_metadata,
-        "domains": _as_string_list(row.get("domains")),
-        "instruments": _as_string_list(row.get("instruments")),
-        "entities": _as_string_list(row.get("entities")),
-        "time_horizon": _as_string(row.get("time_horizon")),
-        "keywords": _as_string_list(row.get("keywords")),
-        "evidence_refs": _as_string_list(row.get("evidence_refs")),
-    }
-    if extra:
-        payload.update(extra)
-    return payload
-
-
-def _make_unit(
-    *,
-    item: dict[str, Any],
-    unit_type: str,
-    source_stage: str,
-    raw_key: str,
-    text: str,
-    metadata_json: dict[str, Any],
-    created_at: str,
-) -> dict[str, Any]:
-    creator = _as_string(item.get("creator_name"))
-    title = _as_string(item.get("title"))
-    body = "\n".join(
-        line
-        for line in [
-            f"标题: {title}",
-            f"作者: {creator}",
-            f"发布时间: {_as_string(item.get('source_published_at'))}",
-            f"类型: {unit_type}",
-            text.strip(),
-        ]
-        if line.strip()
-    )
-    return {
-        "unit_id": stable_id("unit", raw_key, length=24),
-        "item_id": str(item["item_id"]),
-        "source_stage": source_stage,
-        "unit_type": unit_type,
-        "creator": creator,
-        "title": title,
-        "source_type": _as_string(item.get("source_type")),
-        "source_url": _as_string(item.get("source_url")),
-        "published_at": _as_string(item.get("source_published_at")),
-        "text": body,
-        "metadata_json": metadata_json,
-        "created_at": created_at,
-        "updated_at": created_at,
-    }
+def _item_organizations(item: dict[str, Any]) -> list[str]:
+    source_native = item.get("source_native") or {}
+    if not isinstance(source_native, dict):
+        return []
+    organization = _as_string(source_native.get("organization_name"))
+    return [organization] if organization else []

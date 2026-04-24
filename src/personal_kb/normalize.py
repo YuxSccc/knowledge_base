@@ -3,7 +3,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import re
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -12,89 +11,18 @@ import httpx
 
 from .config import AppPaths, Settings
 from .db import Database
-from .note_adapter import canonicalize_structured_note
+from .note_adapter import canonicalize_model_note, is_v2_structured_note
 from .storage import item_paths, stable_id, write_json
 from .utils import utc_now_iso
 
 logger = logging.getLogger(__name__)
 
-PROMPT_PLACEHOLDER = "<在这里粘贴 transcript_sparse.md、transcript.md 或 transcript.txt 全文>"
+PROMPT_PLACEHOLDER = "<在这里粘贴待整理材料全文>"
 BATCH_TOOL_DIR = "normalize_batches"
-
-
-def _extract_json_slice(text: str) -> str:
-    cleaned = text.strip()
-    if cleaned.startswith("```"):
-        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
-        cleaned = re.sub(r"\s*```$", "", cleaned)
-    start = cleaned.find("{")
-    end = cleaned.rfind("}")
-    if start == -1 or end == -1:
-        raise ValueError("no JSON object found in model response")
-    return cleaned[start : end + 1]
-
-
-def _repair_json_string_literals(text: str) -> str:
-    result: list[str] = []
-    in_string = False
-    escape = False
-    idx = 0
-    length = len(text)
-    while idx < length:
-        ch = text[idx]
-        if not in_string:
-            result.append(ch)
-            if ch == '"':
-                in_string = True
-                escape = False
-            idx += 1
-            continue
-
-        if escape:
-            result.append(ch)
-            escape = False
-            idx += 1
-            continue
-
-        if ch == "\\":
-            result.append(ch)
-            escape = True
-            idx += 1
-            continue
-
-        if ch == '"':
-            lookahead = idx + 1
-            while lookahead < length and text[lookahead] in " \t\r\n":
-                lookahead += 1
-            if lookahead >= length or text[lookahead] in {",", ":", "}", "]"}:
-                result.append(ch)
-                in_string = False
-            else:
-                result.append("'")
-            idx += 1
-            continue
-
-        if ord(ch) < 0x20:
-            result.append(" ")
-            idx += 1
-            continue
-
-        result.append(ch)
-        idx += 1
-    return "".join(result)
 
 
 def _sanitize_source_text_for_prompt(text: str) -> str:
     return text.replace('"', "'")
-
-
-def extract_json_object(text: str) -> dict[str, Any]:
-    raw_slice = _extract_json_slice(text)
-    try:
-        return json.loads(raw_slice)
-    except json.JSONDecodeError:
-        repaired = _repair_json_string_literals(raw_slice)
-        return json.loads(repaired)
 
 
 class NormalizationService:
@@ -117,7 +45,7 @@ class NormalizationService:
                 continue
             existing = self.db.get_normalized_note(item_id)
             file_path = item_paths(self.paths, item_id).normalized_dir / "structured_note.json"
-            if existing and existing.get("status") == "succeeded" and file_path.exists():
+            if existing and existing.get("status") == "succeeded" and file_path.exists() and is_v2_structured_note(existing.get("note_json")):
                 results.append({"item_id": item_id, "status": "skipped", "reason": "already_normalized"})
                 continue
             recovered = self._recover_local_note_if_present(item_id, existing=existing)
@@ -222,9 +150,8 @@ class NormalizationService:
         response_payload = self._chat_completion(prompt_text)
         generated_at = utc_now_iso()
         try:
-            content = str(response_payload["choices"][0]["message"]["content"])
-            parsed = extract_json_object(content)
-            canonical = canonicalize_structured_note(parsed, item=item, generated_at=generated_at)
+            content = self._message_content(response_payload)
+            canonical = canonicalize_model_note(content, item=item, generated_at=generated_at)
         except Exception as exc:  # noqa: BLE001
             self._write_failed_raw_output(
                 item_id=item_id,
@@ -251,13 +178,14 @@ class NormalizationService:
             provider="openai_compatible_chat",
             model_name=self.settings.llm_model,
             generated_at=generated_at,
+            model_note_text=content,
         )
 
     def delete_notes(self, item_ids: list[str]) -> dict[str, Any]:
         removed = 0
         for item_id in item_ids:
             paths = item_paths(self.paths, item_id)
-            for name in ["structured_note.json", "raw_model_output.json"]:
+            for name in ["structured_note.json", "raw_model_output.json", "model_note.md"]:
                 target = paths.normalized_dir / name
                 if target.exists():
                     target.unlink()
@@ -379,13 +307,12 @@ class NormalizationService:
                     continue
                 processed_item_ids.add(item_id)
                 try:
-                    content = str(payload["response"]["body"]["choices"][0]["message"]["content"])
+                    content = self._message_content(payload["response"]["body"])
                     item = self.db.get_item(item_id)
                     if not item:
                         continue
                     generated_at = utc_now_iso()
-                    parsed = extract_json_object(content)
-                    canonical = canonicalize_structured_note(parsed, item=item, generated_at=generated_at)
+                    canonical = canonicalize_model_note(content, item=item, generated_at=generated_at)
                     self._persist_normalized_note(
                         item_id=item_id,
                         canonical=canonical,
@@ -399,6 +326,7 @@ class NormalizationService:
                         provider="dashscope_batch_file",
                         model_name=self.settings.llm_model,
                         generated_at=generated_at,
+                        model_note_text=content,
                     )
                     results.append(
                         {
@@ -507,11 +435,14 @@ class NormalizationService:
         provider: str,
         model_name: str,
         generated_at: str,
+        model_note_text: str | None = None,
     ) -> dict[str, Any]:
         paths = item_paths(self.paths, item_id)
         paths.ensure()
         write_json(paths.normalized_dir / "structured_note.json", canonical)
         write_json(paths.normalized_dir / "raw_model_output.json", raw_payload)
+        if model_note_text is not None:
+            (paths.normalized_dir / "model_note.md").write_text(model_note_text.strip() + "\n", encoding="utf-8")
         note = {
             "note_id": stable_id("note", item_id),
             "item_id": item_id,
@@ -545,6 +476,9 @@ class NormalizationService:
             canonical = json.loads(structured_path.read_text(encoding="utf-8"))
         except json.JSONDecodeError:
             logger.warning("normalize local recovery skipped invalid structured note item_id=%s", item_id)
+            return None
+        if not is_v2_structured_note(canonical):
+            logger.info("normalize local recovery skipped stale V1 note item_id=%s", item_id)
             return None
 
         raw_path = paths.normalized_dir / "raw_model_output.json"
@@ -612,12 +546,12 @@ class NormalizationService:
         try:
             raw_payload = json.loads(raw_path.read_text(encoding="utf-8"))
             response_payload = raw_payload.get("response_payload") or {}
-            content = response_payload["choices"][0]["message"]["content"]
-            if not isinstance(content, str):
-                return None
+            if "response" in response_payload:
+                content = self._message_content(response_payload["response"]["body"])
+            else:
+                content = self._message_content(response_payload)
             generated_at = str(raw_payload.get("generated_at") or utc_now_iso())
-            parsed = extract_json_object(content)
-            canonical = canonicalize_structured_note(parsed, item=item, generated_at=generated_at)
+            canonical = canonicalize_model_note(content, item=item, generated_at=generated_at)
         except Exception:
             return None
 
@@ -645,6 +579,7 @@ class NormalizationService:
             provider=provider,
             model_name=model_name,
             generated_at=generated_at,
+            model_note_text=content,
         )
 
     def _build_prompt_request(self, item: dict[str, Any]) -> tuple[str, dict[str, Any]]:
@@ -673,6 +608,13 @@ class NormalizationService:
             "template_chars": len(prompt_template),
         }
 
+    @staticmethod
+    def _message_content(response_payload: dict[str, Any]) -> str:
+        content = response_payload["choices"][0]["message"]["content"]
+        if not isinstance(content, str):
+            raise ValueError("model response content is not a string")
+        return content
+
     def _chat_completion(self, prompt_text: str) -> dict[str, Any]:
         response = httpx.post(
             f"{self._api_base_url()}/chat/completions",
@@ -700,11 +642,11 @@ class NormalizationService:
     def _normalize_input_path(self, item_id: str) -> Path:
         paths = item_paths(self.paths, item_id)
         candidates = [
-            paths.extracted_dir / "transcript_sparse.md",
-            paths.extracted_dir / "transcript.md",
             paths.extracted_dir / "source_text.md",
-            paths.extracted_dir / "transcript.txt",
+            paths.extracted_dir / "transcript.md",
             paths.extracted_dir / "source_text.txt",
+            paths.extracted_dir / "transcript.txt",
+            paths.extracted_dir / "transcript_sparse.md",
         ]
         for candidate in candidates:
             if candidate.exists():

@@ -7,7 +7,7 @@ from typing import Any
 from .storage import rel_path, sha256_file, stable_id
 from .utils import utc_now_iso
 
-READY_ITEM_STATUSES = frozenset({"downloaded", "extracted", "normalized", "indexed", "transcribed"})
+READY_ITEM_STATUSES = frozenset({"downloaded", "extracted", "normalized", "transcribed"})
 
 
 def is_ready_item_status(status: Any) -> bool:
