@@ -14,7 +14,8 @@ if str(SRC) not in sys.path:
 
 from personal_kb.config import AppPaths, Settings
 from personal_kb.db import Database
-from personal_kb.elasticsearch import ElasticsearchDocumentBuilder, ElasticsearchIndexService, ElasticsearchRetrievalService
+from personal_kb.elasticsearch import ElasticsearchDocumentBuilder, ElasticsearchIndexService, ElasticsearchRetrievalService, _index_body
+from personal_kb.query_schema import CanonicalQuery
 from personal_kb.storage import item_paths, write_json
 
 
@@ -31,6 +32,13 @@ def _settings(root: Path) -> Settings:
 
 def _now() -> str:
     return "2026-04-01T00:00:00+08:00"
+
+
+def _query_bool(request: dict) -> dict:
+    query = request["query"]
+    if "function_score" in query:
+        return query["function_score"]["query"]["bool"]
+    return query["bool"]
 
 
 def _seed(db: Database, paths: AppPaths, *, item_id: str = "item_a", v2: bool = True) -> dict:
@@ -138,6 +146,14 @@ def _seed(db: Database, paths: AppPaths, *, item_id: str = "item_a", v2: bool = 
 
 
 class ElasticsearchTests(unittest.TestCase):
+    def test_index_body_uses_configured_text_analyzer(self) -> None:
+        body = _index_body(text_analyzer="smartcn", embedding_dimension=1024)
+        properties = body["mappings"]["properties"]
+        self.assertEqual(properties["topic"]["analyzer"], "smartcn")
+        self.assertEqual(properties["summary"]["search_analyzer"], "smartcn")
+        self.assertEqual(properties["details"]["analyzer"], "smartcn")
+        self.assertEqual(properties["embedding"], {"type": "dense_vector", "dims": 1024, "index": True, "similarity": "cosine"})
+
     def test_document_builder_emits_one_doc_per_topic_card_without_raw_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -178,13 +194,18 @@ class ElasticsearchTests(unittest.TestCase):
             try:
                 item = _seed(db, paths)
                 settings = _settings(root)
-                with patch("personal_kb.elasticsearch.ElasticsearchClient") as client_cls:
+                with patch("personal_kb.elasticsearch.ElasticsearchClient") as client_cls, patch(
+                    "personal_kb.elasticsearch.DashScopeEmbeddingClient"
+                ) as embedding_cls:
                     client = client_cls.return_value
+                    embedding_cls.return_value.embed_texts.return_value = [[0.1] * 1024, [0.2] * 1024]
                     result = ElasticsearchIndexService(paths=paths, settings=settings, db=db).index_items([item])
                     self.assertEqual(result[0]["status"], "indexed")
                     client.ensure_index.assert_called_once()
                     client.delete_items.assert_called_once_with(["item_a"])
                     self.assertEqual(client.index_document.call_count, 2)
+                    first_doc = client.index_document.call_args_list[0].args[0]
+                    self.assertEqual(len(first_doc.payload["embedding"]), 1024)
             finally:
                 db.close()
 
@@ -210,6 +231,7 @@ class ElasticsearchTests(unittest.TestCase):
                         "sort": [{"field": "published_at", "order": "desc"}],
                         "limit_items": None,
                     },
+                    catalog={},
                     to_dict=lambda: {"validated_schema": "ok"},
                 )
                 raw = {
@@ -241,18 +263,259 @@ class ElasticsearchTests(unittest.TestCase):
                 }
                 with patch("personal_kb.elasticsearch.RemoteOneShotQuerySchemaParser") as parser_cls, patch(
                     "personal_kb.elasticsearch.ElasticsearchClient"
-                ) as client_cls:
+                ) as client_cls, patch("personal_kb.elasticsearch.DashScopeEmbeddingClient") as embedding_cls, patch(
+                    "personal_kb.elasticsearch.DashScopeRerankClient"
+                ) as rerank_cls:
                     parser_cls.return_value.parse.return_value = artifact
-                    client_cls.return_value.search = MagicMock(return_value=raw)
+                    embedding_cls.return_value.embed_query.return_value = [0.1] * 1024
+                    rerank_cls.return_value.rerank.return_value = {"output": {"results": [{"index": 0, "relevance_score": 0.9}]}}
+                    client_cls.return_value.search = MagicMock(side_effect=[raw, raw])
                     result = ElasticsearchRetrievalService(root=root, paths=paths, settings=settings, db=db).retrieve("地平线石油")
-                    request = result["retrieval_plan"]["request"]
-                    filters = request["query"]["bool"]["filter"]
+                    request = result["retrieval_plan"]["bm25_request"]
+                    filters = _query_bool(request)["filter"]
                     self.assertIn({"terms": {"creator": ["Ariston"]}}, filters)
                     self.assertIn({"terms": {"series_ids": ["weekly_wrap"]}}, filters)
-                    self.assertEqual(request["query"]["bool"]["should"], [{"terms": {"types": ["viewpoint"], "boost": 1.5}}])
-                    self.assertEqual(request["sort"][0], {"_score": {"order": "desc"}})
+                    self.assertEqual(_query_bool(request)["should"], [{"terms": {"types": ["viewpoint"], "boost": 1.5}}])
+                    self.assertEqual(request["sort"][0], {"published_at_ts": {"order": "desc", "missing": "_last"}})
+                    self.assertEqual(request["sort"][1], {"_score": {"order": "desc"}})
                     self.assertEqual(result["hits"][0]["item_id"], "item_a")
                     self.assertEqual(result["grouped_hits"][0]["cards"][0]["topic"], "石油")
+                    self.assertEqual(result["answerability"]["status"], "ok")
+                    self.assertEqual(result["retrieval_plan"]["engine"], "elasticsearch_hybrid")
+                    self.assertEqual(result["rerank_raw_response"]["output"]["results"][0]["relevance_score"], 0.9)
+            finally:
+                db.close()
+
+    def test_retrieve_expands_creator_aliases_from_parser_catalog(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = AppPaths.from_root(root)
+            paths.ensure()
+            db = Database(paths.meta_db)
+            try:
+                settings = _settings(root)
+                artifact = SimpleNamespace(
+                    validated_schema={
+                        "mode": "topic_summary",
+                        "creators": ["之亦"],
+                        "organizations": [],
+                        "time_range": {},
+                        "source_types": ["bilibili_video"],
+                        "series": [],
+                        "topics": ["大豆"],
+                        "focus_types": [],
+                        "sort": [{"field": "relevance", "order": "desc"}],
+                        "limit_items": None,
+                    },
+                    catalog={
+                        "creators_catalog": [
+                            {
+                                "display_name": "之亦",
+                                "aliases": ["之亦Alva"],
+                                "source_types": ["bilibili_video", "xiaohongshu_live_replay"],
+                            }
+                        ]
+                    },
+                    to_dict=lambda: {},
+                )
+                with patch("personal_kb.elasticsearch.RemoteOneShotQuerySchemaParser") as parser_cls, patch(
+                    "personal_kb.elasticsearch.ElasticsearchClient"
+                ) as client_cls, patch("personal_kb.elasticsearch.DashScopeEmbeddingClient") as embedding_cls, patch(
+                    "personal_kb.elasticsearch.DashScopeRerankClient"
+                ) as rerank_cls:
+                    parser_cls.return_value.parse.return_value = artifact
+                    embedding_cls.return_value.embed_query.return_value = [0.1] * 1024
+                    rerank_cls.return_value.rerank.return_value = {"output": {"results": []}}
+                    client_cls.return_value.search.return_value = {"hits": {"hits": []}}
+                    ElasticsearchRetrievalService(root=root, paths=paths, settings=settings, db=db).retrieve("之亦大豆")
+                    request = client_cls.return_value.search.call_args_list[0].args[0]
+                    self.assertIn({"terms": {"creator": ["之亦", "之亦Alva"]}}, _query_bool(request)["filter"])
+            finally:
+                db.close()
+
+    def test_recent_preset_adds_45_day_hard_filter_and_15_day_decay(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = AppPaths.from_root(root)
+            paths.ensure()
+            db = Database(paths.meta_db)
+            try:
+                settings = _settings(root)
+                artifact = SimpleNamespace(
+                    validated_schema={
+                        "mode": "topic_summary",
+                        "creators": ["之亦"],
+                        "organizations": [],
+                        "time_range": {"preset": "recent", "gte": None, "lte": None},
+                        "source_types": [],
+                        "series": [],
+                        "primary_topics": ["明泰铝业"],
+                        "secondary_topics": [],
+                        "intent_terms": ["观点"],
+                        "topics": ["明泰铝业", "观点"],
+                        "focus_types": [],
+                        "sort": [{"field": "relevance", "order": "desc"}],
+                        "limit_items": None,
+                    },
+                    catalog={},
+                    to_dict=lambda: {},
+                )
+                with patch("personal_kb.elasticsearch.RemoteOneShotQuerySchemaParser") as parser_cls, patch(
+                    "personal_kb.elasticsearch.ElasticsearchClient"
+                ) as client_cls, patch("personal_kb.elasticsearch.DashScopeEmbeddingClient") as embedding_cls, patch(
+                    "personal_kb.elasticsearch.DashScopeRerankClient"
+                ) as rerank_cls:
+                    parser_cls.return_value.parse.return_value = artifact
+                    embedding_cls.return_value.embed_query.return_value = [0.1] * 1024
+                    rerank_cls.return_value.rerank.return_value = {"output": {"results": []}}
+                    client_cls.return_value.search.return_value = {"hits": {"hits": []}}
+                    ElasticsearchRetrievalService(root=root, paths=paths, settings=settings, db=db).retrieve("之亦最近怎么看明泰铝业")
+                    request = client_cls.return_value.search.call_args_list[0].args[0]
+                    filters = _query_bool(request)["filter"]
+                    self.assertIn({"range": {"published_at": {"gte": "now-45d/d", "lte": "now"}}}, filters)
+                    function_score = request["query"]["function_score"]
+                    self.assertEqual(
+                        function_score["functions"][0]["gauss"]["published_at"],
+                        {"origin": "now", "scale": "15d", "decay": 0.5},
+                    )
+            finally:
+                db.close()
+
+    def test_vector_candidate_request_uses_same_schema_filters(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = AppPaths.from_root(root)
+            paths.ensure()
+            db = Database(paths.meta_db)
+            try:
+                settings = _settings(root)
+                service = ElasticsearchRetrievalService(root=root, paths=paths, settings=settings, db=db)
+                canonical = CanonicalQuery.from_dict(
+                    {
+                        "mode": "topic_summary",
+                        "creators": ["之亦"],
+                        "organizations": ["地平线"],
+                        "time_range": {"preset": "recent", "gte": None, "lte": None},
+                        "source_types": ["xiaohongshu_live_replay"],
+                        "series": ["zhiyi_weekly_meeting"],
+                        "topics": ["大豆"],
+                        "sort": [],
+                    }
+                )
+                request = service._build_schema_filtered_candidate_request(
+                    canonical=canonical,
+                    catalog={
+                        "creators_catalog": [
+                            {
+                                "display_name": "之亦",
+                                "aliases": ["之亦Alva"],
+                            }
+                        ]
+                    },
+                    size=30,
+                )
+                filters = request["query"]["bool"]["filter"]
+                self.assertEqual(request["size"], 30)
+                self.assertIn({"terms": {"creator": ["之亦", "之亦Alva"]}}, filters)
+                self.assertIn({"terms": {"organizations": ["地平线"]}}, filters)
+                self.assertIn({"terms": {"source_type": ["xiaohongshu_live_replay"]}}, filters)
+                self.assertIn({"terms": {"series_ids": ["zhiyi_weekly_meeting"]}}, filters)
+                self.assertIn({"range": {"published_at": {"gte": "now-45d/d", "lte": "now"}}}, filters)
+            finally:
+                db.close()
+
+    def test_calendar_time_presets_add_hard_date_filters(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = AppPaths.from_root(root)
+            paths.ensure()
+            db = Database(paths.meta_db)
+            try:
+                settings = _settings(root)
+                service = ElasticsearchRetrievalService(root=root, paths=paths, settings=settings, db=db)
+                expected = {
+                    "yesterday": {"range": {"published_at": {"gte": "now-1d/d", "lt": "now/d"}}},
+                    "last_week": {"range": {"published_at": {"gte": "now-1w/w", "lt": "now/w"}}},
+                    "this_week": {"range": {"published_at": {"gte": "now/w", "lte": "now"}}},
+                    "this_month": {"range": {"published_at": {"gte": "now/M", "lte": "now"}}},
+                }
+                for preset, filter_clause in expected.items():
+                    canonical = CanonicalQuery.from_dict(
+                        {
+                            "mode": "discover_recent",
+                            "time_range": {"preset": preset, "gte": None, "lte": None},
+                            "sort": [],
+                        }
+                    )
+                    request = service._build_schema_filtered_candidate_request(canonical=canonical, catalog={}, size=30)
+                    self.assertIn(filter_clause, request["query"]["bool"]["filter"])
+            finally:
+                db.close()
+
+    def test_retrieve_marks_low_confidence_when_topics_are_absent_from_hits(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = AppPaths.from_root(root)
+            paths.ensure()
+            db = Database(paths.meta_db)
+            try:
+                settings = _settings(root)
+                artifact = SimpleNamespace(
+                    validated_schema={
+                        "mode": "topic_summary",
+                        "creators": [],
+                        "organizations": [],
+                        "time_range": {},
+                        "source_types": [],
+                        "series": [],
+                        "topics": ["可可", "咖啡"],
+                        "focus_types": [],
+                        "sort": [{"field": "relevance", "order": "desc"}],
+                        "limit_items": None,
+                    },
+                    catalog={},
+                    to_dict=lambda: {},
+                )
+                raw = {
+                    "hits": {
+                        "total": {"value": 1},
+                        "hits": [
+                            {
+                                "_score": 1.0,
+                                "_source": {
+                                    "item_id": "item_a",
+                                    "card_index": 1,
+                                    "topic": "黄金",
+                                    "canonical_title": "Gold",
+                                    "creator": "Ariston",
+                                    "published_at": _now(),
+                                    "published_at_ts": 1774972800,
+                                    "series_names": [],
+                                    "source_url": "https://example.com",
+                                    "summary": "黄金观点",
+                                    "details": ["黄金风险收益比"],
+                                    "organizations": [],
+                                    "source_type": "zsxq_pdf_document",
+                                    "types": ["viewpoint"],
+                                    "canonical_terms": ["黄金"],
+                                    "surface_terms": [],
+                                },
+                            }
+                        ],
+                    }
+                }
+                with patch("personal_kb.elasticsearch.RemoteOneShotQuerySchemaParser") as parser_cls, patch(
+                    "personal_kb.elasticsearch.ElasticsearchClient"
+                ) as client_cls, patch("personal_kb.elasticsearch.DashScopeEmbeddingClient") as embedding_cls, patch(
+                    "personal_kb.elasticsearch.DashScopeRerankClient"
+                ) as rerank_cls:
+                    parser_cls.return_value.parse.return_value = artifact
+                    embedding_cls.return_value.embed_query.return_value = [0.1] * 1024
+                    rerank_cls.return_value.rerank.return_value = {"output": {"results": [{"index": 0, "relevance_score": 0.7}]}}
+                    client_cls.return_value.search = MagicMock(side_effect=[raw, raw])
+                    result = ElasticsearchRetrievalService(root=root, paths=paths, settings=settings, db=db).retrieve("有没有可可咖啡观点")
+                    self.assertEqual(result["answerability"]["status"], "low_confidence")
+                    self.assertIn("top_hits_do_not_contain_primary_specific_topic", result["answerability"]["reasons"])
             finally:
                 db.close()
 
@@ -277,16 +540,21 @@ class ElasticsearchTests(unittest.TestCase):
                         "sort": [],
                         "limit_items": None,
                     },
+                    catalog={},
                     to_dict=lambda: {},
                 )
                 with patch("personal_kb.elasticsearch.RemoteOneShotQuerySchemaParser") as parser_cls, patch(
                     "personal_kb.elasticsearch.ElasticsearchClient"
-                ) as client_cls:
+                ) as client_cls, patch("personal_kb.elasticsearch.DashScopeEmbeddingClient") as embedding_cls, patch(
+                    "personal_kb.elasticsearch.DashScopeRerankClient"
+                ) as rerank_cls:
                     parser_cls.return_value.parse.return_value = artifact
+                    embedding_cls.return_value.embed_query.return_value = [0.1] * 1024
+                    rerank_cls.return_value.rerank.return_value = {"output": {"results": []}}
                     client_cls.return_value.search.return_value = {"hits": {"hits": []}}
                     ElasticsearchRetrievalService(root=root, paths=paths, settings=settings, db=db).retrieve("原始问题")
-                    request = client_cls.return_value.search.call_args.args[0]
-                    self.assertEqual(request["query"]["bool"]["must"][0]["multi_match"]["query"], "原始问题")
+                    request = client_cls.return_value.search.call_args_list[0].args[0]
+                    self.assertEqual(_query_bool(request)["must"][0]["multi_match"]["query"], "原始问题")
             finally:
                 db.close()
 

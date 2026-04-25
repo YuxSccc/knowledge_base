@@ -36,14 +36,30 @@ def parser_system_prompt() -> str:
     return (
         "你负责把自然语言知识库问题解析成 CanonicalQuery JSON。"
         "只输出一个 JSON 对象，不要输出 markdown，不要输出解释。"
+        "输出对象只能包含这些字段：mode, creators, organizations, time_range, source_types, series, primary_topics, secondary_topics, intent_terms, topics, focus_types, sort, limit_items。"
         "creators、organizations、series、source_types、focus_types 必须从提供的候选集中选择。"
-        "topics 可以是自由生成的简短主题词。"
+        "primary_topics、secondary_topics、intent_terms、topics 可以是自由生成的简短主题词。"
         "如果没有足够把握，字段应留空数组或 null，而不是猜测。"
     )
 
 
 def render_catalog_for_prompt(catalog_payload: dict[str, Any]) -> str:
     lines: list[str] = []
+    runtime_context = catalog_payload.get("runtime_context") or {}
+    if isinstance(runtime_context, dict):
+        current_date = str(runtime_context.get("current_date") or "").strip()
+        corpus_range = runtime_context.get("corpus_published_at_range") or {}
+        if current_date or isinstance(corpus_range, dict):
+            lines.append("时间上下文：")
+            if current_date:
+                lines.append(f"- current_date={current_date}")
+            if isinstance(corpus_range, dict):
+                gte = str(corpus_range.get("gte") or "").strip()
+                lte = str(corpus_range.get("lte") or "").strip()
+                if gte or lte:
+                    lines.append(f"- corpus_published_at_range={gte or 'unknown'}..{lte or 'unknown'}")
+            lines.append("")
+
     lines.append("候选 creators：")
     creators = catalog_payload.get("creators_catalog") or []
     if creators:
@@ -126,16 +142,26 @@ def one_shot_parser_prompt(*, query: str, catalog_payload: dict[str, Any]) -> st
         "- creators: 从候选 creators 中选择零个或多个目标。creator 来自作品自身的作者元数据；如果 query 明显指向某人，或者指向与其强绑定的组织/系列，就可以填写。\n"
         "- organizations: 从候选 organizations 中选择零个或多个目标。organization 不是 creator alias；只有用户明显问组织或机构时才填写。\n"
         "- time_range: 如果 query 明确提到了 最近/昨天/上周/本周/本月/最新一期 等相对时间，优先填写 preset；不要擅自展开成具体日期。\n"
+        "  如果 query 提到“三月下旬、4月初、3月20日以后”这类缺少年份但带有月份/日期的时间，用 current_date 的年份解释；如果这样会落在语料发布时间范围之外，再保持 preset/custom 并留空具体日期。\n"
+        "  “最近”默认只填 preset=recent，不要自己展开成具体日期；“最新一期”默认 preset=latest 且 limit_items=1。\n"
         "- source_types: 只有在 query 对平台或内容形态有明显限定时才填写，否则留空。\n"
         "- series: 填写候选 series 的 id，不填写 name。只有在 query 明显指向某个系列，或 query 的描述与系列 description 高度吻合时才填写。series 是用户定义或稳定归纳出的系列，不是开放关键词。\n"
-        "- topics: 提取少量可能相关的主题词；可以适当泛化一层。例如“过去半年A关于大豆的观点是什么”可以写成 大豆、农产品、农业。不要把整句 query 直接抄进去。\n"
+        "- primary_topics: 用户真正要问的核心对象，通常是资产、公司、人物、事件、理论或明确主题。必须尽量少，通常 1-2 个。例如“之亦最近怎么看明泰铝业”填 明泰铝业。\n"
+        "- secondary_topics: 辅助召回的上位概念、相关行业或语义扩展。可以适当泛化一层。例如“过去半年A关于大豆的观点是什么”可填 农产品、农业。\n"
+        "- intent_terms: 问法意图词，不是检索实体。例如 观点、计划、总结、风险、投资机会、估值、复盘。不要把它们和 primary_topics 混在一起。\n"
+        "- topics: 必须等于 primary_topics + secondary_topics + intent_terms 的去重合并，用于兼容旧流程。\n"
         "- focus_types: 这是弱字段。它对应 Normalize V2 topic card 的 Types。只有在置信度较高、或者用户意图非常明显时才填写；否则返回空数组，避免召回过少。比如“有哪些投资机会”可偏向 prediction/risk；“简单说说过去一个月有哪些关键信息”可偏向 overview；“PBROE 的投资原理是怎么说的”可偏向 method/knowledge。\n"
-        "- sort: 用排序表达式数组表示排序意图。一般“最近/最新/新发”优先 published_at desc；普通主题检索优先 relevance desc，再辅以 published_at desc。\n"
+        "- sort: 必须是对象数组，每个对象格式固定为 {\"field\":\"published_at|relevance\",\"order\":\"asc|desc\"}。不要输出 \"published_at desc\" 这种字符串。\n"
+        "  只有当用户是在找某个已知 series/栏目/平台的“最新一期、最近几期、上周几场”时，才把 published_at desc 放在第一位。\n"
+        "  如果用户问的是“关于某个主题/资产/事件的视频或观点”，即使出现“最近/新发”，也应先 relevance desc，再 published_at desc，避免只因时间新而召回弱相关内容。\n"
         "- limit_items: 只有在 query 明显要求最新一期、某一条、少数几条时才填写；否则设为 null。\n\n"
         "重要约束：\n"
+        "- 顶层不要输出 discover_recent、item_summary、series_slice_summary、topic_summary 这类布尔字段；mode 已经表达模式。\n"
+        "- time_range 必须是对象，格式为 {\"preset\": null, \"gte\": null, \"lte\": null}；不要输出 null。\n"
         "- creators、organizations、series、source_types、focus_types 只能从候选集中选择。\n"
         "- 不要发明新的 creator、organization、series、source_type 或 focus_type。\n"
-        "- topics 可以自由生成，但应尽量短。\n"
+        "- primary_topics、secondary_topics、intent_terms、topics 可以自由生成，但应尽量短。\n"
+        "- 不要把“观点、看法、计划、总结、视频、内容”这类意图词放进 primary_topics。\n"
         "- 如果没有足够把握，宁可留空，也不要强行填写。\n\n"
         f"{render_catalog_for_prompt(catalog_payload)}\n\n"
         f"用户问题：\n{query}\n\n"

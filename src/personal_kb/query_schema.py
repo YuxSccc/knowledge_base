@@ -80,6 +80,9 @@ class CanonicalQuery:
     time_range: TimeRange = field(default_factory=TimeRange)
     source_types: list[str] = field(default_factory=list)
     series: list[str] = field(default_factory=list)
+    primary_topics: list[str] = field(default_factory=list)
+    secondary_topics: list[str] = field(default_factory=list)
+    intent_terms: list[str] = field(default_factory=list)
     topics: list[str] = field(default_factory=list)
     focus_types: list[str] = field(default_factory=list)
     sort: list[SortClause] = field(default_factory=lambda: [SortClause(field="relevance", order="desc")])
@@ -110,6 +113,18 @@ class CanonicalQuery:
         sort_payload = payload.get("sort") or []
         if not isinstance(sort_payload, list):
             raise TypeError("sort must be a list")
+        sort_clauses: list[SortClause] = []
+        for item in sort_payload:
+            if not isinstance(item, dict):
+                raise TypeError("sort items must be objects with field/order")
+            sort_clauses.append(SortClause(field=str(item["field"]).strip(), order=str(item["order"]).strip()))
+        primary_topics = _string_list(payload.get("primary_topics"))
+        secondary_topics = _string_list(payload.get("secondary_topics"))
+        intent_terms = _string_list(payload.get("intent_terms"))
+        legacy_topics = _string_list(payload.get("topics"))
+        if not primary_topics and not secondary_topics and not intent_terms and legacy_topics:
+            primary_topics = legacy_topics
+        topics = legacy_topics or _merge_unique([primary_topics, secondary_topics, intent_terms])
         return cls(
             mode=str(payload.get("mode") or "").strip(),
             creators=_string_list(payload.get("creators")),
@@ -121,9 +136,12 @@ class CanonicalQuery:
             ),
             source_types=_string_list(payload.get("source_types")),
             series=_string_list(payload.get("series")),
-            topics=_string_list(payload.get("topics")),
+            primary_topics=primary_topics,
+            secondary_topics=secondary_topics,
+            intent_terms=intent_terms,
+            topics=topics,
             focus_types=_string_list(payload.get("focus_types")),
-            sort=[SortClause(field=str(item["field"]).strip(), order=str(item["order"]).strip()) for item in sort_payload],
+            sort=sort_clauses,
             limit_items=_optional_positive_int(payload.get("limit_items")),
         )
 
@@ -195,6 +213,15 @@ def _string_list(value: Any) -> list[str]:
         text = str(item or "").strip()
         if text and text not in result:
             result.append(text)
+    return result
+
+
+def _merge_unique(groups: list[list[str]]) -> list[str]:
+    result: list[str] = []
+    for group in groups:
+        for item in group:
+            if item and item not in result:
+                result.append(item)
     return result
 
 

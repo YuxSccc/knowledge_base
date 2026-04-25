@@ -43,10 +43,10 @@ class NoLegacySearchTests(unittest.TestCase):
         self.assertNotIn("ragflow-delete", commands)
         self.assertNotIn("delete-index", commands)
         self.assertNotIn("search", commands)
-        self.assertNotIn("ask", commands)
         self.assertIn("index", commands)
         self.assertIn("index-delete", commands)
         self.assertIn("retrieve", commands)
+        self.assertIn("ask", commands)
 
 
 if __name__ == "__main__":

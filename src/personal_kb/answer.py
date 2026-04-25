@@ -1,0 +1,169 @@
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from .config import AppPaths, Settings
+from .db import Database
+from .elasticsearch import ElasticsearchRetrievalService
+from .query_parser_llm import normalize_llm_base_url
+
+
+def answer_system_prompt() -> str:
+    return (
+        "你是个人投研知识库的回答层。你的任务是基于检索证据回答用户问题。\n"
+        "必须遵守：\n"
+        "1. 只使用 evidence pack 中的信息，不要补充外部知识，不要猜测作者未表达的观点。\n"
+        "2. 每个实质性判断后用 [E1]、[E2] 这样的证据编号引用来源。\n"
+        "3. 如果证据不足，直接说明不足，并列出当前能确认的相关内容。\n"
+        "4. 区分“直接回答问题的证据”和“背景/弱相关证据”。不要把弱相关证据说成直接结论。\n"
+        "5. 用户问最近/上周/周报/几场分别说了什么时，优先按发布时间和 item 分组组织答案。\n"
+        "6. 用户问某主题观点时，优先综合多个证据中的共同点、变化和分歧。\n"
+        "7. 不输出投资建议口吻；只复述和整理知识库中作者的观点、计划、风险和观察项。\n"
+        "8. 回答使用中文，结构清晰，避免空泛套话。"
+    )
+
+
+@dataclass(frozen=True)
+class EvidencePack:
+    evidence: list[dict[str, Any]]
+    citations: list[dict[str, Any]]
+
+
+class AnswerService:
+    def __init__(self, *, root: Path, paths: AppPaths, settings: Settings, db: Database) -> None:
+        self.root = root
+        self.paths = paths
+        self.settings = settings
+        self.db = db
+        self.retrieval = ElasticsearchRetrievalService(root=root, paths=paths, settings=settings, db=db)
+
+    def answer(self, query: str, *, limit: int | None = None) -> dict[str, Any]:
+        retrieval_artifact = self.retrieval.retrieve(query, limit=limit)
+        pack = self._build_evidence_pack(retrieval_artifact)
+        request_payload = self._build_request_payload(
+            query=query,
+            retrieval_artifact=retrieval_artifact,
+            pack=pack,
+        )
+        response_payload = self._call_llm(request_payload)
+        answer_text = str(
+            (((response_payload.get("choices") or [{}])[0]).get("message") or {}).get("content") or ""
+        ).strip()
+        return {
+            "query": query,
+            "schema": retrieval_artifact.get("schema"),
+            "answerability": retrieval_artifact.get("answerability"),
+            "answer_markdown": answer_text,
+            "citations": pack.citations,
+            "retrieval": retrieval_artifact,
+            "answer_request": self._redact_request_payload(request_payload),
+            "answer_raw_response": response_payload,
+        }
+
+    def _call_llm(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if not self.settings.llm_api_key:
+            raise RuntimeError("KB_LLM_API_KEY is required for answer synthesis")
+        response = httpx.post(
+            f"{normalize_llm_base_url(self.settings.llm_base_url)}/chat/completions",
+            headers={
+                "Authorization": f"Bearer {self.settings.llm_api_key}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+            timeout=self.settings.answer_timeout_seconds,
+        )
+        response.raise_for_status()
+        return response.json()
+
+    def _build_request_payload(
+        self,
+        *,
+        query: str,
+        retrieval_artifact: dict[str, Any],
+        pack: EvidencePack,
+    ) -> dict[str, Any]:
+        user_payload = {
+            "query": query,
+            "canonical_query": retrieval_artifact.get("schema") or {},
+            "answerability": retrieval_artifact.get("answerability") or {},
+            "instructions": {
+                "format": [
+                    "先给一个 2-4 句的直接回答。",
+                    "再按主题或来源分组列要点。",
+                    "最后列出“证据与来源”，对应引用编号、标题、作者、发布时间。",
+                    "如果 answerability 不是 ok，开头必须说明检索置信度问题。",
+                ],
+                "citation_style": "Use [E1] style citations after claims.",
+            },
+            "evidence": pack.evidence,
+        }
+        return {
+            "model": self.settings.answer_model,
+            "messages": [
+                {"role": "system", "content": answer_system_prompt()},
+                {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False, indent=2)},
+            ],
+            "temperature": self.settings.answer_temperature,
+            "enable_thinking": False,
+        }
+
+    def _build_evidence_pack(self, retrieval_artifact: dict[str, Any]) -> EvidencePack:
+        grouped = retrieval_artifact.get("grouped_hits") or []
+        evidence: list[dict[str, Any]] = []
+        citations: list[dict[str, Any]] = []
+        max_items = max(1, int(self.settings.answer_max_items))
+        max_cards = max(1, int(self.settings.answer_max_cards_per_item))
+        evidence_index = 1
+        for group in grouped[:max_items]:
+            cards = group.get("cards") or []
+            item_citation = {
+                "item_id": group.get("item_id"),
+                "title": group.get("title") or "",
+                "creator": group.get("creator") or "",
+                "published_at": group.get("published_at") or "",
+                "source_url": group.get("source_url") or "",
+            }
+            for card in cards[:max_cards]:
+                evidence_id = f"E{evidence_index}"
+                citation = {
+                    "id": evidence_id,
+                    **item_citation,
+                    "card_index": card.get("card_index"),
+                    "topic": card.get("topic") or "",
+                    "score": card.get("score"),
+                    "candidate_sources": card.get("candidate_sources") or [],
+                }
+                citations.append(citation)
+                evidence.append(
+                    {
+                        "id": evidence_id,
+                        "item": item_citation,
+                        "card": {
+                            "card_index": card.get("card_index"),
+                            "topic": card.get("topic") or "",
+                            "summary": card.get("summary") or "",
+                            "details": card.get("details") or [],
+                            "types": (card.get("metadata") or {}).get("types") or [],
+                            "canonical_terms": (card.get("metadata") or {}).get("canonical_terms") or [],
+                            "surface_terms": (card.get("metadata") or {}).get("surface_terms") or [],
+                            "matched_terms": card.get("matched_terms") or [],
+                            "score": card.get("score"),
+                            "candidate_sources": card.get("candidate_sources") or [],
+                        },
+                    }
+                )
+                evidence_index += 1
+        return EvidencePack(evidence=evidence, citations=citations)
+
+    def _redact_request_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "model": payload.get("model"),
+            "temperature": payload.get("temperature"),
+            "enable_thinking": payload.get("enable_thinking"),
+            "messages": payload.get("messages"),
+        }

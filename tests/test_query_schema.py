@@ -22,6 +22,9 @@ class QuerySchemaTests(unittest.TestCase):
             "time_range": {"preset": "latest", "gte": None, "lte": None},
             "source_types": ["zsxq_pdf_document"],
             "series": ["weekly_wrap"],
+            "primary_topics": ["美元指数"],
+            "secondary_topics": ["非美货币"],
+            "intent_terms": ["观点"],
             "topics": ["美元指数"],
             "focus_types": ["overview", "viewpoint"],
             "sort": [
@@ -34,7 +37,10 @@ class QuerySchemaTests(unittest.TestCase):
         self.assertEqual(parsed.mode, "item_summary")
         self.assertEqual(parsed.time_range.preset, "latest")
         self.assertEqual(parsed.organizations, ["地平线"])
-        self.assertEqual(parsed.to_dict(), payload)
+        output = parsed.to_dict()
+        self.assertEqual(output["primary_topics"], ["美元指数"])
+        self.assertEqual(output["secondary_topics"], ["非美货币"])
+        self.assertEqual(output["intent_terms"], ["观点"])
 
     def test_invalid_mode_rejected(self) -> None:
         with self.assertRaises(ValueError):
@@ -99,6 +105,23 @@ class QuerySchemaTests(unittest.TestCase):
     def test_time_range_rejects_unknown_preset(self) -> None:
         with self.assertRaises(ValueError):
             TimeRange(preset="last_month")
+
+    def test_legacy_topics_are_treated_as_primary_topics(self) -> None:
+        parsed = CanonicalQuery.from_dict({"mode": "topic_summary", "topics": ["明泰铝业", "有色金属"], "sort": []})
+        self.assertEqual(parsed.primary_topics, ["明泰铝业", "有色金属"])
+        self.assertEqual(parsed.topics, ["明泰铝业", "有色金属"])
+
+    def test_topics_are_derived_from_graded_topics_when_absent(self) -> None:
+        parsed = CanonicalQuery.from_dict(
+            {
+                "mode": "topic_summary",
+                "primary_topics": ["明泰铝业"],
+                "secondary_topics": ["有色金属"],
+                "intent_terms": ["观点"],
+                "sort": [],
+            }
+        )
+        self.assertEqual(parsed.topics, ["明泰铝业", "有色金属", "观点"])
 
 
 if __name__ == "__main__":

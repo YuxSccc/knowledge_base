@@ -8,9 +8,8 @@
 2. `normalize` 用云端模型生成模板化 Markdown，再由本地 parser 转成 `structured_note.json`。
 3. `classify-series` 给 normalized note 回填稳定 `series` / `organizations` 元数据。
 4. `index` 把 Normalize V2 `topic_cards` 同步到 Elasticsearch。
-5. `retrieve` 调用远程 query parser 和 Elasticsearch BM25 retrieval，输出检索 artifact。
-
-当前不实现自然语言最终回答。LLM answer synthesis 会在检索质量稳定后再接入。
+5. `retrieve` 调用远程 query parser，并用 Elasticsearch BM25 + dense vector + qwen3-rerank 输出检索 artifact。
+6. `ask` 基于 `retrieve` 的证据包调用 LLM 生成带引用的回答。
 
 ## 支持来源
 
@@ -71,7 +70,7 @@ pip install -e .
 - `data/tool_cache/`: BBDown、normalize batch 等工具缓存
 - `exports/`: 手工导出的可读文本，非正式检索输入
 
-`data/qdrant` 已从当前架构移除。正式检索不再使用本地 Qdrant、SQLite FTS、RRF 或 transcript fallback。
+`data/qdrant` 已从当前架构移除。正式检索不再使用本地 Qdrant、SQLite FTS 或 transcript fallback。RRF 只用于合并 BM25 与 vector 候选，不作为独立 fallback。
 
 ## CLI
 
@@ -94,6 +93,7 @@ pip install -e .
 - `index`
 - `index-delete`
 - `retrieve`
+- `ask`
 - `delete-note`
 - `delete-item`
 
@@ -252,6 +252,7 @@ Batch 行为：
 ```bash
 export KB_ES_URL="http://127.0.0.1:9200"
 export KB_ES_INDEX="personal_kb_topic_cards"
+export KB_ES_TEXT_ANALYZER="smartcn"
 ```
 
 可选：
@@ -261,6 +262,17 @@ export KB_ES_API_KEY="..."
 export KB_ES_USERNAME="elastic"
 export KB_ES_PASSWORD="..."
 export KB_ES_TIMEOUT_SECONDS="30"
+```
+
+中文分词：
+
+- 当前默认使用 Elasticsearch 官方 `analysis-smartcn` 插件提供的 `smartcn` analyzer。
+- 如果本地 ES 容器未安装插件，`./kb index --recreate` 会在创建 index 时失败。
+- 安装示例：
+
+```bash
+docker exec personal-kb-es /usr/share/elasticsearch/bin/elasticsearch-plugin install --batch analysis-smartcn
+docker restart personal-kb-es
 ```
 
 同步：
@@ -301,17 +313,49 @@ Elasticsearch 正式检索只索引 Normalize V2 `topic_cards`，不包含 trans
 - `canonical_terms`
 - `surface_terms`
 
-第一版使用 BM25 + 字段权重 + metadata filter，不使用向量、reranker、RRF 或 fallback chunk。
+当前正式检索使用 BM25 + `smartcn` 中文分词 + dense vector + RRF 候选合并 + qwen3-rerank。所有候选都先应用 parser 生成的 metadata/time filter，不使用 transcript/source_text fallback chunk。
 
 ## Retrieve
 
-Query parser 需要 LLM 配置：
+Query parser 和 answer synthesis 需要 LLM 配置：
 
 ```bash
 export KB_LLM_BASE_URL="https://dashscope.aliyuncs.com/compatible-mode/v1"
 export KB_LLM_API_KEY="..."
 export KB_LLM_MODEL="qwen3.5-plus"
 export KB_LLM_TEMPERATURE="0.0"
+```
+
+Embedding / rerank 配置：
+
+```bash
+export KB_EMBEDDING_MODEL="text-embedding-v4"
+export KB_EMBEDDING_DIMENSION="1024"
+export KB_EMBEDDING_BATCH_SIZE="10"
+export KB_RERANK_MODEL="qwen3-rerank"
+export KB_RERANK_TOP_N="30"
+export KB_RETRIEVAL_BM25_CANDIDATES="30"
+export KB_RETRIEVAL_VECTOR_CANDIDATES="30"
+export KB_RETRIEVAL_RERANK_CANDIDATES="30"
+```
+
+默认情况下 embedding 和 rerank 复用 `KB_LLM_API_KEY`。只有需要拆分 endpoint、模型或 key 时，才设置：
+
+```bash
+export KB_EMBEDDING_BASE_URL="https://dashscope.aliyuncs.com/compatible-mode/v1"
+export KB_EMBEDDING_API_KEY="..."
+export KB_RERANK_URL="https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank"
+export KB_RERANK_API_KEY="..."
+export KB_RERANK_INSTRUCT="Given a user query for a personal investment knowledge base, rank the candidate notes by whether they directly answer the query."
+```
+
+`KB_RETRIEVAL_RERANK_CANDIDATES` 控制送入 rerank 的候选数量，`KB_RERANK_TOP_N` 控制 rerank API 返回数量。当前默认都是 `30`，适合当前约 600 篇文档的规模。
+`text-embedding-v4` 当前实测 batch size 不能超过 `10`，因此默认 `KB_EMBEDDING_BATCH_SIZE=10`。
+
+升级到 hybrid retrieval 后需要重建 ES mapping 和 embedding：
+
+```bash
+./kb index --recreate
 ```
 
 检索：
@@ -326,12 +370,58 @@ export KB_LLM_TEMPERATURE="0.0"
 - 原始 query
 - validated `CanonicalQuery`
 - parser artifact
-- ES request
-- ES raw response
+- BM25 request / raw response
+- vector request / raw response
+- RRF merged candidates
+- rerank request / raw response
 - 标准化 hits
 - item-level grouped hits
+- `answerability`，用于标记 `ok` / `no_results` / `low_confidence`
 
 `CanonicalQuery` 当前字段见 [`docs/elasticsearch_retrieval_v1.md`](/home/yux/github/personal_knowledge_base/docs/elasticsearch_retrieval_v1.md)。
+
+当前 query parser 会把主题拆成：
+
+- `primary_topics`: 用户真正询问的核心对象
+- `secondary_topics`: 上位概念或相关扩展
+- `intent_terms`: 观点、计划、风险、总结等问法意图词
+
+检索时 `primary_topics` 权重最高；`secondary_topics` 和 `intent_terms` 只做补充。BM25 top30 与 vector top30 都必须先应用同一套 schema filter。`recent/latest` 会先限制最近 45 天，再用 15 天时间衰减加权；`yesterday/last_week/this_week/this_month` 会转成 ES date math 硬过滤；未指定时间范围时默认只用 90 天时间衰减加权，不做硬过滤。
+
+## Ask
+
+`ask` 是当前正式回答入口。它不会读取 transcript/source_text 原文，也不会调用旧搜索 fallback；它只消费 `retrieve` 返回的 `grouped_hits`，将 top evidence pack 发给回答模型。
+
+```bash
+./kb ask "之亦最近关于大豆有什么新观点" --limit 5
+./kb ask "地平线最近周报讲了什么"
+```
+
+可选配置：
+
+```bash
+export KB_ANSWER_MODEL="qwen3.5-plus"
+export KB_ANSWER_TEMPERATURE="0.2"
+export KB_ANSWER_MAX_ITEMS="6"
+export KB_ANSWER_MAX_CARDS_PER_ITEM="3"
+export KB_ANSWER_TIMEOUT_SECONDS="180"
+```
+
+`ask` 输出：
+
+- `answer_markdown`: 带 `[E1]` 形式引用的回答
+- `citations`: 引用编号对应的 item/card/source metadata
+- `retrieval`: 完整 retrieve artifact，便于检查召回和 rerank
+- `answerability`: 检索层对证据可回答性的判断
+
+回答层 prompt 的约束：
+
+- 只允许使用 evidence pack，不补充外部知识
+- 每个实质性判断必须引用证据编号
+- 检索置信度不足时必须说明不足
+- 区分直接证据和弱相关背景证据
+- 对“最近/周报/几场分别说了什么”按时间和来源组织
+- 对主题观点类问题综合共同点、变化和分歧
 
 ## 删除
 
@@ -373,8 +463,8 @@ KB_ASR_MODEL=large-v3 ./kb add "<url>"
 - PDF 只抽文字，不识别图表
 - 知识星球当前只内置一个 group 的抓取规则
 - Series classifier 暂时不是 LLM 版本
-- Elasticsearch 第一版只用 BM25，尚未接入向量和 reranker
-- 最终总结回答尚未实现
+- Elasticsearch 当前使用 BM25 + vector + rerank，但尚未接入同义词或领域词典
+- `ask` 只总结 normalized topic cards，不读取原文全文；如果 normalize 丢失细节，回答层无法恢复
 - 未 normalized 成功的 item 不参与正式检索
 - 缺少 `schema_version: 2` 的旧 normalized note 不再视为可用
 
@@ -385,5 +475,5 @@ KB_ASR_MODEL=large-v3 ./kb add "<url>"
 ./kb normalize "<source>"
 ./kb classify-series "<source>"
 ./kb index "<source>"
-./kb retrieve "这个来源最近讲了什么"
+./kb ask "这个来源最近讲了什么"
 ```

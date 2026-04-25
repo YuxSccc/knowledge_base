@@ -1,0 +1,106 @@
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import unittest
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+SRC = ROOT / "src"
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+from personal_kb.answer import AnswerService, answer_system_prompt
+from personal_kb.config import AppPaths, Settings
+from personal_kb.db import Database
+
+
+class AnswerServiceTests(unittest.TestCase):
+    def _settings(self, root: Path) -> Settings:
+        return replace(
+            Settings.from_env(root),
+            llm_base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+            llm_api_key="test-key",
+            answer_model="answer-test",
+            answer_temperature=0.1,
+            answer_max_items=1,
+            answer_max_cards_per_item=1,
+        )
+
+    def test_answer_prompt_requires_grounded_citations(self) -> None:
+        prompt = answer_system_prompt()
+        self.assertIn("只使用 evidence pack", prompt)
+        self.assertIn("[E1]", prompt)
+        self.assertIn("弱相关证据", prompt)
+
+    def test_answer_uses_grouped_hits_as_evidence_pack(self) -> None:
+        with tempfile.TemporaryDirectory() as tempdir:
+            root = Path(tempdir)
+            paths = AppPaths.from_root(root)
+            paths.ensure()
+            db = Database(paths.meta_db)
+            try:
+                settings = self._settings(root)
+                retrieval_artifact = {
+                    "schema": {"mode": "topic_summary"},
+                    "answerability": {"status": "ok", "reasons": []},
+                    "grouped_hits": [
+                        {
+                            "item_id": "item_1",
+                            "title": "标题",
+                            "creator": "作者",
+                            "published_at": "2026-03-30T00:00:00+08:00",
+                            "source_url": "https://example.test",
+                            "cards": [
+                                {
+                                    "card_index": 1,
+                                    "topic": "大豆",
+                                    "summary": "大豆价格处于低位。",
+                                    "details": ["等待均值回归。"],
+                                    "score": 0.9,
+                                    "candidate_sources": ["bm25", "vector"],
+                                    "matched_terms": ["大豆"],
+                                    "metadata": {
+                                        "types": ["viewpoint"],
+                                        "canonical_terms": ["大豆"],
+                                        "surface_terms": ["美豆"],
+                                    },
+                                },
+                                {
+                                    "card_index": 2,
+                                    "topic": "不应进入 evidence",
+                                    "summary": "extra",
+                                },
+                            ],
+                        }
+                    ],
+                }
+                response = Mock()
+                response.raise_for_status.return_value = None
+                response.json.return_value = {
+                    "choices": [{"message": {"content": "回答 [E1]"}}],
+                    "usage": {"total_tokens": 10},
+                }
+                with (
+                    patch("personal_kb.answer.ElasticsearchRetrievalService.retrieve", return_value=retrieval_artifact),
+                    patch("personal_kb.answer.httpx.post", return_value=response) as post,
+                ):
+                    result = AnswerService(root=root, paths=paths, settings=settings, db=db).answer("之亦怎么看大豆")
+            finally:
+                db.close()
+
+        self.assertEqual(result["answer_markdown"], "回答 [E1]")
+        self.assertEqual(result["citations"][0]["id"], "E1")
+        self.assertEqual(result["citations"][0]["topic"], "大豆")
+        request_payload = post.call_args.kwargs["json"]
+        user_payload = json.loads(request_payload["messages"][1]["content"])
+        self.assertEqual(len(user_payload["evidence"]), 1)
+        self.assertEqual(user_payload["evidence"][0]["card"]["summary"], "大豆价格处于低位。")
+        self.assertNotIn("不应进入 evidence", request_payload["messages"][1]["content"])
+
+
+if __name__ == "__main__":
+    unittest.main()

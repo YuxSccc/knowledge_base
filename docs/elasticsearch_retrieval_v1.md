@@ -5,15 +5,16 @@ Current formal query flow:
 1. `kb normalize` produces Normalize V2 `structured_note.json`.
 2. `kb classify-series` writes stable `series` and `organizations` metadata.
 3. `kb index` writes one Elasticsearch document per `topic_card`.
-4. `kb retrieve` parses natural language into `CanonicalQuery`, builds an ES BM25 request, and returns retrieval artifacts.
+4. `kb retrieve` parses natural language into `CanonicalQuery`, runs ES BM25 + dense vector retrieval, merges candidates with RRF, reranks with qwen3-rerank, and returns retrieval artifacts.
+5. `kb ask` consumes the retrieval artifact and asks the answer model to synthesize a grounded response.
 
-Answer synthesis is intentionally not implemented yet.
+Answer synthesis is a separate layer. It does not retrieve raw transcript/source text and does not use legacy fallback search.
 
 ## Retrieval Unit
 
 The only formal retrieval unit is a Normalize V2 `topic_card`.
 
-Raw transcript, source text, document chunks, Qdrant, SQLite FTS, RRF, and RAGFlow are not part of the formal search path. Items without `normalized_notes.status = succeeded` and `schema_version = 2` are not queryable.
+Raw transcript, source text, document chunks, Qdrant, SQLite FTS, and RAGFlow are not part of the formal search path. Items without `normalized_notes.status = succeeded` and `schema_version = 2` are not queryable. RRF is only used to merge BM25 and vector candidate lists.
 
 ## Elasticsearch Index
 
@@ -34,11 +35,12 @@ Important fields:
 - `item_id`, `creator`, `organizations`, `source_type`, `series_ids`, `types` are keyword filter fields.
 - `published_at` and `published_at_ts` support date filters and tie-break sorting.
 - `topic`, `summary`, `details`, `canonical_terms`, `surface_terms`, `instruments`, `entities`, and `doc_summary` are BM25 text fields.
+- `embedding` is a `dense_vector` generated from the topic card's title, metadata, summary, details, terms, instruments, and entities.
 - `search_text` is a low-weight debug/helper field, not the main source of ranking.
 
 ## Ranking V1
 
-V1 uses BM25 only:
+V1 applies parser filters first, retrieves candidates with BM25 and dense vector search, merges candidates with RRF, then reranks with `qwen3-rerank`. The default text analyzer is `smartcn`, provided by Elasticsearch's official `analysis-smartcn` plugin.
 
 - `topic^5`
 - `canonical_terms^5`
@@ -54,28 +56,145 @@ V1 uses BM25 only:
 
 `focus_types` are soft boosts on `types`, not hard filters. This avoids dropping relevant cards when the parser is uncertain.
 
+The formal ranking pipeline is:
+
+1. Apply `CanonicalQuery` metadata and time filters.
+2. Retrieve BM25 top-30 from the filtered pool.
+3. Retrieve vector top-30 from the same filtered pool.
+4. Merge candidates with RRF.
+5. Send the merged top-30 to `qwen3-rerank`.
+6. Group reranked cards by item for display or answer synthesis.
+
+Grouped item sorting is relevance-first for concrete topic queries. Time is only a secondary tie-break unless the query mode is discovery or series-slice without a specific topic.
+
+## Hybrid Retrieval Settings
+
+Dense vector retrieval and rerank are part of the formal retrieval path. The configuration is explicit so the implementation does not hard-code provider defaults.
+
+Default embedding settings:
+
+```bash
+export KB_EMBEDDING_BASE_URL="https://dashscope.aliyuncs.com/compatible-mode/v1"
+export KB_EMBEDDING_MODEL="text-embedding-v4"
+export KB_EMBEDDING_DIMENSION="1024"
+export KB_EMBEDDING_BATCH_SIZE="10"
+export KB_EMBEDDING_TIMEOUT_SECONDS="60"
+```
+
+Default rerank settings:
+
+```bash
+export KB_RERANK_URL="https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank"
+export KB_RERANK_MODEL="qwen3-rerank"
+export KB_RERANK_TOP_N="30"
+export KB_RERANK_TIMEOUT_SECONDS="60"
+```
+
+`KB_EMBEDDING_API_KEY` and `KB_RERANK_API_KEY` default to `KB_LLM_API_KEY`. Set them only if the provider, account, or endpoint differs from the chat parser.
+
+Candidate defaults:
+
+```bash
+export KB_RETRIEVAL_BM25_CANDIDATES="30"
+export KB_RETRIEVAL_VECTOR_CANDIDATES="30"
+export KB_RETRIEVAL_RERANK_CANDIDATES="30"
+```
+
+The distinction is:
+
+- `KB_RETRIEVAL_BM25_CANDIDATES`: maximum BM25 topic-card candidates before merge.
+- `KB_RETRIEVAL_VECTOR_CANDIDATES`: maximum vector topic-card candidates before merge.
+- `KB_RETRIEVAL_RERANK_CANDIDATES`: maximum merged candidates sent to rerank.
+- `KB_RERANK_TOP_N`: maximum rows returned by the rerank API.
+
+For `qwen3-rerank`, the useful API parameters are `top_n` and `instruct`. In the Beijing native rerank endpoint they are sent under `parameters`, with `query` and `documents` under `input`. `return_documents` is kept as a config flag for model compatibility, but DashScope documents it mainly for `gte-rerank-v2` and `qwen3-vl-rerank`.
+
+`text-embedding-v4` currently rejects embedding batches larger than 10 inputs, so `KB_EMBEDDING_BATCH_SIZE` defaults to 10.
+
+## Chinese Analyzer
+
+The current default is:
+
+```bash
+export KB_ES_TEXT_ANALYZER="smartcn"
+```
+
+`smartcn` is a baseline improvement over ES `standard` for Chinese because `standard` mostly tokenizes Chinese text into single characters. `smartcn` can segment common Simplified Chinese words, but it is not configurable and does not include a finance/domain synonym dictionary.
+
+Known remaining gaps:
+
+- Domain terms such as `美豆` and `豆粕` may still split poorly.
+- Synonyms such as `石油/原油/能源`, `金银/贵金属/黄金白银`, or `美元指数/DXY` are not automatic.
+- If this remains a quality bottleneck, evaluate IK analyzer with a small custom finance dictionary. This is separate from dense vector retrieval.
+
 ## Query Mapping
 
 `CanonicalQuery` fields map as follows:
 
 - `creators`, `organizations`, `source_types`, `series` -> ES filter
+- `creators` are expanded through curated aliases before filtering, so a canonical creator such as `之亦` can match platform names such as `之亦Alva`.
 - `time_range.gte/lte` -> `published_at_ts` range filter
-- `topics` -> BM25 query text
-- empty `topics` -> original user query as BM25 query text
-- `sort` with `published_at` -> `_score` first, then date tie-break
+- `primary_topics` -> main BM25 query text. These are the user's core entities or themes and must drive ranking and answerability.
+- `secondary_topics` -> lower-weight BM25 expansion terms.
+- `intent_terms` -> low-weight intent words such as `观点`, `计划`, `风险`, or `总结`.
+- `topics` -> compatibility union of `primary_topics + secondary_topics + intent_terms`.
+- empty graded topics -> original user query as BM25 query text
+- `sort` -> applied in declared order; for ordinary topic queries the parser should emit `relevance desc` before `published_at desc`, while latest/series-slice queries may put `published_at desc` first
 - `limit_items` / CLI `--limit` -> final grouped item count
+
+Time freshness is applied explicitly:
+
+- `time_range.preset = recent` or `latest` -> hard filter `published_at >= now-45d/d`, then ES `gauss` decay on `published_at` with `scale = 15d`.
+- calendar presets are hard filters: `yesterday = now-1d/d..now/d`, `last_week = now-1w/w..now/w`, `this_week = now/w..now`, `this_month = now/M..now`.
+- no explicit time range -> ES `gauss` decay on `published_at` with `scale = 90d`.
+- explicit `gte/lte` -> range filter only, no extra decay.
+
+Hybrid retrieval must apply the same parser-derived metadata and time filters before vector scoring. Vector top-30 is selected from the schema-filtered candidate pool, not from the full corpus.
 
 `kb retrieve` returns:
 
 - original query
 - validated schema and parser artifact
-- ES request body
-- ES raw response
+- BM25 request and raw response
+- vector request and raw response
+- RRF merged candidate manifest
+- rerank request and raw response
 - normalized card hits
 - item-level grouped hits
+- `answerability`: `ok`, `no_results`, or `low_confidence`. Low confidence means ES returned hits, but the top hits do not contain the parser's specific topic terms, so answer synthesis should avoid treating the result as grounded evidence.
+
+## Answer Synthesis
+
+`kb ask` is the formal answer path:
+
+1. Run the same `kb retrieve` pipeline.
+2. Convert `grouped_hits` into an evidence pack.
+3. Send only the evidence pack, `CanonicalQuery`, and `answerability` to the answer model.
+4. Return `answer_markdown`, `citations`, the full retrieval artifact, and the raw answer-model response.
+
+Default answer settings:
+
+```bash
+export KB_ANSWER_MODEL="qwen3.5-plus"
+export KB_ANSWER_TEMPERATURE="0.2"
+export KB_ANSWER_MAX_ITEMS="6"
+export KB_ANSWER_MAX_CARDS_PER_ITEM="3"
+export KB_ANSWER_TIMEOUT_SECONDS="180"
+```
+
+The answer prompt requires:
+
+- Use only evidence pack content.
+- Cite substantive claims with `[E1]` style references.
+- State uncertainty when `answerability` is not `ok`.
+- Separate direct evidence from weakly related background.
+- For discovery/series questions, organize by item and publication time.
+- For topic questions, synthesize common points, changes, and disagreements across evidence.
+
+This design deliberately keeps answer synthesis downstream of retrieval quality. If `normalize` omitted a detail or retrieval failed to return it, the answer layer must not hallucinate it back.
 
 ## Operational Notes
 
-`kb index --recreate` deletes and recreates the ES index before indexing. Normal indexing deletes old topic card docs for each item before writing the current set, so changed card counts do not leave stale documents.
+`kb index --recreate` deletes and recreates the ES index before indexing. It is required after changing the embedding dimension or when upgrading from a pre-vector mapping. Normal indexing deletes old topic card docs for each item before writing the current set, so changed card counts do not leave stale documents.
 
 Deletion commands remove ES docs by `item_id` before local note or item deletion. ES connection errors are surfaced instead of falling back to hidden local search.

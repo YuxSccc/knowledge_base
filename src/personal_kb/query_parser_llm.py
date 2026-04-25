@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -98,7 +99,12 @@ class RemoteOneShotQuerySchemaParser:
             catalog, manifest = build_query_parser_catalog(db)
         finally:
             db.close()
-        return catalog.to_dict(), manifest
+        catalog_payload = catalog.to_dict()
+        catalog_payload["runtime_context"] = {
+            "current_date": date.today().isoformat(),
+            "corpus_published_at_range": (manifest.get("queryable_item_pool") or {}).get("published_at_range") or {},
+        }
+        return catalog_payload, manifest
 
     def parse(self, query: str) -> QuerySchemaParseArtifact:
         query_text = str(query or "").strip()

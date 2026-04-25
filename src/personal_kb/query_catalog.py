@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from datetime import date
 from typing import Any
 
 from personal_kb.db import Database, _decode_json_fields
@@ -35,6 +36,7 @@ def build_query_parser_catalog(db: Database) -> tuple[QueryParserCatalog, dict[s
         "queryable_item_pool": {
             "count": len(queryable_items),
             "source_type_counts": _count_by(queryable_items, "source_type"),
+            "published_at_range": _date_range(queryable_items),
         },
         "creators_selection": creators_manifest,
         "series_selection": series_manifest,
@@ -108,16 +110,26 @@ def _build_creators_catalog(
         display_name = str(creator.get("display_name") or "").strip()
         if not display_name:
             continue
+        creator_curated = CREATOR_CURATIONS.get(display_name, {})
+        canonical_display_name = str(creator_curated.get("canonical_display_name") or display_name).strip() or display_name
         group = grouped.setdefault(
-            display_name,
+            canonical_display_name,
             {
-                "display_name": display_name,
+                "display_name": canonical_display_name,
                 "aliases": set(),
                 "source_types": set(),
                 "creator_ids": [],
+                "organization_names": set(),
             },
         )
         group["aliases"].add(display_name)
+        for alias in creator_curated.get("aliases") or []:
+            alias_text = str(alias or "").strip()
+            if alias_text:
+                group["aliases"].add(alias_text)
+        organization_name = str(creator_curated.get("organization_name") or "").strip()
+        if organization_name:
+            group["organization_names"].add(organization_name)
         source_native = creator.get("source_native") or {}
         for alias in source_native.get("aliases") or []:
             alias_text = str(alias or "").strip()
@@ -133,7 +145,10 @@ def _build_creators_catalog(
         aliases = sorted((alias for alias in payload["aliases"] if alias != display_name), key=str.casefold)
         source_types = sorted(payload["source_types"], key=str.casefold)
         creator_curated = CREATOR_CURATIONS.get(display_name, {})
-        organization_name = str(creator_curated.get("organization_name") or "").strip() or None
+        organization_names = set(payload.get("organization_names") or set())
+        if creator_curated.get("organization_name"):
+            organization_names.add(str(creator_curated.get("organization_name") or "").strip())
+        organization_name = sorted((value for value in organization_names if value), key=str.casefold)[0] if organization_names else None
         entries.append(
             CreatorCatalogEntry(
                 display_name=display_name,
@@ -271,6 +286,21 @@ def _count_by(items: list[dict[str, Any]], field: str) -> dict[str, int]:
         if key:
             counts[key] += 1
     return dict(sorted(counts.items(), key=lambda pair: pair[0].casefold()))
+
+
+def _date_range(items: list[dict[str, Any]]) -> dict[str, str | None]:
+    values: list[str] = []
+    for item in items:
+        text = str(item.get("source_published_at") or "").strip()
+        if not text:
+            continue
+        try:
+            values.append(date.fromisoformat(text[:10]).isoformat())
+        except ValueError:
+            continue
+    if not values:
+        return {"gte": None, "lte": None}
+    return {"gte": min(values), "lte": max(values)}
 
 
 def _build_organization_catalog(

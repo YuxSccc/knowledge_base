@@ -55,11 +55,41 @@ class Settings:
     es_username: str = ""
     es_password: str = ""
     es_index: str = "personal_kb_topic_cards"
+    es_text_analyzer: str = "smartcn"
     es_timeout_seconds: int = 30
+    embedding_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    embedding_api_key: str = ""
+    embedding_model: str = "text-embedding-v4"
+    embedding_dimension: int = 1024
+    embedding_batch_size: int = 10
+    embedding_timeout_seconds: int = 60
+    rerank_url: str = "https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank"
+    rerank_api_key: str = ""
+    rerank_model: str = "qwen3-rerank"
+    rerank_top_n: int = 30
+    rerank_instruct: str = "Given a user query for a personal investment knowledge base, rank the candidate notes by whether they directly answer the query."
+    rerank_return_documents: bool = False
+    rerank_timeout_seconds: int = 60
+    retrieval_bm25_candidates: int = 30
+    retrieval_vector_candidates: int = 30
+    retrieval_rerank_candidates: int = 30
+    answer_model: str = "qwen3.5-plus"
+    answer_temperature: float = 0.2
+    answer_timeout_seconds: int = 180
+    answer_max_items: int = 6
+    answer_max_cards_per_item: int = 3
 
     @classmethod
     def from_env(cls, root: Path) -> "Settings":
         bbdown_path_value = os.environ.get("KB_BBDOWN_PATH", "").strip()
+        llm_base_url = os.environ.get("KB_LLM_BASE_URL", "").strip().rstrip("/")
+        llm_api_key = os.environ.get("KB_LLM_API_KEY", "").strip()
+        embedding_base_url = os.environ.get(
+            "KB_EMBEDDING_BASE_URL",
+            llm_base_url or "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        ).strip().rstrip("/")
+        embedding_api_key = os.environ.get("KB_EMBEDDING_API_KEY", llm_api_key).strip()
+        rerank_api_key = os.environ.get("KB_RERANK_API_KEY", llm_api_key).strip()
         return cls(
             bbdown_path=Path(bbdown_path_value).expanduser().resolve() if bbdown_path_value else None,
             ffmpeg_path=os.environ.get("KB_FFMPEG_PATH", "ffmpeg"),
@@ -70,8 +100,8 @@ class Settings:
             asr_beam_size=int(os.environ.get("KB_ASR_BEAM_SIZE", "5")),
             asr_vad_filter=os.environ.get("KB_ASR_VAD_FILTER", "1").lower() not in {"0", "false", "no"},
             sparse_timestamp_seconds=int(os.environ.get("KB_SPARSE_TIMESTAMP_SECONDS", "30")),
-            llm_base_url=os.environ.get("KB_LLM_BASE_URL", "").strip(),
-            llm_api_key=os.environ.get("KB_LLM_API_KEY", "").strip(),
+            llm_base_url=llm_base_url,
+            llm_api_key=llm_api_key,
             llm_model=os.environ.get("KB_LLM_MODEL", "qwen3.5-plus").strip(),
             llm_temperature=float(os.environ.get("KB_LLM_TEMPERATURE", "0.0")),
             llm_timeout_seconds=int(os.environ.get("KB_LLM_TIMEOUT_SECONDS", "180")),
@@ -84,5 +114,34 @@ class Settings:
             es_username=os.environ.get("KB_ES_USERNAME", "").strip(),
             es_password=os.environ.get("KB_ES_PASSWORD", "").strip(),
             es_index=os.environ.get("KB_ES_INDEX", "personal_kb_topic_cards").strip(),
+            es_text_analyzer=os.environ.get("KB_ES_TEXT_ANALYZER", "smartcn").strip(),
             es_timeout_seconds=int(os.environ.get("KB_ES_TIMEOUT_SECONDS", "30")),
+            embedding_base_url=embedding_base_url,
+            embedding_api_key=embedding_api_key,
+            embedding_model=os.environ.get("KB_EMBEDDING_MODEL", "text-embedding-v4").strip(),
+            embedding_dimension=int(os.environ.get("KB_EMBEDDING_DIMENSION", "1024")),
+            embedding_batch_size=int(os.environ.get("KB_EMBEDDING_BATCH_SIZE", "10")),
+            embedding_timeout_seconds=int(os.environ.get("KB_EMBEDDING_TIMEOUT_SECONDS", "60")),
+            rerank_url=os.environ.get(
+                "KB_RERANK_URL",
+                "https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank",
+            ).strip(),
+            rerank_api_key=rerank_api_key,
+            rerank_model=os.environ.get("KB_RERANK_MODEL", "qwen3-rerank").strip(),
+            rerank_top_n=int(os.environ.get("KB_RERANK_TOP_N", "30")),
+            rerank_instruct=os.environ.get(
+                "KB_RERANK_INSTRUCT",
+                "Given a user query for a personal investment knowledge base, rank the candidate notes by whether they directly answer the query.",
+            ).strip(),
+            rerank_return_documents=os.environ.get("KB_RERANK_RETURN_DOCUMENTS", "0").lower()
+            not in {"0", "false", "no"},
+            rerank_timeout_seconds=int(os.environ.get("KB_RERANK_TIMEOUT_SECONDS", "60")),
+            retrieval_bm25_candidates=int(os.environ.get("KB_RETRIEVAL_BM25_CANDIDATES", "30")),
+            retrieval_vector_candidates=int(os.environ.get("KB_RETRIEVAL_VECTOR_CANDIDATES", "30")),
+            retrieval_rerank_candidates=int(os.environ.get("KB_RETRIEVAL_RERANK_CANDIDATES", "30")),
+            answer_model=os.environ.get("KB_ANSWER_MODEL", os.environ.get("KB_LLM_MODEL", "qwen3.5-plus")).strip(),
+            answer_temperature=float(os.environ.get("KB_ANSWER_TEMPERATURE", "0.2")),
+            answer_timeout_seconds=int(os.environ.get("KB_ANSWER_TIMEOUT_SECONDS", str(os.environ.get("KB_LLM_TIMEOUT_SECONDS", "180")))),
+            answer_max_items=int(os.environ.get("KB_ANSWER_MAX_ITEMS", "6")),
+            answer_max_cards_per_item=int(os.environ.get("KB_ANSWER_MAX_CARDS_PER_ITEM", "3")),
         )

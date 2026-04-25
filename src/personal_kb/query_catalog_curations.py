@@ -5,6 +5,13 @@ CREATOR_CURATIONS: dict[str, dict[str, object]] = {
     "Ariston": {
         "organization_name": "地平线",
     },
+    "之亦": {
+        "canonical_display_name": "之亦",
+        "aliases": ["之亦Alva"],
+    },
+    "之亦Alva": {
+        "canonical_display_name": "之亦",
+    },
 }
 
 

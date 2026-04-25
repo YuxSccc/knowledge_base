@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from .answer import AnswerService
 from .bilibili import BilibiliIngestor
 from .config import AppPaths, Settings
 from .db import Database
@@ -47,6 +48,7 @@ class KnowledgeBaseApp:
         self.normalizer = NormalizationService(root=self.root, paths=self.paths, settings=self.settings, db=self.db)
         self._es_index_service: ElasticsearchIndexService | None = None
         self._es_retrieval_service: ElasticsearchRetrievalService | None = None
+        self._answer_service: AnswerService | None = None
         self._url_routes = [
             UrlRoute("bilibili_space", self._is_bilibili_space_url, self._add_bilibili_space),
             UrlRoute("bilibili_video", self._is_bilibili_video_url, self._add_bilibili_video),
@@ -254,6 +256,9 @@ class KnowledgeBaseApp:
     def retrieve(self, query: str, *, limit: int | None = None) -> dict[str, Any]:
         return self.es_retrieval_service.retrieve(query, limit=limit)
 
+    def ask(self, query: str, *, limit: int | None = None) -> dict[str, Any]:
+        return self.answer_service.answer(query, limit=limit)
+
     def export(self, target: str, *, output_dir: Path, export_format: str) -> list[str]:
         items = self._resolve_items(target)
         if not items:
@@ -394,6 +399,12 @@ class KnowledgeBaseApp:
         if self._es_retrieval_service is None:
             self._es_retrieval_service = ElasticsearchRetrievalService(root=self.root, paths=self.paths, settings=self.settings, db=self.db)
         return self._es_retrieval_service
+
+    @property
+    def answer_service(self) -> AnswerService:
+        if self._answer_service is None:
+            self._answer_service = AnswerService(root=self.root, paths=self.paths, settings=self.settings, db=self.db)
+        return self._answer_service
 
     def _resolve_existing_local_path(self, target: str) -> Path | None:
         candidate = Path(target).expanduser()

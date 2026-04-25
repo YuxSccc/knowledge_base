@@ -1,0 +1,95 @@
+from __future__ import annotations
+
+import os
+import sys
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+SRC = ROOT / "src"
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+from personal_kb.config import Settings
+
+
+class SettingsTests(unittest.TestCase):
+    def test_embedding_and_rerank_default_to_llm_credentials_and_top30_candidates(self) -> None:
+        with TemporaryDirectory() as tempdir:
+            env = {
+                "KB_LLM_BASE_URL": "https://dashscope.aliyuncs.com/compatible-mode/v1/",
+                "KB_LLM_API_KEY": "llm-key",
+            }
+            with patch.dict(os.environ, env, clear=True):
+                settings = Settings.from_env(Path(tempdir))
+
+        self.assertEqual(settings.embedding_base_url, "https://dashscope.aliyuncs.com/compatible-mode/v1")
+        self.assertEqual(settings.embedding_api_key, "llm-key")
+        self.assertEqual(settings.embedding_model, "text-embedding-v4")
+        self.assertEqual(settings.embedding_dimension, 1024)
+        self.assertEqual(settings.embedding_batch_size, 10)
+        self.assertEqual(settings.rerank_api_key, "llm-key")
+        self.assertEqual(settings.rerank_model, "qwen3-rerank")
+        self.assertEqual(settings.rerank_top_n, 30)
+        self.assertIn("personal investment knowledge base", settings.rerank_instruct)
+        self.assertFalse(settings.rerank_return_documents)
+        self.assertEqual(settings.retrieval_bm25_candidates, 30)
+        self.assertEqual(settings.retrieval_vector_candidates, 30)
+        self.assertEqual(settings.retrieval_rerank_candidates, 30)
+        self.assertEqual(settings.answer_model, "qwen3.5-plus")
+        self.assertEqual(settings.answer_temperature, 0.2)
+        self.assertEqual(settings.answer_max_items, 6)
+        self.assertEqual(settings.answer_max_cards_per_item, 3)
+
+    def test_embedding_and_rerank_can_be_overridden_independently(self) -> None:
+        with TemporaryDirectory() as tempdir:
+            env = {
+                "KB_LLM_API_KEY": "llm-key",
+                "KB_EMBEDDING_BASE_URL": "https://embedding.example/v1/",
+                "KB_EMBEDDING_API_KEY": "embedding-key",
+                "KB_EMBEDDING_MODEL": "embedding-test",
+                "KB_EMBEDDING_DIMENSION": "768",
+                "KB_EMBEDDING_BATCH_SIZE": "8",
+                "KB_RERANK_URL": "https://rerank.example/api",
+                "KB_RERANK_API_KEY": "rerank-key",
+                "KB_RERANK_MODEL": "rerank-test",
+                "KB_RERANK_TOP_N": "11",
+                "KB_RERANK_INSTRUCT": "Rank by investment usefulness.",
+                "KB_RERANK_RETURN_DOCUMENTS": "1",
+                "KB_RETRIEVAL_BM25_CANDIDATES": "12",
+                "KB_RETRIEVAL_VECTOR_CANDIDATES": "16",
+                "KB_RETRIEVAL_RERANK_CANDIDATES": "18",
+                "KB_ANSWER_MODEL": "answer-test",
+                "KB_ANSWER_TEMPERATURE": "0.1",
+                "KB_ANSWER_TIMEOUT_SECONDS": "90",
+                "KB_ANSWER_MAX_ITEMS": "4",
+                "KB_ANSWER_MAX_CARDS_PER_ITEM": "2",
+            }
+            with patch.dict(os.environ, env, clear=True):
+                settings = Settings.from_env(Path(tempdir))
+
+        self.assertEqual(settings.embedding_base_url, "https://embedding.example/v1")
+        self.assertEqual(settings.embedding_api_key, "embedding-key")
+        self.assertEqual(settings.embedding_model, "embedding-test")
+        self.assertEqual(settings.embedding_dimension, 768)
+        self.assertEqual(settings.embedding_batch_size, 8)
+        self.assertEqual(settings.rerank_url, "https://rerank.example/api")
+        self.assertEqual(settings.rerank_api_key, "rerank-key")
+        self.assertEqual(settings.rerank_model, "rerank-test")
+        self.assertEqual(settings.rerank_top_n, 11)
+        self.assertEqual(settings.rerank_instruct, "Rank by investment usefulness.")
+        self.assertTrue(settings.rerank_return_documents)
+        self.assertEqual(settings.retrieval_bm25_candidates, 12)
+        self.assertEqual(settings.retrieval_vector_candidates, 16)
+        self.assertEqual(settings.retrieval_rerank_candidates, 18)
+        self.assertEqual(settings.answer_model, "answer-test")
+        self.assertEqual(settings.answer_temperature, 0.1)
+        self.assertEqual(settings.answer_timeout_seconds, 90)
+        self.assertEqual(settings.answer_max_items, 4)
+        self.assertEqual(settings.answer_max_cards_per_item, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
