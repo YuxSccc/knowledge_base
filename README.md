@@ -94,6 +94,7 @@ pip install -e .
 - `index-delete`
 - `retrieve`
 - `ask`
+- `web`
 - `delete-note`
 - `delete-item`
 
@@ -422,6 +423,52 @@ export KB_ANSWER_TIMEOUT_SECONDS="180"
 - 区分直接证据和弱相关背景证据
 - 对“最近/周报/几场分别说了什么”按时间和来源组织
 - 对主题观点类问题综合共同点、变化和分歧
+
+## Web Console
+
+本地 Web 控制台用于替代直接阅读 JSON artifact：
+
+```bash
+cd web
+npm install
+npm run build
+cd ..
+./kb web --host 127.0.0.1 --port 8000
+```
+
+打开：
+
+```text
+http://127.0.0.1:8000
+```
+
+开发模式可使用 Vite 热更新：
+
+```bash
+./kb web --host 127.0.0.1 --port 8000
+cd web
+npm run dev
+```
+
+然后打开：
+
+```text
+http://127.0.0.1:5173
+```
+
+当前页面能力：
+
+- `Ask`: 调用正式 `ask`，渲染 Markdown 回答，左侧保留浏览器本地提问历史
+- `Evidence`: 按 item 分组展示 `[E1]` 证据卡，点击 card 会打开对应 item 并滚动到对应 normalized topic card
+- `Retrieval`: 分层查看 grouped hits、reranked cards、BM25 hits、vector hits
+- `Schema`: 查看 query parser 输出和 answerability
+- `Library`: 独立浏览 item，按来源过滤，查看 normalize 状态和 topic card 数量
+- `Add`: 粘贴 URL、本地路径或腾讯会议 `Copy as cURL (bash)`，不再需要在命令行处理复杂引号
+- `Normalized Note`: 美化展示 doc summary、terms、topic cards 和 raw normalized JSON
+
+小红书回放和腾讯会议录制的 URL 通常不是稳定知识来源链接，Web UI 默认不展示这两类 item 的 `Open source` 链接。
+
+第一版 Web Console 仍是本地单用户工具。长任务如 normalize/index 当前仍同步执行，后续再加后台 job 和进度流。
 
 ## 删除
 

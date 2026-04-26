@@ -30,7 +30,7 @@ def _decode_json_fields(row: sqlite3.Row | None, fields: tuple[str, ...]) -> dic
 class Database:
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
-        self.conn = sqlite3.connect(str(db_path))
+        self.conn = sqlite3.connect(str(db_path), check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
         self._init_schema()
@@ -147,6 +147,15 @@ class Database:
                 state_json TEXT NOT NULL DEFAULT '{}',
                 updated_at TEXT NOT NULL,
                 PRIMARY KEY (source_type, source_key)
+            );
+
+            CREATE TABLE IF NOT EXISTS ask_history (
+                history_id TEXT PRIMARY KEY,
+                query TEXT NOT NULL,
+                limit_items INTEGER,
+                result_json TEXT NOT NULL,
+                answer_markdown TEXT NOT NULL,
+                created_at TEXT NOT NULL
             );
 
             """
@@ -637,5 +646,35 @@ class Database:
             )
             """
         )
+        self.conn.commit()
+        return int(cursor.rowcount or 0)
+
+    def insert_ask_history(self, row: dict[str, Any]) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO ask_history (
+                history_id, query, limit_items, result_json, answer_markdown, created_at
+            ) VALUES (
+                :history_id, :query, :limit_items, :result_json, :answer_markdown, :created_at
+            )
+            """,
+            {**row, "result_json": _json_text(row["result_json"])},
+        )
+        self.conn.commit()
+
+    def list_ask_history(self, *, limit: int = 50) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            """
+            SELECT *
+            FROM ask_history
+            ORDER BY created_at DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+        return [_decode_json_fields(row, ("result_json",)) for row in rows]
+
+    def delete_ask_history(self, history_id: str) -> int:
+        cursor = self.conn.execute("DELETE FROM ask_history WHERE history_id = ?", (history_id,))
         self.conn.commit()
         return int(cursor.rowcount or 0)

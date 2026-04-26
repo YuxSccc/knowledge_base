@@ -69,6 +69,11 @@ def build_parser() -> argparse.ArgumentParser:
     ask_parser.add_argument("query", help="Natural-language query")
     ask_parser.add_argument("--limit", type=int, help="Maximum number of grouped items to use")
 
+    web_parser = subparsers.add_parser("web", help="Run the local web console")
+    web_parser.add_argument("--host", default="127.0.0.1", help="Host to bind")
+    web_parser.add_argument("--port", type=int, default=8000, help="Port to bind")
+    web_parser.add_argument("--reload", action="store_true", help="Enable uvicorn reload")
+
     delete_note_parser = subparsers.add_parser("delete-note", help="Delete normalized notes")
     delete_note_parser.add_argument("target", nargs="?", help="Item ID, video URL, creator name, creator space URL, or omit for all items")
 
@@ -182,6 +187,18 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "ask":
         print(json.dumps(app.ask(args.query, limit=args.limit), ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "web":
+        import uvicorn
+
+        uvicorn.run(
+            "personal_kb.server:create_app",
+            factory=True,
+            host=args.host,
+            port=args.port,
+            reload=args.reload,
+        )
         return 0
 
     if args.command == "delete-note":

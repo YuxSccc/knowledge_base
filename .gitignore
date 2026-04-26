@@ -11,6 +11,8 @@ __pycache__/
 build/
 dist/
 *.egg-info/
+node_modules/
+web/dist/
 
 # Local environments
 .venv/
