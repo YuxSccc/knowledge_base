@@ -132,7 +132,7 @@ Known remaining gaps:
 `CanonicalQuery` fields map as follows:
 
 - `creators`, `organizations`, `source_types`, `series` -> ES filter
-- `creators` are expanded through curated aliases before filtering, so a canonical creator such as `之亦` can match platform names such as `之亦Alva`.
+- `creators` are expanded through curated aliases before filtering, so a canonical creator can match platform-specific display names.
 - `time_range.gte/lte` -> `published_at_ts` range filter
 - `primary_topics` -> main BM25 query text. These are the user's core entities or themes and must drive ranking and answerability.
 - `secondary_topics` -> lower-weight BM25 expansion terms.

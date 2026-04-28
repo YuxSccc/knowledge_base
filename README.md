@@ -118,6 +118,8 @@ Bilibili 登录：
 ./kb login-bilibili
 ```
 
+如果 BBDown 未登录或 cookie 过期，部分受限视频可能只能下载试看片段。导入流程会用源视频时长和实际音频时长做校验，发现明显截断时直接报错，不会静默写入残缺内容。
+
 小红书直播回放：
 
 ```bash
@@ -131,6 +133,8 @@ export KB_ZSXQ_ACCESS_TOKEN="..."
 export KB_ZSXQ_USER_AGENT="..."
 ./kb add "https://wx.zsxq.com/group/51112284418814"
 ```
+
+如果未配置 token，或者 token 已过期，导入会直接报错。当前支持 `KB_ZSXQ_ACCESS_TOKEN` 环境变量，或 `.zsxq_credentials.json` 中的 `access_token`。
 
 腾讯会议录制：
 
@@ -152,6 +156,8 @@ export KB_ZSXQ_USER_AGENT="..."
 ```bash
 ./kb batch-add batch_add_data/zhiyi_tencent_replay
 ```
+
+Web Console 的 Add 页面支持保存预设。适合 B站空间页、知识星球 group 这类稳定来源；保存后可以一键填入或执行，避免反复复制同一链接。
 
 ## Normalize
 
@@ -239,12 +245,20 @@ Batch 行为：
 
 ```json
 {
-  "series": [{"id": "weekly_wrap", "name": "WEEKLY WRAP", "organization_name": "地平线"}],
-  "organizations": ["地平线"]
+  "series": [{"id": "weekly_report", "name": "Weekly Report", "organization_name": "Research Team"}],
+  "organizations": ["Research Team"]
 }
 ```
 
 当前 classifier 只包含启动阶段的临时硬编码逻辑。长期目标是替换成独立 LLM classifier：读取 item meta 和 normalized summary，再根据用户预设 series description 打 tag。单个 item 可以属于多个 series。
+
+Web Console 的 `Series` 页面可以维护 series 定义：
+
+- `query_description`: 给 query parser 判断用户问题是否指向该 series
+- `classifier_description`: 给未来 series classifier 判断某个 item 是否属于该 series
+- `organization_name`, `creators`, `source_types`: 作为元数据和候选约束
+
+保存后的 series 定义写入本地 SQLite；代码内置定义只作为兜底。
 
 ## Elasticsearch Retrieval
 
@@ -280,7 +294,7 @@ docker restart personal-kb-es
 
 ```bash
 ./kb index
-./kb index "Ariston"
+./kb index "creator_name"
 ./kb index item_44f156d20fefb8ba
 ./kb index --recreate
 ```
@@ -362,8 +376,8 @@ export KB_RERANK_INSTRUCT="Given a user query for a personal investment knowledg
 检索：
 
 ```bash
-./kb retrieve "地平线上周周报讲了什么"
-./kb retrieve "之亦最近关于大豆有什么新观点" --limit 8
+./kb retrieve "上周周报讲了什么"
+./kb retrieve "最近关于大豆有什么新观点" --limit 8
 ```
 
 `retrieve` 输出：
@@ -394,8 +408,8 @@ export KB_RERANK_INSTRUCT="Given a user query for a personal investment knowledg
 `ask` 是当前正式回答入口。它不会读取 transcript/source_text 原文，也不会调用旧搜索 fallback；它只消费 `retrieve` 返回的 `grouped_hits`，将 top evidence pack 发给回答模型。
 
 ```bash
-./kb ask "之亦最近关于大豆有什么新观点" --limit 5
-./kb ask "地平线最近周报讲了什么"
+./kb ask "最近关于大豆有什么新观点" --limit 5
+./kb ask "最近周报讲了什么"
 ```
 
 可选配置：
@@ -458,17 +472,19 @@ http://127.0.0.1:5173
 
 当前页面能力：
 
-- `Ask`: 调用正式 `ask`，渲染 Markdown 回答，左侧保留浏览器本地提问历史
+- `Ask`: 调用正式 `ask`，渲染 Markdown 回答，左侧展示 SQLite 中的提问历史
 - `Evidence`: 按 item 分组展示 `[E1]` 证据卡，点击 card 会打开对应 item 并滚动到对应 normalized topic card
 - `Retrieval`: 分层查看 grouped hits、reranked cards、BM25 hits、vector hits
 - `Schema`: 查看 query parser 输出和 answerability
 - `Library`: 独立浏览 item，按来源过滤，查看 normalize 状态和 topic card 数量
-- `Add`: 粘贴 URL、本地路径或腾讯会议 `Copy as cURL (bash)`，不再需要在命令行处理复杂引号
+- `Add`: 粘贴 URL、本地路径或腾讯会议 `Copy as cURL (bash)`，后台执行 `add -> normalize -> classify-series -> index`
+- `Series`: 管理 series 定义，并手动触发全量 series 重扫
+- `Settings`: 管理 LLM、Embedding、Rerank、ES、知识星球、ASR 等运行配置；数据库配置优先于环境变量，保存后立即重载服务运行时
 - `Normalized Note`: 美化展示 doc summary、terms、topic cards 和 raw normalized JSON
 
 小红书回放和腾讯会议录制的 URL 通常不是稳定知识来源链接，Web UI 默认不展示这两类 item 的 `Open source` 链接。
 
-第一版 Web Console 仍是本地单用户工具。长任务如 normalize/index 当前仍同步执行，后续再加后台 job 和进度流。
+第一版 Web Console 仍是本地单用户工具。Add pipeline job 当前保存在服务进程内存中；刷新页面不会丢，重启服务会清空 job 历史。
 
 ## 删除
 

@@ -222,6 +222,8 @@ class ZsxqClient:
         last_error: str | None = None
         for attempt in range(1, 8):
             response = self.client.request(method, url)
+            if response.status_code == 401:
+                raise RuntimeError("zsxq access token is invalid or expired")
             response.raise_for_status()
             payload = response.json()
             if payload.get("succeeded", False):

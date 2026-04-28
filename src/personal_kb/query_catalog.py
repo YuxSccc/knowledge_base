@@ -20,7 +20,7 @@ def build_query_parser_catalog(db: Database) -> tuple[QueryParserCatalog, dict[s
     queryable_items = _list_queryable_items(db)
     creators = db.list_creators()
     creators_catalog, creators_manifest = _build_creators_catalog(queryable_items, creators)
-    series_catalog, series_manifest = _build_series_catalog(queryable_items)
+    series_catalog, series_manifest = _build_series_catalog(queryable_items, db)
     organization_catalog = _build_organization_catalog(queryable_items, creators_catalog, series_catalog)
     source_type_catalog = sorted({str(item["source_type"]).strip() for item in queryable_items if item.get("source_type")})
     focus_type_catalog = sorted(ALLOWED_FOCUS_TYPES)
@@ -176,7 +176,7 @@ def _build_creators_catalog(
     return entries, manifest
 
 
-def _build_series_catalog(queryable_items: list[dict[str, Any]]) -> tuple[list[SeriesCatalogEntry], dict[str, Any]]:
+def _build_series_catalog(queryable_items: list[dict[str, Any]], db: Database) -> tuple[list[SeriesCatalogEntry], dict[str, Any]]:
     grouped: dict[str, dict[str, Any]] = {}
     for item in queryable_items:
         note_json = item.get("note_json") or {}
@@ -197,7 +197,7 @@ def _build_series_catalog(queryable_items: list[dict[str, Any]]) -> tuple[list[S
                 source_type=str(item.get("source_type") or "").strip(),
             )
 
-    definitions = list_series_definitions()
+    definitions = list_series_definitions(db)
     for definition in definitions:
         key = definition.series_id
         grouped.setdefault(

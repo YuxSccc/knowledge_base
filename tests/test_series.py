@@ -23,10 +23,10 @@ def _now() -> str:
 
 def _seed_item(db: Database, paths: AppPaths, *, item_id: str = "item_weekly") -> dict:
     creator = {
-        "creator_id": "creator_ariston",
+        "creator_id": "creator_a",
         "source_type": "zsxq_creator",
-        "canonical_key": "zsxq:creator:ariston",
-        "display_name": "Ariston",
+        "canonical_key": "zsxq:creator:a",
+        "display_name": "Creator A",
         "source_url": "https://wx.zsxq.com/group/51112284418814",
         "source_native": {},
         "created_at": _now(),
@@ -39,7 +39,7 @@ def _seed_item(db: Database, paths: AppPaths, *, item_id: str = "item_weekly") -
         "canonical_key": f"zsxq:file:{item_id}",
         "source_url": "https://wx.zsxq.com/group/51112284418814",
         "title": "26-03-29 《WEEKLY WRAP》",
-        "creator_id": "creator_ariston",
+        "creator_id": "creator_a",
         "source_published_at": _now(),
         "source_published_at_raw": _now(),
         "source_timezone": "Asia/Shanghai",
@@ -53,15 +53,29 @@ def _seed_item(db: Database, paths: AppPaths, *, item_id: str = "item_weekly") -
             "group_id": "51112284418814",
             "group_name": "跨市场资产策略笔记",
             "file_name": "26-03-29 《WEEKLY WRAP》.pdf",
-            "organization_name": "地平线",
+            "organization_name": "Research Org",
         },
         "status": "ready",
         "updated_at": _now(),
     }
     db.upsert_item(item)
+    db.upsert_series_definition(
+        {
+            "series_id": "weekly_wrap",
+            "name": "WEEKLY WRAP",
+            "query_description": "Weekly PDF report covering broad markets.",
+            "classifier_description": "Published as a PDF with WEEKLY WRAP in the title or file name.",
+            "organization_name": "Research Org",
+            "creators": ["Creator A"],
+            "source_types": ["zsxq_pdf_document"],
+            "enabled": 1,
+            "created_at": _now(),
+            "updated_at": _now(),
+        }
+    )
     note_json = {
         "schema_version": 2,
-        "creator": "Ariston",
+        "creator": "Creator A",
         "title": item["title"],
         "canonical_title": item["title"],
         "source_type": item["source_type"],
@@ -133,7 +147,7 @@ class SeriesClassifierTests(unittest.TestCase):
                 self.assertEqual(second[0]["status"], "skipped")
                 note = db.get_normalized_note("item_weekly")["note_json"]
                 self.assertEqual([row["id"] for row in note["series"]], ["weekly_wrap"])
-                self.assertEqual(note["organizations"], ["地平线"])
+                self.assertEqual(note["organizations"], ["Research Org"])
                 structured = json.loads((item_paths(paths, "item_weekly").normalized_dir / "structured_note.json").read_text(encoding="utf-8"))
                 self.assertEqual(structured["series"][0]["id"], "weekly_wrap")
             finally:

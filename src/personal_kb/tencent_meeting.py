@@ -92,7 +92,7 @@ class TencentMeetingRecordingIngestor:
             transcriber=self.transcriber,
         )
 
-    def add(self, recipe_text: str) -> list[dict[str, Any]]:
+    def add(self, recipe_text: str, *, user_meta: MeetingUserMeta | None = None) -> list[dict[str, Any]]:
         logger.info("ingesting tencent meeting recording from curl recipe")
         base = self.inspect(recipe_text)
         existing = self.get_existing_item_for_recipe(recipe_text)
@@ -108,7 +108,7 @@ class TencentMeetingRecordingIngestor:
                     "group_key": existing["group_key"],
                 }
             ]
-        user_meta = self._prompt_user_meta(base)
+        user_meta = user_meta or self._prompt_user_meta(base)
         inspection = self.inspect(recipe_text, user_meta=user_meta)
         creator_id = self._upsert_creator(inspection)
         result = self._ingest_recording(inspection, creator_id)

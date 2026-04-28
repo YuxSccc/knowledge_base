@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import shutil
 from dataclasses import dataclass
@@ -18,7 +19,7 @@ from .ingest_common import is_ready_item_status
 from .normalize import NormalizationService
 from .series import SeriesClassifier
 from .storage import item_paths
-from .tencent_meeting import TencentMeetingRecordingIngestor, is_tencent_meeting_curl_recipe
+from .tencent_meeting import MeetingUserMeta, TencentMeetingRecordingIngestor, is_tencent_meeting_curl_recipe
 from .xiaohongshu import XiaohongshuReplayIngestor, is_xiaohongshu_replay_url
 from .zsxq import ZsxqIngestor, extract_zsxq_group_id, is_zsxq_group_url
 
@@ -37,8 +38,8 @@ class KnowledgeBaseApp:
         self.root = root.resolve()
         self.paths = AppPaths.from_root(self.root)
         self.paths.ensure()
-        self.settings = Settings.from_env(self.root)
         self.db = Database(self.paths.meta_db)
+        self.settings = self._load_settings()
         self.bilibili = BilibiliIngestor(self.root, self.paths, self.settings, self.db)
         self.documents = LocalDocumentIngestor(self.root, self.paths, self.settings, self.db)
         self.xiaohongshu = XiaohongshuReplayIngestor(self.root, self.paths, self.settings, self.db)
@@ -56,6 +57,27 @@ class KnowledgeBaseApp:
             UrlRoute("zsxq_group", is_zsxq_group_url, self._add_zsxq_group),
         ]
 
+    def reload_settings(self) -> Settings:
+        self.settings = self._load_settings()
+        self.bilibili = BilibiliIngestor(self.root, self.paths, self.settings, self.db)
+        self.documents = LocalDocumentIngestor(self.root, self.paths, self.settings, self.db)
+        self.xiaohongshu = XiaohongshuReplayIngestor(self.root, self.paths, self.settings, self.db)
+        self.tencent_meeting = TencentMeetingRecordingIngestor(self.root, self.paths, self.settings, self.db)
+        self.zsxq = ZsxqIngestor(self.root, self.paths, self.settings, self.db, self.documents)
+        self.normalizer = NormalizationService(root=self.root, paths=self.paths, settings=self.settings, db=self.db)
+        self._es_index_service = None
+        self._es_retrieval_service = None
+        self._answer_service = None
+        return self.settings
+
+    def _load_settings(self) -> Settings:
+        for row in self.db.list_app_settings():
+            key = str(row.get("key") or "").strip()
+            value = str(row.get("value") or "")
+            if key:
+                os.environ[key] = value
+        return Settings.from_env(self.root)
+
     def add(self, target: str) -> list[dict[str, object]]:
         if is_tencent_meeting_curl_recipe(target):
             logger.info("dispatching tencent meeting add from curl recipe")
@@ -66,6 +88,25 @@ class KnowledgeBaseApp:
                 return self._add_directory(path)
             return self._add_file(path)
         return self.add_url(target)
+
+    def add_tencent_meeting(
+        self,
+        target: str,
+        *,
+        display_title: str | None = None,
+        organization_name: str | None = None,
+        author_name: str | None = None,
+    ) -> list[dict[str, object]]:
+        if not is_tencent_meeting_curl_recipe(target):
+            raise ValueError("target is not a Tencent Meeting curl recipe")
+        return self.tencent_meeting.add(
+            target,
+            user_meta=MeetingUserMeta(
+                display_title=(display_title or "").strip() or None,
+                organization_name=(organization_name or "").strip() or None,
+                author_name=(author_name or "").strip() or None,
+            ),
+        )
 
     def add_url(self, url: str) -> list[dict[str, object]]:
         direct = self.db.get_item_by_source_url(url)

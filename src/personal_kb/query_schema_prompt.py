@@ -146,7 +146,7 @@ def one_shot_parser_prompt(*, query: str, catalog_payload: dict[str, Any]) -> st
         "  “最近”默认只填 preset=recent，不要自己展开成具体日期；“最新一期”默认 preset=latest 且 limit_items=1。\n"
         "- source_types: 只有在 query 对平台或内容形态有明显限定时才填写，否则留空。\n"
         "- series: 填写候选 series 的 id，不填写 name。只有在 query 明显指向某个系列，或 query 的描述与系列 description 高度吻合时才填写。series 是用户定义或稳定归纳出的系列，不是开放关键词。\n"
-        "- primary_topics: 用户真正要问的核心对象，通常是资产、公司、人物、事件、理论或明确主题。必须尽量少，通常 1-2 个。例如“之亦最近怎么看明泰铝业”填 明泰铝业。\n"
+        "- primary_topics: 用户真正要问的核心对象，通常是资产、公司、人物、事件、理论或明确主题。必须尽量少，通常 1-2 个。例如“最近怎么看某家公司”填该公司名。\n"
         "- secondary_topics: 辅助召回的上位概念、相关行业或语义扩展。可以适当泛化一层。例如“过去半年A关于大豆的观点是什么”可填 农产品、农业。\n"
         "- intent_terms: 问法意图词，不是检索实体。例如 观点、计划、总结、风险、投资机会、估值、复盘。不要把它们和 primary_topics 混在一起。\n"
         "- topics: 必须等于 primary_topics + secondary_topics + intent_terms 的去重合并，用于兼容旧流程。\n"

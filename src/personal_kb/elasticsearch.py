@@ -337,6 +337,24 @@ class ElasticsearchClient:
         response.raise_for_status()
         return response.json()
 
+    def get_item_documents(self, item_id: str) -> list[dict[str, Any]]:
+        response = httpx.post(
+            f"{self.base_url}/{self.index}/_search",
+            headers=self.headers,
+            auth=self.auth,
+            json={
+                "size": 1000,
+                "query": {"term": {"item_id": item_id}},
+                "_source": {"excludes": ["embedding"]},
+                "sort": [{"card_index": {"order": "asc"}}],
+            },
+            timeout=self.timeout,
+        )
+        if response.status_code == 404:
+            return []
+        response.raise_for_status()
+        return list(((response.json().get("hits") or {}).get("hits") or []))
+
     def delete_items(self, item_ids: list[str]) -> dict[str, Any]:
         if not item_ids:
             return {"deleted": 0}
@@ -385,6 +403,16 @@ class ElasticsearchIndexService:
             if not documents:
                 results.append({"item_id": item_id, "status": "skipped", "reason": "missing_normalized_v2_note"})
                 continue
+            if not recreate and self._item_documents_are_current(client, item_id=item_id, documents=documents):
+                results.append(
+                    {
+                        "item_id": item_id,
+                        "status": "skipped",
+                        "reason": "already_indexed",
+                        "documents": len(documents),
+                    }
+                )
+                continue
             vectors = self.embedding_client.embed_texts([document.embedding_text for document in documents])
             embedded_documents: list[ElasticsearchTopicCardDocument] = []
             for document, vector in zip(documents, vectors):
@@ -411,6 +439,28 @@ class ElasticsearchIndexService:
                 }
             )
         return results
+
+    def _item_documents_are_current(
+        self,
+        client: ElasticsearchClient,
+        *,
+        item_id: str,
+        documents: list[ElasticsearchTopicCardDocument],
+    ) -> bool:
+        existing_hits = client.get_item_documents(item_id)
+        if not isinstance(existing_hits, list):
+            existing_hits = []
+        if len(existing_hits) != len(documents):
+            return False
+        existing_by_id = {str(hit.get("_id") or ""): (hit.get("_source") or {}) for hit in existing_hits}
+        if set(existing_by_id) != {document.id for document in documents}:
+            return False
+        for document in documents:
+            source = existing_by_id.get(document.id) or {}
+            for key, value in document.payload.items():
+                if source.get(key) != value:
+                    return False
+        return True
 
     def delete_items(self, items: list[dict[str, Any]] | None = None, *, delete_all: bool = False) -> dict[str, Any]:
         client = ElasticsearchClient(settings=self.settings)

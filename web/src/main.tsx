@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import ReactMarkdown from "react-markdown";
 import "./styles.css";
 
-type Page = "ask" | "library" | "add";
+type Page = "ask" | "library" | "add" | "series" | "settings";
 
 type ItemSummary = {
   item_id: string;
@@ -106,6 +106,60 @@ type HistoryEntry = {
   result: AskResult;
 };
 
+type AddPreset = {
+  preset_id: string;
+  label: string;
+  target: string;
+  created_at: string;
+  updated_at: string;
+};
+
+type AddJob = {
+  job_id: string;
+  status: string;
+  targets: string[];
+  current_target_index: number;
+  current_target: string;
+  steps: Array<Record<string, any>>;
+  results: Array<Record<string, any>>;
+  errors: Array<Record<string, any>>;
+  logs: string[];
+  created_at: string;
+  updated_at: string;
+  finished_at?: string | null;
+};
+
+type AddTargetMetadata = {
+  display_title?: string;
+  organization_name?: string;
+  author_name?: string;
+};
+
+type SeriesDefinition = {
+  id?: string;
+  series_id?: string;
+  name: string;
+  description?: string;
+  query_description?: string;
+  classifier_description?: string;
+  organization_name?: string;
+  creators: string[];
+  source_types: string[];
+  enabled?: boolean;
+};
+
+type AppSetting = {
+  key: string;
+  label: string;
+  group: string;
+  is_secret: boolean;
+  value: string;
+  has_value: boolean;
+  masked_value: string;
+  source: string;
+  updated_at?: string;
+};
+
 const api = {
   items(): Promise<{ items: ItemSummary[]; creators: string[]; source_types: string[] }> {
     return request("/api/items");
@@ -127,6 +181,29 @@ const api = {
       body: JSON.stringify({ target })
     });
   },
+  createAddJob(targets: string[], metadataByTarget: Record<string, AddTargetMetadata> = {}): Promise<AddJob> {
+    return request("/api/add-jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ targets, metadata_by_target: metadataByTarget, normalize: true, classify_series: true, index: true })
+    });
+  },
+  addJobs(): Promise<{ jobs: AddJob[] }> {
+    return request("/api/add-jobs");
+  },
+  addPresets(): Promise<{ presets: AddPreset[] }> {
+    return request("/api/add-presets");
+  },
+  createPreset(label: string, target: string): Promise<AddPreset> {
+    return request("/api/add-presets", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ label, target })
+    });
+  },
+  deletePreset(presetId: string): Promise<{ deleted: number }> {
+    return request(`/api/add-presets/${encodeURIComponent(presetId)}`, { method: "DELETE" });
+  },
   history(): Promise<{ history: HistoryEntry[] }> {
     return request("/api/ask-history");
   },
@@ -135,6 +212,35 @@ const api = {
   },
   deleteItem(itemId: string): Promise<Record<string, unknown>> {
     return request(`/api/items/${encodeURIComponent(itemId)}`, { method: "DELETE" });
+  },
+  series(): Promise<{ series: SeriesDefinition[] }> {
+    return request("/api/series");
+  },
+  saveSeries(series: SeriesDefinition): Promise<Record<string, unknown>> {
+    return request("/api/series", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(series)
+    });
+  },
+  deleteSeries(seriesId: string): Promise<{ deleted: number }> {
+    return request(`/api/series/${encodeURIComponent(seriesId)}`, { method: "DELETE" });
+  },
+  classifyAllSeries(): Promise<{ results: Array<Record<string, unknown>> }> {
+    return request("/api/series/classify", { method: "POST" });
+  },
+  settings(): Promise<{ settings: AppSetting[] }> {
+    return request("/api/settings");
+  },
+  saveSetting(key: string, value: string, isSecret: boolean): Promise<Record<string, unknown>> {
+    return request("/api/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ key, value, is_secret: isSecret })
+    });
+  },
+  deleteSetting(key: string): Promise<{ deleted: number }> {
+    return request(`/api/settings/${encodeURIComponent(key)}`, { method: "DELETE" });
   }
 };
 
@@ -148,7 +254,7 @@ async function request<T>(input: string, init?: RequestInit): Promise<T> {
 }
 
 function App() {
-  const [page, setPage] = useState<Page>("ask");
+  const [page, setPage] = useState<Page>(() => pageFromHash());
   const [items, setItems] = useState<ItemSummary[]>([]);
   const [creators, setCreators] = useState<string[]>([]);
   const [itemsError, setItemsError] = useState("");
@@ -157,7 +263,7 @@ function App() {
   const [askItem, setAskItem] = useState<ItemDetail | null>(null);
   const [libraryItemId, setLibraryItemId] = useState<string | null>(null);
   const [libraryItem, setLibraryItem] = useState<ItemDetail | null>(null);
-  const [query, setQuery] = useState("之亦最近关于大豆有什么新观点");
+  const [query, setQuery] = useState("最近有什么新的观点和计划");
   const [limit, setLimit] = useState(5);
   const [askResult, setAskResult] = useState<AskResult | null>(null);
   const [askError, setAskError] = useState("");
@@ -168,6 +274,15 @@ function App() {
   useEffect(() => {
     refreshItems();
     refreshHistory();
+  }, []);
+
+  useEffect(() => {
+    const onHashChange = () => setPage(pageFromHash());
+    window.addEventListener("hashchange", onHashChange);
+    if (!window.location.hash) {
+      window.history.replaceState(null, "", "#ask");
+    }
+    return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
 
   useEffect(() => {
@@ -228,7 +343,7 @@ function App() {
   function loadHistoryEntry(entry: HistoryEntry) {
     setQuery(entry.query);
     setAskResult(entry.result);
-    setPage("ask");
+    navigatePage("ask");
   }
 
   async function deleteHistoryEntry(historyId: string) {
@@ -254,9 +369,11 @@ function App() {
           <h1>Knowledge Console</h1>
         </div>
         <nav className="nav">
-          <button className={page === "ask" ? "active" : ""} onClick={() => setPage("ask")}>Ask</button>
-          <button className={page === "library" ? "active" : ""} onClick={() => setPage("library")}>Library</button>
-          <button className={page === "add" ? "active" : ""} onClick={() => setPage("add")}>Add</button>
+          <button className={page === "ask" ? "active" : ""} onClick={() => navigatePage("ask")}>Ask</button>
+          <button className={page === "library" ? "active" : ""} onClick={() => navigatePage("library")}>Library</button>
+          <button className={page === "add" ? "active" : ""} onClick={() => navigatePage("add")}>Add</button>
+          <button className={page === "series" ? "active" : ""} onClick={() => navigatePage("series")}>Series</button>
+          <button className={page === "settings" ? "active" : ""} onClick={() => navigatePage("settings")}>Settings</button>
         </nav>
         <div className="top-stats">
           <Metric label="Items" value={String(items.length)} />
@@ -302,6 +419,8 @@ function App() {
       )}
 
       {page === "add" && <AddPage refreshItems={refreshItems} />}
+      {page === "series" && <SeriesPage refreshItems={refreshItems} />}
+      {page === "settings" && <SettingsPage />}
     </main>
   );
 }
@@ -350,8 +469,9 @@ function AskPage(props: {
           </div>
           <textarea className="query-box" value={props.query} onChange={(event) => props.setQuery(event.target.value)} />
           <div className="ask-actions">
-            <label className="inline-control">Limit
+            <label className="inline-control">最多参考文档数
               <input type="number" min={1} max={12} value={props.limit} onChange={(event) => props.setLimit(Number(event.target.value))} />
+              <span className="field-hint">控制最终答案最多参考多少个 item，不是搜索候选数量。</span>
             </label>
             <button className="primary" disabled={props.loadingAsk || !props.query.trim()} onClick={props.runAsk}>
               {props.loadingAsk ? "Running..." : "Ask"}
@@ -406,6 +526,8 @@ function LibraryPage(props: {
   const [itemSearch, setItemSearch] = useState("");
   const [sourceFilter, setSourceFilter] = useState("all");
   const [creatorFilter, setCreatorFilter] = useState("all");
+  const [leftPercent, setLeftPercent] = useState(() => loadLibrarySplitPercent());
+  const splitRef = useRef<HTMLElement | null>(null);
   const sourceTypes = useMemo(() => {
     const labels = new Map<string, string>();
     for (const item of props.items) labels.set(item.source_type, item.source_type_label || item.source_type);
@@ -431,8 +553,31 @@ function LibraryPage(props: {
     });
   }, [props.items, itemSearch, sourceFilter, creatorFilter]);
 
+  function startResize(event: React.PointerEvent<HTMLDivElement>) {
+    event.preventDefault();
+    const container = splitRef.current;
+    if (!container) return;
+    const rect = container.getBoundingClientRect();
+    const onMove = (moveEvent: PointerEvent) => {
+      const next = ((moveEvent.clientX - rect.left) / rect.width) * 100;
+      const clamped = Math.max(30, Math.min(78, next));
+      setLeftPercent(clamped);
+      window.localStorage.setItem("pkb.librarySplitPercent", String(Math.round(clamped)));
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  }
+
   return (
-    <section className="library-workspace">
+    <section
+      ref={splitRef}
+      className="library-workspace"
+      style={{ gridTemplateColumns: `${leftPercent}% 10px minmax(360px, 1fr)` }}
+    >
       <section className="panel library-list">
         <div className="panel-title">
           <span>Library</span>
@@ -480,6 +625,7 @@ function LibraryPage(props: {
           ))}
         </div>
       </section>
+      <div className="split-handle" title="拖动调整列表和详情宽度" onPointerDown={startResize} />
       <section className="panel detail-panel library-detail">
         <div className="panel-title">
           <span>Normalized Note</span>
@@ -498,45 +644,259 @@ function LibraryPage(props: {
 }
 
 function AddPage({ refreshItems }: { refreshItems: () => void }) {
-  const [target, setTarget] = useState("");
-  const [adding, setAdding] = useState(false);
-  const [result, setResult] = useState<Array<Record<string, unknown>> | null>(null);
+  const [targets, setTargets] = useState<string[]>([""]);
+  const [targetCount, setTargetCount] = useState(1);
+  const [presetLabel, setPresetLabel] = useState("");
+  const [presetTarget, setPresetTarget] = useState("");
+  const [presets, setPresets] = useState<AddPreset[]>([]);
+  const [jobs, setJobs] = useState<AddJob[]>([]);
+  const [presetDialogOpen, setPresetDialogOpen] = useState(false);
+  const [metadataDialog, setMetadataDialog] = useState<{
+    targets: string[];
+    pendingTargets: string[];
+    metadata: Record<string, AddTargetMetadata>;
+    current: string;
+  } | null>(null);
   const [error, setError] = useState("");
+  const [presetError, setPresetError] = useState("");
+  const activeJob = jobs.find((job) => ["queued", "running"].includes(job.status)) || null;
 
-  async function submit() {
-    setAdding(true);
-    setError("");
-    setResult(null);
+  useEffect(() => {
+    refreshPresets();
+    refreshJobs();
+    const timer = window.setInterval(() => {
+      refreshJobs();
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  async function refreshPresets() {
     try {
-      const response = await api.add(target);
-      setResult(response.results);
-      refreshItems();
+      const response = await api.addPresets();
+      setPresets(response.presets);
+      setPresetError("");
+    } catch (err) {
+      setPresetError(String(err));
+    }
+  }
+
+  async function refreshJobs() {
+    try {
+      const response = await api.addJobs();
+      setJobs(response.jobs);
+      if (response.jobs.some((job) => ["succeeded", "completed_with_errors"].includes(job.status))) {
+        refreshItems();
+      }
     } catch (err) {
       setError(String(err));
-    } finally {
-      setAdding(false);
     }
+  }
+
+  async function submit(overrideTargets?: string[], overrideMetadata?: Record<string, AddTargetMetadata>) {
+    const values = (overrideTargets ?? targets).map((target) => target.trim()).filter(Boolean);
+    if (!values.length) return;
+    const metadata = overrideMetadata || {};
+    const missingTencentMeta = values.filter((target) => isTencentMeetingCurl(target) && !hasTencentMeetingMetadata(metadata[target]));
+    if (missingTencentMeta.length) {
+      const [current, ...rest] = missingTencentMeta;
+      setMetadataDialog({
+        targets: values,
+        pendingTargets: rest,
+        metadata,
+        current
+      });
+      return;
+    }
+    setError("");
+    try {
+      await api.createAddJob(values, metadata);
+      await refreshJobs();
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  async function savePreset() {
+    const label = presetLabel.trim();
+    const value = presetTarget.trim();
+    if (!label || !value) {
+      setPresetError("预设名称和链接都不能为空。");
+      return;
+    }
+    try {
+      await api.createPreset(label, value);
+      setPresetLabel("");
+      setPresetTarget("");
+      setPresetDialogOpen(false);
+      await refreshPresets();
+    } catch (err) {
+      setPresetError(String(err));
+    }
+  }
+
+  async function deletePreset(presetId: string) {
+    if (!window.confirm("删除这个 add 预设？")) return;
+    try {
+      await api.deletePreset(presetId);
+      await refreshPresets();
+    } catch (err) {
+      setPresetError(String(err));
+    }
+  }
+
+  function runPreset(preset: AddPreset) {
+    if (activeJob) {
+      setError("已有 add pipeline 正在运行，完成后再执行新的预设。");
+      return;
+    }
+    if (!window.confirm(`执行预设「${preset.label}」？会自动完成 add、normalize、series 分类和 index。`)) return;
+    submit([preset.target]);
+  }
+
+  function saveCurrentMetadata(meta: AddTargetMetadata) {
+    if (!metadataDialog) return;
+    const metadata = { ...metadataDialog.metadata, [metadataDialog.current]: meta };
+    const [next, ...rest] = metadataDialog.pendingTargets;
+    if (next) {
+      setMetadataDialog({ ...metadataDialog, metadata, current: next, pendingTargets: rest });
+      return;
+    }
+    const targetsToSubmit = metadataDialog.targets;
+    setMetadataDialog(null);
+    submit(targetsToSubmit, metadata);
+  }
+
+  function setTargetAt(index: number, value: string) {
+    setTargets((previous) => {
+      const next = [...previous];
+      next[index] = value;
+      return next;
+    });
+  }
+
+  function resizeTargets(count: number) {
+    const nextCount = Math.max(1, Math.min(count, 10));
+    setTargetCount(nextCount);
+    setTargets((previous) => {
+      const next = [...previous];
+      while (next.length < nextCount) next.push("");
+      return next.slice(0, nextCount);
+    });
   }
 
   return (
     <section className="add-workspace">
-      <section className="panel add-panel">
-        <div className="panel-title">
-          <span>Add Source</span>
-          <span className="subtle">URL, local path, or Tencent Meeting cURL</span>
-        </div>
-        <textarea
-          className="add-box"
-          value={target}
-          onChange={(event) => setTarget(event.target.value)}
-          placeholder={"粘贴 Bilibili / 小红书 / 知识星球 URL、本地文件路径，或 Chrome DevTools 的 Copy as cURL (bash)。\n\n腾讯会议建议直接整段粘贴 curl，不需要在命令行处理引号。"}
-        />
-        <div className="ask-actions">
-          <button className="primary" disabled={adding || !target.trim()} onClick={submit}>{adding ? "Adding..." : "Add"}</button>
-        </div>
-        {error && <div className="error">{error}</div>}
-        {result && <JsonBlock data={result} />}
-      </section>
+      <div className="add-main-column">
+        <section className="panel add-panel">
+          <div className="panel-title">
+            <span>Add Source</span>
+            <span className="subtle">Add → Normalize → Series → Index</span>
+          </div>
+          <div className="add-target-header">
+            <label className="inline-control">批量数量
+              <select value={targetCount} onChange={(event) => resizeTargets(Number(event.target.value))}>
+                {Array.from({ length: 10 }, (_, index) => index + 1).map((count) => <option key={count} value={count}>{count}</option>)}
+              </select>
+            </label>
+            <span className="subtle">空输入会跳过；腾讯会议 curl 请单独放一个输入框。</span>
+          </div>
+          <div className="target-stack">
+            {Array.from({ length: targetCount }, (_, index) => (
+              <textarea
+                key={index}
+                className="add-box"
+                value={targets[index] || ""}
+                onChange={(event) => setTargetAt(index, event.target.value)}
+                placeholder={index === 0
+                  ? "粘贴 Bilibili / 小红书 / 知识星球 URL、本地文件路径，或 Chrome DevTools 的 Copy as cURL (bash)。"
+                  : `第 ${index + 1} 个来源，留空则跳过。`}
+              />
+            ))}
+          </div>
+          <div className="ask-actions">
+            <button className="primary" disabled={Boolean(activeJob) || !targets.some((value) => value.trim())} onClick={() => submit()}>
+              {activeJob ? "Pipeline running..." : "Add + Normalize + Index"}
+            </button>
+          </div>
+          {error && <div className="error">{error}</div>}
+          {presetError && <div className="error">{presetError}</div>}
+        </section>
+
+        <section className="panel preset-panel">
+          <div className="panel-title">
+            <span>Presets</span>
+            <button className="ghost" onClick={() => {
+              setPresetDialogOpen(true);
+              setPresetLabel("");
+              setPresetTarget("");
+              setPresetError("");
+            }}>添加预设</button>
+          </div>
+          <div className="preset-strip">
+            {presets.length === 0 && <span className="preset-empty">还没有预设。适合保存 B站空间页、知识星球 group 等稳定来源。</span>}
+            {presets.map((preset) => (
+              <button className="preset-chip" key={preset.preset_id} onClick={() => runPreset(preset)} title={preset.target}>
+                <span>{preset.label}</span>
+                <span
+                  className="preset-chip-delete"
+                  title="删除预设"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    deletePreset(preset.preset_id);
+                  }}
+                >
+                  ×
+                </span>
+              </button>
+            ))}
+          </div>
+        </section>
+
+        <section className="panel job-panel">
+          <div className="panel-title"><span>Pipeline Status</span><button className="ghost" onClick={refreshJobs}>Refresh</button></div>
+          <AddJobsView jobs={jobs} />
+        </section>
+
+        {presetDialogOpen && (
+          <div className="modal-backdrop" onClick={() => setPresetDialogOpen(false)}>
+            <div className="modal-card" onClick={(event) => event.stopPropagation()}>
+              <div className="panel-title">
+                <span>添加预设</span>
+                <button className="mini-danger" onClick={() => setPresetDialogOpen(false)}>×</button>
+              </div>
+              <div className="modal-body">
+                <label>预设名
+                  <input
+                    className="input"
+                    value={presetLabel}
+                    onChange={(event) => setPresetLabel(event.target.value)}
+                    placeholder="例如：常看的作者空间"
+                  />
+                </label>
+                <label>链接或 add 内容
+                  <textarea
+                    className="modal-textarea"
+                    value={presetTarget}
+                    onChange={(event) => setPresetTarget(event.target.value)}
+                    placeholder="粘贴稳定 URL，例如 B站空间页或知识星球 group URL"
+                  />
+                </label>
+                <div className="modal-actions">
+                  <button className="ghost" onClick={() => setPresetDialogOpen(false)}>取消</button>
+                  <button className="primary" disabled={!presetLabel.trim() || !presetTarget.trim()} onClick={savePreset}>保存</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+        {metadataDialog && (
+          <TencentMeetingMetaDialog
+            target={metadataDialog.current}
+            onCancel={() => setMetadataDialog(null)}
+            onSave={saveCurrentMetadata}
+          />
+        )}
+      </div>
       <section className="panel source-guide">
         <div className="panel-title"><span>Supported inputs</span></div>
         <div className="guide-grid">
@@ -548,6 +908,396 @@ function AddPage({ refreshItems }: { refreshItems: () => void }) {
         </div>
       </section>
     </section>
+  );
+}
+
+function TencentMeetingMetaDialog(props: {
+  target: string;
+  onCancel: () => void;
+  onSave: (metadata: AddTargetMetadata) => void;
+}) {
+  const [displayTitle, setDisplayTitle] = useState("");
+  const [organizationName, setOrganizationName] = useState("");
+  const [authorName, setAuthorName] = useState("");
+  const filename = extractTencentMeetingFilename(props.target);
+  return (
+    <div className="modal-backdrop" onClick={props.onCancel}>
+      <div className="modal-card" onClick={(event) => event.stopPropagation()}>
+        <div className="panel-title">
+          <span>腾讯会议信息</span>
+          <button className="mini-danger" onClick={props.onCancel}>×</button>
+        </div>
+        <div className="modal-body">
+          <p className="modal-help">
+            这类来源无法从临时下载链接稳定获取标题和作者。请补充元数据，避免导入后显示 unknown。
+            {filename && <><br />检测到文件：{filename}</>}
+          </p>
+          <label>标题标记
+            <input className="input" value={displayTitle} onChange={(event) => setDisplayTitle(event.target.value)} placeholder="例如：周会、内部分享、访谈" />
+          </label>
+          <label>作者 / 主讲人
+            <input className="input" value={authorName} onChange={(event) => setAuthorName(event.target.value)} placeholder="用于 Library 过滤和查询 parser" />
+          </label>
+          <label>组织
+            <input className="input" value={organizationName} onChange={(event) => setOrganizationName(event.target.value)} placeholder="可选，用于 organization filter" />
+          </label>
+          <div className="modal-actions">
+            <button className="ghost" onClick={props.onCancel}>取消</button>
+            <button
+              className="primary"
+              disabled={!displayTitle.trim() && !authorName.trim() && !organizationName.trim()}
+              onClick={() => props.onSave({
+                display_title: displayTitle.trim(),
+                author_name: authorName.trim(),
+                organization_name: organizationName.trim()
+              })}
+            >
+              继续导入
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SeriesPage({ refreshItems }: { refreshItems: () => void }) {
+  const emptySeries: SeriesDefinition = {
+    series_id: "",
+    name: "",
+    query_description: "",
+    classifier_description: "",
+    organization_name: "",
+    creators: [],
+    source_types: [],
+    enabled: true
+  };
+  const [series, setSeries] = useState<SeriesDefinition[]>([]);
+  const [selectedId, setSelectedId] = useState("");
+  const [draft, setDraft] = useState<SeriesDefinition>(emptySeries);
+  const [newDialogOpen, setNewDialogOpen] = useState(false);
+  const [newDraft, setNewDraft] = useState<SeriesDefinition>(emptySeries);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+  const selected = series.find((row) => seriesId(row) === selectedId);
+
+  useEffect(() => {
+    refreshSeries();
+  }, []);
+
+  async function refreshSeries() {
+    try {
+      const response = await api.series();
+      setSeries(response.series);
+      setError("");
+      if (!selectedId && response.series.length) {
+        setSelectedId(seriesId(response.series[0]));
+        setDraft(normalizeSeriesDraft(response.series[0]));
+      }
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  function selectSeries(row: SeriesDefinition) {
+    setSelectedId(seriesId(row));
+    setDraft(normalizeSeriesDraft(row));
+    setMessage("");
+    setError("");
+  }
+
+  function newSeries() {
+    setNewDraft(emptySeries);
+    setNewDialogOpen(true);
+    setMessage("");
+    setError("");
+  }
+
+  async function saveSeries(payload: SeriesDefinition = draft) {
+    try {
+      await api.saveSeries({
+        ...payload,
+        series_id: String(payload.series_id || payload.id || "").trim(),
+        creators: payload.creators,
+        source_types: payload.source_types
+      });
+      setMessage("Series 已保存。query parser 会在下一次查询时使用新 catalog。");
+      await refreshSeries();
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  async function deleteSeries() {
+    const id = String(draft.series_id || draft.id || "").trim();
+    if (!id || !window.confirm(`删除 series ${id}？已写入 note 的旧 tag 不会自动清掉，需要重扫。`)) return;
+    await api.deleteSeries(id);
+    newSeries();
+    await refreshSeries();
+  }
+
+  async function classifyAll() {
+    setMessage("正在重扫 series...");
+    setError("");
+    try {
+      const response = await api.classifyAllSeries();
+      const updated = response.results.filter((row) => row.status === "updated").length;
+      setMessage(`重扫完成：${updated} 个 item 更新。需要重新 index 才能让 ES filter 生效。`);
+      await refreshItems();
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  return (
+    <section className="management-workspace">
+      <section className="panel management-list">
+        <div className="panel-title">
+          <span>Series</span>
+          <button className="ghost" onClick={newSeries}>New Series</button>
+        </div>
+        <p className="management-hint">
+          Series 是用户定义的栏目/合集。Query description 给 query parser 看；Classifier description 给未来 LLM classifier 看。
+        </p>
+        <div className="series-list">
+          {series.map((row) => (
+            <button key={seriesId(row)} className={`series-row ${seriesId(row) === selectedId ? "active" : ""}`} onClick={() => selectSeries(row)}>
+              <strong>{row.name}</strong>
+              <span>{seriesId(row)} · {(row.source_types || []).join(", ") || "all sources"}</span>
+              <small>{row.description || row.query_description || "No query description"}</small>
+            </button>
+          ))}
+        </div>
+      </section>
+      <section className="panel management-detail">
+        <div className="panel-title">
+          <span>{selected ? "Edit Series" : "Select a Series"}</span>
+          <button className="ghost" onClick={classifyAll}>重扫全部</button>
+        </div>
+        <div className="form-grid">
+          <label>Series ID
+            <input className="input" value={String(draft.series_id || draft.id || "")} onChange={(event) => setDraft({ ...draft, series_id: event.target.value })} placeholder="weekly_wrap" />
+          </label>
+          <label>Name
+            <input className="input" value={draft.name || ""} onChange={(event) => setDraft({ ...draft, name: event.target.value })} placeholder="WEEKLY WRAP" />
+          </label>
+          <label>Organization
+            <input className="input" value={draft.organization_name || ""} onChange={(event) => setDraft({ ...draft, organization_name: event.target.value })} placeholder="可选组织名" />
+          </label>
+          <label>Enabled
+            <select className="input" value={draft.enabled === false ? "0" : "1"} onChange={(event) => setDraft({ ...draft, enabled: event.target.value === "1" })}>
+              <option value="1">Enabled</option>
+              <option value="0">Disabled</option>
+            </select>
+          </label>
+          <label className="wide">Query description
+            <textarea className="modal-textarea" value={draft.query_description || draft.description || ""} onChange={(event) => setDraft({ ...draft, query_description: event.target.value, description: event.target.value })} />
+          </label>
+          <label className="wide">Classifier description
+            <textarea className="modal-textarea" value={draft.classifier_description || ""} onChange={(event) => setDraft({ ...draft, classifier_description: event.target.value })} placeholder="描述这个系列的稳定特征，例如更新时间、标题模式、作者范围、来源类型和内容形态。" />
+          </label>
+          <label>Creators, one per line
+            <textarea className="small-textarea" value={(draft.creators || []).join("\n")} onChange={(event) => setDraft({ ...draft, creators: splitLines(event.target.value) })} />
+          </label>
+          <label>Source types, one per line
+            <textarea className="small-textarea" value={(draft.source_types || []).join("\n")} onChange={(event) => setDraft({ ...draft, source_types: splitLines(event.target.value) })} />
+          </label>
+        </div>
+        <div className="management-actions">
+          <button className="primary" disabled={!selected || !String(draft.series_id || draft.id || "").trim() || !draft.name.trim()} onClick={() => saveSeries()}>Save</button>
+          <button className="danger" disabled={!selected} onClick={deleteSeries}>Delete</button>
+        </div>
+        {message && <div className="notice">{message}</div>}
+        {error && <div className="error">{error}</div>}
+      </section>
+      {newDialogOpen && (
+        <SeriesDialog
+          title="New Series"
+          draft={newDraft}
+          setDraft={setNewDraft}
+          onClose={() => setNewDialogOpen(false)}
+          onSave={async () => {
+            await saveSeries(newDraft);
+            setNewDialogOpen(false);
+          }}
+        />
+      )}
+    </section>
+  );
+}
+
+function SeriesDialog(props: {
+  title: string;
+  draft: SeriesDefinition;
+  setDraft: (draft: SeriesDefinition) => void;
+  onClose: () => void;
+  onSave: () => void;
+}) {
+  const draft = props.draft;
+  return (
+    <div className="modal-backdrop" onClick={props.onClose}>
+      <div className="modal-card wide-modal" onClick={(event) => event.stopPropagation()}>
+        <div className="panel-title">
+          <span>{props.title}</span>
+          <button className="mini-danger" onClick={props.onClose}>×</button>
+        </div>
+        <div className="form-grid modal-form-grid">
+          <label>Series ID
+            <input className="input" value={String(draft.series_id || draft.id || "")} onChange={(event) => props.setDraft({ ...draft, series_id: event.target.value })} placeholder="weekly_report" />
+          </label>
+          <label>Name
+            <input className="input" value={draft.name || ""} onChange={(event) => props.setDraft({ ...draft, name: event.target.value })} placeholder="Weekly Report" />
+          </label>
+          <label>Organization
+            <input className="input" value={draft.organization_name || ""} onChange={(event) => props.setDraft({ ...draft, organization_name: event.target.value })} placeholder="可选组织名" />
+          </label>
+          <label>Enabled
+            <select className="input" value={draft.enabled === false ? "0" : "1"} onChange={(event) => props.setDraft({ ...draft, enabled: event.target.value === "1" })}>
+              <option value="1">Enabled</option>
+              <option value="0">Disabled</option>
+            </select>
+          </label>
+          <label className="wide">Query description
+            <textarea className="modal-textarea" value={draft.query_description || draft.description || ""} onChange={(event) => props.setDraft({ ...draft, query_description: event.target.value, description: event.target.value })} />
+          </label>
+          <label className="wide">Classifier description
+            <textarea className="modal-textarea" value={draft.classifier_description || ""} onChange={(event) => props.setDraft({ ...draft, classifier_description: event.target.value })} placeholder="描述这个系列的稳定特征，例如更新时间、标题模式、作者范围、来源类型和内容形态。" />
+          </label>
+          <label>Creators, one per line
+            <textarea className="small-textarea" value={(draft.creators || []).join("\n")} onChange={(event) => props.setDraft({ ...draft, creators: splitLines(event.target.value) })} />
+          </label>
+          <label>Source types, one per line
+            <textarea className="small-textarea" value={(draft.source_types || []).join("\n")} onChange={(event) => props.setDraft({ ...draft, source_types: splitLines(event.target.value) })} />
+          </label>
+        </div>
+        <div className="modal-actions padded">
+          <button className="ghost" onClick={props.onClose}>Cancel</button>
+          <button className="primary" disabled={!String(draft.series_id || draft.id || "").trim() || !draft.name.trim()} onClick={props.onSave}>Create</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SettingsPage() {
+  const [settings, setSettings] = useState<AppSetting[]>([]);
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    refreshSettings();
+  }, []);
+
+  async function refreshSettings() {
+    try {
+      const response = await api.settings();
+      setSettings(response.settings);
+      setDrafts(Object.fromEntries(response.settings.map((setting) => [setting.key, setting.value || ""])));
+      setError("");
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  async function save(setting: AppSetting) {
+    const value = drafts[setting.key] || "";
+    if (setting.is_secret && !value.trim()) {
+      setError("Secret 字段为空时不会覆盖。需要更新请填写新值。");
+      return;
+    }
+    try {
+      await api.saveSetting(setting.key, value, setting.is_secret);
+      setMessage(`${setting.key} 已保存并重载运行时配置。`);
+      await refreshSettings();
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  const groups = useMemo(() => {
+    const map = new Map<string, AppSetting[]>();
+    for (const setting of settings) {
+      const rows = map.get(setting.group) || [];
+      rows.push(setting);
+      map.set(setting.group, rows);
+    }
+    return Array.from(map.entries());
+  }, [settings]);
+
+  return (
+    <section className="settings-workspace">
+      <section className="panel">
+        <div className="panel-title">
+          <span>Settings</span>
+          <button className="ghost" onClick={refreshSettings}>Refresh</button>
+        </div>
+        <p className="management-hint">
+          保存后立即重载后端运行时。Secret 只显示掩码；如需更新，请填写新值后保存。
+        </p>
+        {groups.map(([group, rows]) => (
+          <div className="settings-group" key={group}>
+            <h2>{group}</h2>
+            {rows.map((setting) => (
+              <div className="setting-row" key={setting.key}>
+                <div>
+                  <strong>{setting.label}</strong>
+                  <span>{setting.key} · {setting.source}{setting.has_value && setting.is_secret ? ` · ${setting.masked_value}` : ""}</span>
+                </div>
+                <input
+                  className="input"
+                  type={setting.is_secret ? "password" : "text"}
+                  value={drafts[setting.key] || ""}
+                  placeholder={setting.is_secret && setting.has_value ? setting.masked_value : ""}
+                  onChange={(event) => setDrafts({ ...drafts, [setting.key]: event.target.value })}
+                />
+                <button className="primary compact" disabled={!String(drafts[setting.key] || "").trim()} onClick={() => save(setting)}>Save</button>
+              </div>
+            ))}
+          </div>
+        ))}
+        {message && <div className="notice">{message}</div>}
+        {error && <div className="error">{error}</div>}
+      </section>
+    </section>
+  );
+}
+
+function AddJobsView({ jobs }: { jobs: AddJob[] }) {
+  if (!jobs.length) {
+    return <EmptyState text="还没有 add pipeline 任务。提交后这里会显示 add、normalize、series、index 的进度和日志。" />;
+  }
+  return (
+    <div className="job-list">
+      {jobs.slice(0, 8).map((job) => (
+        <article key={job.job_id} className={`job-card ${job.status}`}>
+          <header>
+            <div>
+              <strong>{job.status}</strong>
+              <span>{job.current_target_index || 0}/{job.targets.length} · {formatDate(job.created_at)}</span>
+            </div>
+            <small>{job.job_id.slice(0, 8)}</small>
+          </header>
+          <p>{job.current_target || job.targets[0]}</p>
+          <div className="step-row">
+            {(job.steps || []).slice(-8).map((step, index) => (
+              <span key={`${step.name}-${index}`} className={`step-pill ${step.status}`}>{step.name}</span>
+            ))}
+          </div>
+          {!!job.errors?.length && <div className="error">{job.errors.map((error) => `${error.target}: ${error.error}`).join("\n")}</div>}
+          <details className="job-logs">
+            <summary>Logs</summary>
+            <pre>{(job.logs || []).slice(-40).join("\n")}</pre>
+          </details>
+          {!!job.results?.length && (
+            <details className="job-logs">
+              <summary>Results</summary>
+              <JsonBlock data={job.results} />
+            </details>
+          )}
+        </article>
+      ))}
+    </div>
   );
 }
 
@@ -741,6 +1491,17 @@ function safeSourceLink(item: ItemSummary) {
   return item.source_url && !["tencent_meeting_recording", "xiaohongshu_live_replay"].includes(item.source_type);
 }
 
+function pageFromHash(): Page {
+  const value = window.location.hash.replace(/^#/, "");
+  return value === "library" || value === "add" || value === "ask" || value === "series" || value === "settings" ? value : "ask";
+}
+
+function navigatePage(page: Page) {
+  if (window.location.hash !== `#${page}`) {
+    window.location.hash = page;
+  }
+}
+
 function plainText(markdown: string) {
   return markdown.replace(/[#*_`>|[\]()]/g, " ").replace(/\s+/g, " ").trim();
 }
@@ -753,6 +1514,54 @@ function formatDate(value: string) {
 function formatScore(value: unknown) {
   const number = Number(value || 0);
   return Number.isFinite(number) ? number.toFixed(3) : "-";
+}
+
+function seriesId(row: SeriesDefinition) {
+  return String(row.series_id || row.id || "");
+}
+
+function normalizeSeriesDraft(row: SeriesDefinition): SeriesDefinition {
+  return {
+    ...row,
+    series_id: seriesId(row),
+    query_description: row.query_description || row.description || "",
+    description: row.query_description || row.description || "",
+    classifier_description: row.classifier_description || "",
+    organization_name: row.organization_name || "",
+    creators: row.creators || [],
+    source_types: row.source_types || [],
+    enabled: row.enabled !== false
+  };
+}
+
+function splitLines(value: string) {
+  return value
+    .split(/\r?\n/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+function isTencentMeetingCurl(value: string) {
+  const text = value.trim();
+  return /^curl\s+/i.test(text) && (text.includes("meeting.tencent.com") || text.includes(".cos.meeting.tencent.com/") || text.includes("TM-"));
+}
+
+function hasTencentMeetingMetadata(metadata: AddTargetMetadata | undefined) {
+  return Boolean(metadata && (metadata.display_title || metadata.author_name || metadata.organization_name));
+}
+
+function extractTencentMeetingFilename(value: string) {
+  const match = value.match(/TM-\d{14}-\d+-recording-\d+(?:_[A-Za-z0-9_-]+)?\.mp4/i);
+  return match ? match[0] : "";
+}
+
+function loadLibrarySplitPercent() {
+  const raw = window.localStorage.getItem("pkb.librarySplitPercent");
+  const value = Number(raw);
+  if (Number.isFinite(value) && value >= 30 && value <= 78) {
+    return value;
+  }
+  return 67;
 }
 
 createRoot(document.getElementById("root")!).render(<App />);

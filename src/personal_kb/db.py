@@ -158,6 +158,34 @@ class Database:
                 created_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS add_presets (
+                preset_id TEXT PRIMARY KEY,
+                label TEXT NOT NULL,
+                target TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS series_definitions (
+                series_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                query_description TEXT NOT NULL DEFAULT '',
+                classifier_description TEXT NOT NULL DEFAULT '',
+                organization_name TEXT,
+                creators_json TEXT NOT NULL DEFAULT '[]',
+                source_types_json TEXT NOT NULL DEFAULT '[]',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL DEFAULT '',
+                is_secret INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL
+            );
+
             """
         )
         self.conn.executescript(
@@ -676,5 +704,112 @@ class Database:
 
     def delete_ask_history(self, history_id: str) -> int:
         cursor = self.conn.execute("DELETE FROM ask_history WHERE history_id = ?", (history_id,))
+        self.conn.commit()
+        return int(cursor.rowcount or 0)
+
+    def list_add_presets(self) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            """
+            SELECT *
+            FROM add_presets
+            ORDER BY updated_at DESC, label COLLATE NOCASE ASC
+            """
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def insert_add_preset(self, row: dict[str, Any]) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO add_presets (
+                preset_id, label, target, created_at, updated_at
+            ) VALUES (
+                :preset_id, :label, :target, :created_at, :updated_at
+            )
+            """,
+            row,
+        )
+        self.conn.commit()
+
+    def delete_add_preset(self, preset_id: str) -> int:
+        cursor = self.conn.execute("DELETE FROM add_presets WHERE preset_id = ?", (preset_id,))
+        self.conn.commit()
+        return int(cursor.rowcount or 0)
+
+    def list_series_definitions(self, *, include_disabled: bool = False) -> list[dict[str, Any]]:
+        sql = """
+            SELECT *
+            FROM series_definitions
+        """
+        params: list[Any] = []
+        if not include_disabled:
+            sql += " WHERE enabled = 1"
+        sql += " ORDER BY name COLLATE NOCASE ASC, series_id ASC"
+        rows = self.conn.execute(sql, params).fetchall()
+        return [_decode_json_fields(row, ("creators_json", "source_types_json")) for row in rows]
+
+    def upsert_series_definition(self, row: dict[str, Any]) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO series_definitions (
+                series_id, name, query_description, classifier_description,
+                organization_name, creators_json, source_types_json, enabled,
+                created_at, updated_at
+            ) VALUES (
+                :series_id, :name, :query_description, :classifier_description,
+                :organization_name, :creators_json, :source_types_json, :enabled,
+                :created_at, :updated_at
+            )
+            ON CONFLICT(series_id) DO UPDATE SET
+                name = excluded.name,
+                query_description = excluded.query_description,
+                classifier_description = excluded.classifier_description,
+                organization_name = excluded.organization_name,
+                creators_json = excluded.creators_json,
+                source_types_json = excluded.source_types_json,
+                enabled = excluded.enabled,
+                updated_at = excluded.updated_at
+            """,
+            {
+                **row,
+                "creators_json": _json_text(row.get("creators") or row.get("creators_json") or []),
+                "source_types_json": _json_text(row.get("source_types") or row.get("source_types_json") or []),
+            },
+        )
+        self.conn.commit()
+
+    def delete_series_definition(self, series_id: str) -> int:
+        cursor = self.conn.execute("DELETE FROM series_definitions WHERE series_id = ?", (series_id,))
+        self.conn.commit()
+        return int(cursor.rowcount or 0)
+
+    def list_app_settings(self) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            """
+            SELECT *
+            FROM app_settings
+            ORDER BY key COLLATE NOCASE ASC
+            """
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def upsert_app_setting(self, row: dict[str, Any]) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO app_settings (
+                key, value, is_secret, updated_at
+            ) VALUES (
+                :key, :value, :is_secret, :updated_at
+            )
+            ON CONFLICT(key) DO UPDATE SET
+                value = excluded.value,
+                is_secret = excluded.is_secret,
+                updated_at = excluded.updated_at
+            """,
+            row,
+        )
+        self.conn.commit()
+
+    def delete_app_setting(self, key: str) -> int:
+        cursor = self.conn.execute("DELETE FROM app_settings WHERE key = ?", (key,))
         self.conn.commit()
         return int(cursor.rowcount or 0)

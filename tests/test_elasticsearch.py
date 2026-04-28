@@ -209,6 +209,33 @@ class ElasticsearchTests(unittest.TestCase):
             finally:
                 db.close()
 
+    def test_index_skips_current_item_docs_without_embedding_request(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = AppPaths.from_root(root)
+            paths.ensure()
+            db = Database(paths.meta_db)
+            try:
+                item = _seed(db, paths)
+                settings = _settings(root)
+                existing_docs = ElasticsearchDocumentBuilder(db=db).build(item)
+                with patch("personal_kb.elasticsearch.ElasticsearchClient") as client_cls, patch(
+                    "personal_kb.elasticsearch.DashScopeEmbeddingClient"
+                ) as embedding_cls:
+                    client = client_cls.return_value
+                    client.get_item_documents.return_value = [
+                        {"_id": document.id, "_source": dict(document.payload)} for document in existing_docs
+                    ]
+                    result = ElasticsearchIndexService(paths=paths, settings=settings, db=db).index_items([item])
+                    self.assertEqual(result[0], {"item_id": "item_a", "status": "skipped", "reason": "already_indexed", "documents": 2})
+                    client.ensure_index.assert_called_once()
+                    client.get_item_documents.assert_called_once_with("item_a")
+                    embedding_cls.return_value.embed_texts.assert_not_called()
+                    client.delete_items.assert_not_called()
+                    client.index_document.assert_not_called()
+            finally:
+                db.close()
+
     def test_retrieve_builds_es_filters_and_soft_focus_boost(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

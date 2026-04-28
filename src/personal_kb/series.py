@@ -14,55 +14,55 @@ class SeriesDefinition:
     series_id: str
     name: str
     description: str
+    classifier_description: str
     organization_name: str | None
     creators: tuple[str, ...]
     source_types: tuple[str, ...]
+    enabled: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "id": self.series_id,
             "name": self.name,
             "description": self.description,
+            "query_description": self.description,
+            "classifier_description": self.classifier_description,
             "creators": list(self.creators),
             "source_types": list(self.source_types),
+            "enabled": self.enabled,
         }
         if self.organization_name:
             payload["organization_name"] = self.organization_name
         return payload
 
 
-SERIES_DEFINITIONS: tuple[SeriesDefinition, ...] = (
-    SeriesDefinition(
-        series_id="weekly_wrap",
-        name="WEEKLY WRAP",
-        description="地平线每周周末发布的 PDF 周报，涵盖全球市场和多资产观点。",
-        organization_name="地平线",
-        creators=("Ariston",),
-        source_types=("zsxq_pdf_document",),
-    ),
-    SeriesDefinition(
-        series_id="zhiyi_weekly_meeting",
-        name="之亦周会",
-        description="之亦的腾讯会议周会录制，通常讨论股票、宏观和多资产配置观点。",
-        organization_name=None,
-        creators=("之亦",),
-        source_types=("tencent_meeting_recording",),
-    ),
-)
+SERIES_DEFINITIONS: tuple[SeriesDefinition, ...] = ()
 
 
-def get_series_definition(series_id: str) -> SeriesDefinition | None:
-    for definition in SERIES_DEFINITIONS:
+def get_series_definition(series_id: str, db: Database | None = None) -> SeriesDefinition | None:
+    for definition in list_series_definitions(db):
         if definition.series_id == series_id:
             return definition
     return None
 
 
-def list_series_definitions() -> list[SeriesDefinition]:
-    return list(SERIES_DEFINITIONS)
+def list_series_definitions(db: Database | None = None, *, include_disabled: bool = False) -> list[SeriesDefinition]:
+    defaults = {definition.series_id: definition for definition in SERIES_DEFINITIONS}
+    if db is None:
+        return [definition for definition in defaults.values() if include_disabled or definition.enabled]
+
+    merged = dict(defaults)
+    for row in db.list_series_definitions(include_disabled=include_disabled):
+        definition = _definition_from_row(row)
+        merged[definition.series_id] = definition
+    return [
+        definition
+        for definition in sorted(merged.values(), key=lambda item: item.name.casefold())
+        if include_disabled or definition.enabled
+    ]
 
 
-def classify_item_series(item: dict[str, Any], note_json: dict[str, Any]) -> list[SeriesDefinition]:
+def classify_item_series(item: dict[str, Any], note_json: dict[str, Any], db: Database | None = None) -> list[SeriesDefinition]:
     """Temporary deterministic bootstrap classifier.
 
     The public contract is the returned series metadata. The internal checks here
@@ -81,22 +81,23 @@ def classify_item_series(item: dict[str, Any], note_json: dict[str, Any]) -> lis
     group_id = str(source_native.get("group_id") or "").strip()
     group_name = str(source_native.get("group_name") or item.get("group_title") or "").strip()
 
-    if (
-        source_type == "zsxq_pdf_document"
-        and creator == "Ariston"
-        and group_id == "51112284418814"
-        and ("WEEKLY WRAP" in title.upper() or "WEEKLY WRAP" in file_name.upper())
-    ):
-        definition = get_series_definition("weekly_wrap")
-        if definition:
+    note_blob = "\n".join(
+        [
+            str(note_json.get("canonical_title") or ""),
+            str(note_json.get("doc_description") or ""),
+            str(note_json.get("doc_summary") or ""),
+            " ".join(str(value or "") for value in note_json.get("primary_topics") or []),
+        ]
+    )
+    text_blob = f"{title}\n{file_name}\n{group_name}\n{note_blob}"
+    for definition in list_series_definitions(db):
+        if _definition_matches_item(
+            definition,
+            source_type=source_type,
+            creator=creator,
+            text_blob=text_blob,
+        ):
             matches.append(definition)
-
-    if source_type == "tencent_meeting_recording" and creator == "之亦":
-        title_blob = f"{title}\n{group_name}"
-        if "周会" in title_blob:
-            definition = get_series_definition("zhiyi_weekly_meeting")
-            if definition:
-                matches.append(definition)
 
     return _dedupe_series(matches)
 
@@ -132,7 +133,7 @@ class SeriesClassifier:
             if not isinstance(note_json, dict):
                 results.append({"item_id": item_id, "status": "skipped", "reason": "invalid_note_json"})
                 continue
-            series = classify_item_series(item, note_json)
+            series = classify_item_series(item, note_json, self.db)
             updated_note = apply_series_metadata(note_json, series, item)
             changed = updated_note != note_json
             if changed:
@@ -189,6 +190,33 @@ def _dedupe_series(series: list[SeriesDefinition]) -> list[SeriesDefinition]:
     return result
 
 
+def _definition_matches_item(
+    definition: SeriesDefinition,
+    *,
+    source_type: str,
+    creator: str,
+    text_blob: str,
+) -> bool:
+    if definition.source_types and source_type not in definition.source_types:
+        return False
+    if definition.creators and creator not in definition.creators:
+        return False
+    tokens = _series_match_tokens(definition)
+    normalized_blob = text_blob.casefold()
+    return any(token and token.casefold() in normalized_blob for token in tokens)
+
+
+def _series_match_tokens(definition: SeriesDefinition) -> list[str]:
+    tokens = [definition.name, definition.series_id.replace("_", " "), definition.series_id.replace("-", " ")]
+    for creator in definition.creators:
+        creator = creator.strip()
+        if creator and definition.name.startswith(creator):
+            stripped = definition.name.removeprefix(creator).strip()
+            if stripped:
+                tokens.append(stripped)
+    return _dedupe_strings(tokens)
+
+
 def _dedupe_strings(values: list[str]) -> list[str]:
     result: list[str] = []
     for value in values:
@@ -196,3 +224,20 @@ def _dedupe_strings(values: list[str]) -> list[str]:
         if text and text not in result:
             result.append(text)
     return result
+
+
+def _definition_from_row(row: dict[str, Any]) -> SeriesDefinition:
+    creators = row.get("creators_json") or row.get("creators") or []
+    source_types = row.get("source_types_json") or row.get("source_types") or []
+    return SeriesDefinition(
+        series_id=str(row.get("series_id") or "").strip(),
+        name=str(row.get("name") or "").strip(),
+        description=str(row.get("query_description") or row.get("description") or "").strip(),
+        classifier_description=str(row.get("classifier_description") or "").strip(),
+        organization_name=str(row.get("organization_name") or "").strip() or None,
+        creators=tuple(str(value or "").strip() for value in creators if str(value or "").strip()) if isinstance(creators, list) else (),
+        source_types=tuple(str(value or "").strip() for value in source_types if str(value or "").strip())
+        if isinstance(source_types, list)
+        else (),
+        enabled=bool(row.get("enabled", 1)),
+    )

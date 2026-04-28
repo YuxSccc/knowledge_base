@@ -108,7 +108,7 @@ def _seed_creator_item(db: Database, *, creator_id: str, display_name: str, sour
 
 
 class QueryCatalogTests(unittest.TestCase):
-    def test_creator_curations_merge_cross_platform_names(self) -> None:
+    def test_creator_catalog_uses_corpus_creators_without_builtin_personal_curations(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             paths = AppPaths.from_root(Path(tmp))
             paths.ensure()
@@ -116,24 +116,25 @@ class QueryCatalogTests(unittest.TestCase):
             try:
                 _seed_creator_item(
                     db,
-                    creator_id="zhiyi_xhs",
-                    display_name="之亦",
+                    creator_id="creator_xhs",
+                    display_name="Creator",
                     source_type="xiaohongshu_live_replay",
                     item_id="item_xhs",
                 )
                 _seed_creator_item(
                     db,
-                    creator_id="zhiyi_bili",
-                    display_name="之亦Alva",
+                    creator_id="creator_bili",
+                    display_name="CreatorPlatform",
                     source_type="bilibili_video",
                     item_id="item_bili",
                 )
                 catalog, manifest = build_query_parser_catalog(db)
                 payload = catalog.to_dict()
-                zhiyi_entries = [row for row in payload["creators_catalog"] if row["display_name"] == "之亦"]
-                self.assertEqual(len(zhiyi_entries), 1)
-                self.assertEqual(zhiyi_entries[0]["aliases"], ["之亦Alva"])
-                self.assertEqual(zhiyi_entries[0]["source_types"], ["bilibili_video", "xiaohongshu_live_replay"])
+                entries = {row["display_name"]: row for row in payload["creators_catalog"]}
+                self.assertEqual(entries["Creator"]["aliases"], [])
+                self.assertEqual(entries["CreatorPlatform"]["aliases"], [])
+                self.assertEqual(entries["Creator"]["source_types"], ["xiaohongshu_live_replay"])
+                self.assertEqual(entries["CreatorPlatform"]["source_types"], ["bilibili_video"])
                 self.assertEqual(manifest["queryable_item_pool"]["published_at_range"], {"gte": "2026-04-01", "lte": "2026-04-01"})
             finally:
                 db.close()
