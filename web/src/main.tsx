@@ -30,12 +30,19 @@ type TopicCard = {
   types: string[];
   summary: string;
   details: string[];
+  tables?: Array<{
+    title?: string;
+    columns?: string[];
+    rows?: string[][];
+    notes?: string;
+  }>;
   canonical_terms: string[];
   surface_terms: string[];
   instruments: string[];
   entities: string[];
   time_horizon: string;
   evidence_refs: string[];
+  quality_flags?: string[];
 };
 
 type NormalizedNote = {
@@ -1472,12 +1479,15 @@ function ItemDetailView({ detail, selectedCardIndex }: { detail: ItemDetail; sel
           );
         })}
       </div>
-      {detail.visual_enhanced_report && (
+      {detail.visual_enhanced_report && note.schema_version !== 3 && (
         <VisualEnhancedPanel
           report={detail.visual_enhanced_report}
           sourceNotes={detail.visual_source_notes}
           cost={detail.visual_enhanced_cost}
         />
+      )}
+      {note.schema_version === 3 && (detail.visual_source_notes || detail.visual_enhanced_cost) && (
+        <VisualDiagnosticsPanel sourceNotes={detail.visual_source_notes} cost={detail.visual_enhanced_cost} />
       )}
       <details className="raw-json">
         <summary>Raw normalized JSON</summary>
@@ -1507,6 +1517,20 @@ function VisualEnhancedPanel({ report, sourceNotes, cost }: { report: string; so
             </div>
           )}
         </details>
+      )}
+    </details>
+  );
+}
+
+function VisualDiagnosticsPanel({ sourceNotes, cost }: { sourceNotes: string | null; cost: VisualEnhancedCost | null }) {
+  return (
+    <details className="visual-source-notes visual-diagnostics-panel">
+      <summary>Internal visual diagnostics</summary>
+      {cost && <VisualCostSummary cost={cost} />}
+      {sourceNotes && (
+        <div className="markdown-body">
+          <MarkdownContent>{sourceNotes}</MarkdownContent>
+        </div>
       )}
     </details>
   );
@@ -1660,11 +1684,58 @@ function TopicCardView({ card, index, selected, refCallback }: { card: TopicCard
       <h3>{card.topic}</h3>
       <div className="badges">{(card.types || []).map((type) => <Badge key={type}>{type}</Badge>)}</div>
       <p>{card.summary}</p>
-      <ul>
-        {(card.details || []).map((detail) => <li key={detail}>{detail}</li>)}
-      </ul>
+      {!!(card.details || []).length && (
+        <details className="card-detail-block" open={selected}>
+          <summary>Details</summary>
+          <ul>
+            {(card.details || []).map((detail) => <li key={detail}>{detail}</li>)}
+          </ul>
+        </details>
+      )}
+      {!!(card.tables || []).length && (
+        <details className="card-detail-block" open={selected}>
+          <summary>Tables</summary>
+          <CardTables tables={card.tables || []} />
+        </details>
+      )}
+      {!!(card.quality_flags || []).length && (
+        <details className="card-detail-block">
+          <summary>Quality flags</summary>
+          <ul>
+            {(card.quality_flags || []).map((flag) => <li key={flag}>{flag}</li>)}
+          </ul>
+        </details>
+      )}
       <TermCloud title="Terms" terms={[...(card.canonical_terms || []), ...(card.surface_terms || [])]} compact />
     </article>
+  );
+}
+
+function CardTables({ tables }: { tables: NonNullable<TopicCard["tables"]> }) {
+  return (
+    <div className="card-table-stack">
+      {tables.map((table, tableIndex) => {
+        const columns = table.columns || [];
+        const rows = table.rows || [];
+        if (!columns.length || !rows.length) return null;
+        return (
+          <div className="markdown-table-wrap" key={`${table.title || "table"}-${tableIndex}`}>
+            <table>
+              {table.title && <caption>{table.title}</caption>}
+              <thead>
+                <tr>{columns.map((column, columnIndex) => <th key={columnIndex}><InlineMarkdown>{column}</InlineMarkdown></th>)}</tr>
+              </thead>
+              <tbody>
+                {rows.map((row, rowIndex) => (
+                  <tr key={rowIndex}>{row.map((cell, cellIndex) => <td key={cellIndex}><InlineMarkdown>{cell}</InlineMarkdown></td>)}</tr>
+                ))}
+              </tbody>
+            </table>
+            {table.notes && <p className="table-note">{table.notes}</p>}
+          </div>
+        );
+      })}
+    </div>
   );
 }
 

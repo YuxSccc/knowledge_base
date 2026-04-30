@@ -3,7 +3,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+SUPPORTED_SCHEMA_VERSIONS = {2, 3}
 
 ALLOWED_SOURCE_SHAPES = {
     "deep_dive",
@@ -49,7 +50,7 @@ def canonicalize_model_note(markdown_text: str, *, item: dict[str, Any], generat
         ]
     )
     return {
-        "schema_version": SCHEMA_VERSION,
+        "schema_version": payload["schema_version"],
         "creator": _as_string(item.get("creator_name")),
         "title": _as_string(item.get("title")),
         "canonical_title": payload["canonical_title"],
@@ -86,20 +87,19 @@ def parse_model_note_markdown(markdown_text: str) -> dict[str, Any]:
             raise MarkdownNoteParseError(f"missing required section: {section}")
 
     top_fields = _parse_top_fields(top_text)
-    schema_version = top_fields.get("Schema Version")
-    if schema_version != "2":
-        raise MarkdownNoteParseError("Schema Version must be 2")
+    schema_version = _parse_schema_version(top_fields.get("Schema Version"))
 
     source_shape = _enum_value(top_fields.get("Source Shape"), ALLOWED_SOURCE_SHAPES, "Source Shape")
     coverage_density = _enum_value(top_fields.get("Coverage Density"), ALLOWED_COVERAGE_DENSITIES, "Coverage Density")
     time_sensitivity = _enum_value(top_fields.get("Time Sensitivity"), ALLOWED_TIME_SENSITIVITIES, "Time Sensitivity")
 
-    cards = _parse_topic_cards(sections["Topic Cards"])
+    cards = _parse_topic_cards(sections["Topic Cards"], schema_version=schema_version)
     if not cards:
         raise MarkdownNoteParseError("at least one topic card is required")
 
     return {
         "canonical_title": _required_text(top_fields.get("Canonical Title"), "Canonical Title"),
+        "schema_version": schema_version,
         "source_shape": source_shape,
         "coverage_density": coverage_density,
         "time_sensitivity": time_sensitivity,
@@ -115,7 +115,19 @@ def parse_model_note_markdown(markdown_text: str) -> dict[str, Any]:
 
 
 def is_v2_structured_note(value: Any) -> bool:
-    return isinstance(value, dict) and value.get("schema_version") == SCHEMA_VERSION and isinstance(value.get("topic_cards"), list)
+    return isinstance(value, dict) and value.get("schema_version") == 2 and isinstance(value.get("topic_cards"), list)
+
+
+def is_v3_structured_note(value: Any) -> bool:
+    return isinstance(value, dict) and value.get("schema_version") == 3 and isinstance(value.get("topic_cards"), list)
+
+
+def is_supported_structured_note(value: Any) -> bool:
+    return (
+        isinstance(value, dict)
+        and value.get("schema_version") in SUPPORTED_SCHEMA_VERSIONS
+        and isinstance(value.get("topic_cards"), list)
+    )
 
 
 def _strip_markdown_fence(text: str) -> str:
@@ -157,20 +169,30 @@ def _parse_top_fields(text: str) -> dict[str, str]:
     return fields
 
 
-def _parse_topic_cards(text: str) -> list[dict[str, Any]]:
+def _parse_schema_version(value: str | None) -> int:
+    try:
+        version = int(str(value or "").strip())
+    except ValueError as exc:
+        raise MarkdownNoteParseError("Schema Version must be 2 or 3") from exc
+    if version not in SUPPORTED_SCHEMA_VERSIONS:
+        raise MarkdownNoteParseError("Schema Version must be 2 or 3")
+    return version
+
+
+def _parse_topic_cards(text: str, *, schema_version: int) -> list[dict[str, Any]]:
     matches = list(re.finditer(r"(?m)^### Topic:\s*(.*)$", text))
     cards: list[dict[str, Any]] = []
     for index, match in enumerate(matches):
         end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
         block = text[match.end() : end].strip()
         topic = match.group(1).strip()
-        card = _parse_topic_card(topic, block)
+        card = _parse_topic_card(topic, block, schema_version=schema_version)
         if card is not None:
             cards.append(card)
     return cards
 
 
-def _parse_topic_card(topic: str, block: str) -> dict[str, Any] | None:
+def _parse_topic_card(topic: str, block: str, *, schema_version: int) -> dict[str, Any] | None:
     lines = block.splitlines()
     if not topic:
         for raw_line in lines:
@@ -182,6 +204,7 @@ def _parse_topic_card(topic: str, block: str) -> dict[str, Any] | None:
     fields: dict[str, str] = {}
     summary_lines: list[str] = []
     details_lines: list[str] = []
+    tables_lines: list[str] = []
     mode = "fields"
     for raw_line in lines:
         line = raw_line.strip()
@@ -194,6 +217,9 @@ def _parse_topic_card(topic: str, block: str) -> dict[str, Any] | None:
         if lowered == "details:":
             mode = "details"
             continue
+        if lowered in {"tables:", "visual tables:"}:
+            mode = "tables"
+            continue
         if mode == "fields":
             if ":" in line:
                 key, value = line.split(":", 1)
@@ -204,6 +230,9 @@ def _parse_topic_card(topic: str, block: str) -> dict[str, Any] | None:
             continue
         if mode == "details":
             details_lines.append(_strip_bullet(line))
+            continue
+        if mode == "tables":
+            tables_lines.append(raw_line)
 
     summary = _collapse_lines(summary_lines)
     details = _dedupe([line for line in details_lines if line])
@@ -215,20 +244,106 @@ def _parse_topic_card(topic: str, block: str) -> dict[str, Any] | None:
     invalid_types = [value for value in types if value not in ALLOWED_TOPIC_TYPES]
     if invalid_types:
         raise MarkdownNoteParseError(f"invalid topic Types: {', '.join(invalid_types)}")
+    if schema_version >= 3 and not summary:
+        raise MarkdownNoteParseError(f"topic card missing Summary: {topic}")
     if not summary and not details:
         raise MarkdownNoteParseError(f"topic card has no content: {topic}")
-    return {
+    card = {
         "topic": topic,
         "types": types,
         "summary": summary,
         "details": details,
+        "tables": _parse_markdown_tables("\n".join(tables_lines)),
         "canonical_terms": _parse_values(fields.get("Canonical Terms")),
         "surface_terms": _parse_values(fields.get("Surface Terms")),
         "instruments": _parse_values(fields.get("Instruments")),
         "entities": _parse_values(fields.get("Entities")),
         "time_horizon": _as_string(fields.get("Time Horizon")),
         "evidence_refs": _parse_values(fields.get("Evidence Refs")),
+        "quality_flags": _parse_values(fields.get("Quality Flags")),
     }
+    if schema_version >= 3:
+        _reject_visual_debug_refs(card)
+    return card
+
+
+def _reject_visual_debug_refs(value: Any) -> None:
+    text = json_like_text(value)
+    lowered = text.lower()
+    if "visual frame" in lowered or "frame_" in lowered or "scene_frames/" in lowered:
+        raise MarkdownNoteParseError("V3 user-visible fields must not contain visual frame ids or paths")
+
+
+def json_like_text(value: Any) -> str:
+    if isinstance(value, dict):
+        return "\n".join(json_like_text(item) for pair in value.items() for item in pair)
+    if isinstance(value, list):
+        return "\n".join(json_like_text(item) for item in value)
+    return str(value or "")
+
+
+def _parse_markdown_tables(text: str) -> list[dict[str, Any]]:
+    lines = text.splitlines()
+    tables: list[dict[str, Any]] = []
+    pending_title = ""
+    index = 0
+    while index < len(lines):
+        raw = lines[index].rstrip()
+        line = raw.strip()
+        if not line or line.lower() == "none.":
+            index += 1
+            continue
+        title_match = re.match(r"^#{4,6}\s+(.+?)\s*$", line)
+        if title_match:
+            pending_title = title_match.group(1).strip()
+            index += 1
+            continue
+        if _is_table_start(lines, index):
+            headers = _parse_table_row(lines[index])
+            index += 2
+            rows: list[list[str]] = []
+            while index < len(lines) and _looks_like_table_row(lines[index]) and not _is_table_separator(lines[index]):
+                row = _parse_table_row(lines[index])
+                if len(row) != len(headers):
+                    raise MarkdownNoteParseError(f"invalid table row width in table: {pending_title or '<untitled>'}")
+                rows.append(row)
+                index += 1
+            if not rows:
+                raise MarkdownNoteParseError(f"table has no rows: {pending_title or '<untitled>'}")
+            tables.append(
+                {
+                    "title": pending_title,
+                    "columns": headers,
+                    "rows": rows,
+                    "notes": "",
+                }
+            )
+            pending_title = ""
+            continue
+        if line.startswith("|"):
+            raise MarkdownNoteParseError("invalid markdown table structure")
+        index += 1
+    return tables
+
+
+def _is_table_start(lines: list[str], index: int) -> bool:
+    return _looks_like_table_row(lines[index]) and index + 1 < len(lines) and _is_table_separator(lines[index + 1])
+
+
+def _looks_like_table_row(line: str) -> bool:
+    return "|" in line and len(_parse_table_row(line)) >= 2
+
+
+def _is_table_separator(line: str) -> bool:
+    cells = _parse_table_row(line)
+    return len(cells) >= 2 and all(re.match(r"^:?-{3,}:?$", cell.replace(" ", "")) for cell in cells)
+
+
+def _parse_table_row(line: str) -> list[str]:
+    return [
+        cell.replace(r"\|", "|").strip()
+        for cell in line.strip().strip("|").split("|")
+    ]
 
 
 def _parse_list_section(text: str) -> list[str]:

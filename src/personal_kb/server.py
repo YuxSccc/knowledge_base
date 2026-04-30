@@ -114,8 +114,10 @@ def create_app(root: Path | None = None) -> FastAPI:
             "normalized": note,
             "model_note": _read_optional_text(paths.normalized_dir / "model_note.md"),
             "visual_enhanced_report": _read_optional_text(paths.normalized_dir / "visual_enhanced_report.md"),
-            "visual_source_notes": _read_optional_text(paths.normalized_dir / "visual_source_notes.md"),
-            "visual_enhanced_cost": _read_optional_json(paths.normalized_dir / "visual_enhanced_cost.json"),
+            "visual_source_notes": _read_optional_text(paths.normalized_dir / "visual_source_notes.md")
+            or _read_optional_text(paths.extracted_dir / "visual" / "vision_notes.md"),
+            "visual_enhanced_cost": _read_optional_json(paths.normalized_dir / "visual_enhanced_cost.json")
+            or _read_optional_json(paths.extracted_dir / "visual" / "visual_cost.json"),
             "structured_note_path": str(paths.normalized_dir / "structured_note.json"),
             "model_note_path": str(paths.normalized_dir / "model_note.md"),
             "visual_enhanced_report_path": str(paths.normalized_dir / "visual_enhanced_report.md"),

@@ -77,7 +77,7 @@ def _seed(db: Database, paths: AppPaths, *, item_id: str = "item_a", v2: bool = 
     )
     note_json = (
         {
-            "schema_version": 2,
+            "schema_version": 3,
             "creator": "Ariston",
             "title": "Weekly",
             "canonical_title": "Weekly",
@@ -102,6 +102,14 @@ def _seed(db: Database, paths: AppPaths, *, item_id: str = "item_a", v2: bool = 
                     "types": ["viewpoint"],
                     "summary": "石油观点",
                     "details": ["供需改善但地缘风险仍高。"],
+                    "tables": [
+                        {
+                            "title": "原油库存变化",
+                            "columns": ["项目", "变化"],
+                            "rows": [["库存", "下降"], ["供应", "偏紧"], ["需求", "稳定"]],
+                            "notes": "",
+                        }
+                    ],
                     "canonical_terms": ["原油"],
                     "surface_terms": ["石油"],
                     "instruments": ["原油"],
@@ -169,6 +177,8 @@ class ElasticsearchTests(unittest.TestCase):
                 self.assertEqual(docs[0].payload["series_ids"], ["weekly_wrap"])
                 self.assertEqual(docs[0].payload["organizations"], ["地平线"])
                 self.assertIn("石油观点", docs[0].payload["search_text"])
+                self.assertIn("原油库存变化", docs[0].payload["tables_text"])
+                self.assertNotIn("供需改善但地缘风险仍高", docs[0].embedding_text)
                 self.assertNotIn("raw transcript should not leak", str(docs[0].payload))
             finally:
                 db.close()

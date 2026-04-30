@@ -135,6 +135,27 @@ class Database:
             CREATE INDEX IF NOT EXISTS idx_normalized_notes_item_status
                 ON normalized_notes(item_id, status);
 
+            CREATE TABLE IF NOT EXISTS normalize_stage_runs (
+                stage_run_id TEXT PRIMARY KEY,
+                item_id TEXT NOT NULL,
+                stage TEXT NOT NULL,
+                status TEXT NOT NULL,
+                model TEXT,
+                batch_id TEXT,
+                input_hash TEXT,
+                output_path TEXT,
+                usage_json TEXT NOT NULL DEFAULT '{}',
+                metadata_json TEXT NOT NULL DEFAULT '{}',
+                error_text TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(item_id, stage, input_hash),
+                FOREIGN KEY (item_id) REFERENCES items(item_id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_normalize_stage_runs_item_stage
+                ON normalize_stage_runs(item_id, stage, status);
+
             CREATE TABLE IF NOT EXISTS sync_states (
                 source_type TEXT NOT NULL,
                 source_key TEXT NOT NULL,
@@ -653,6 +674,61 @@ class Database:
 
     def delete_normalized_note(self, item_id: str) -> None:
         self.conn.execute("DELETE FROM normalized_notes WHERE item_id = ?", (item_id,))
+        self.conn.commit()
+
+    def upsert_normalize_stage_run(self, row: dict[str, Any]) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO normalize_stage_runs (
+                stage_run_id, item_id, stage, status, model, batch_id, input_hash,
+                output_path, usage_json, metadata_json, error_text, created_at, updated_at
+            ) VALUES (
+                :stage_run_id, :item_id, :stage, :status, :model, :batch_id, :input_hash,
+                :output_path, :usage_json, :metadata_json, :error_text, :created_at, :updated_at
+            )
+            ON CONFLICT(item_id, stage, input_hash) DO UPDATE SET
+                status = excluded.status,
+                model = excluded.model,
+                batch_id = excluded.batch_id,
+                output_path = excluded.output_path,
+                usage_json = excluded.usage_json,
+                metadata_json = excluded.metadata_json,
+                error_text = excluded.error_text,
+                updated_at = excluded.updated_at
+            """,
+            {
+                **row,
+                "usage_json": _json_text(row.get("usage_json") or {}),
+                "metadata_json": _json_text(row.get("metadata_json") or {}),
+            },
+        )
+        self.conn.commit()
+
+    def get_normalize_stage_run(self, item_id: str, stage: str, input_hash: str) -> dict[str, Any] | None:
+        row = self.conn.execute(
+            """
+            SELECT *
+            FROM normalize_stage_runs
+            WHERE item_id = ? AND stage = ? AND input_hash = ?
+            """,
+            (item_id, stage, input_hash),
+        ).fetchone()
+        return _decode_json_fields(row, ("usage_json", "metadata_json"))
+
+    def list_normalize_stage_runs(self, item_id: str | None = None) -> list[dict[str, Any]]:
+        if item_id is None:
+            rows = self.conn.execute(
+                "SELECT * FROM normalize_stage_runs ORDER BY updated_at DESC"
+            ).fetchall()
+        else:
+            rows = self.conn.execute(
+                "SELECT * FROM normalize_stage_runs WHERE item_id = ? ORDER BY updated_at DESC",
+                (item_id,),
+            ).fetchall()
+        return [_decode_json_fields(row, ("usage_json", "metadata_json")) for row in rows]
+
+    def delete_normalize_stage_runs(self, item_id: str) -> None:
+        self.conn.execute("DELETE FROM normalize_stage_runs WHERE item_id = ?", (item_id,))
         self.conn.commit()
 
     def delete_items(self, item_ids: Iterable[str]) -> int:

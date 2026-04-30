@@ -14,14 +14,14 @@ if str(SRC) not in sys.path:
 
 from personal_kb.config import AppPaths, Settings
 from personal_kb.db import Database
-from personal_kb.normalize import NormalizationService, PROMPT_PLACEHOLDER, _sanitize_source_text_for_prompt
+from personal_kb.normalize import NormalizationService, PROMPT_PLACEHOLDER, STAGE2_MERGE, _sanitize_source_text_for_prompt
 from personal_kb.note_adapter import MarkdownNoteParseError, parse_model_note_markdown
 from personal_kb.storage import item_paths, stable_id, write_json
 
 
 MODEL_MARKDOWN = """# Normalized Note
 
-Schema Version: 2
+Schema Version: 3
 Canonical Title: 降息周期里的黄金和铜
 Source Shape: deep_dive
 Coverage Density: deep
@@ -70,6 +70,9 @@ Summary:
 Details:
 - 黄金更早受实际利率和避险需求影响。
 - 铜价短期可能受衰退交易压制。
+
+Tables:
+None.
 """
 
 
@@ -115,7 +118,7 @@ class NormalizeBatchTests(unittest.TestCase):
         self.db.upsert_item(
             {
                 "item_id": item_id,
-                "source_type": "bilibili_video",
+                "source_type": "text_document",
                 "canonical_key": f"bilibili:{item_id}",
                 "source_url": f"https://example.com/{item_id}",
                 "title": title,
@@ -149,13 +152,25 @@ class NormalizeBatchTests(unittest.TestCase):
         request_file.write_text("", encoding="utf-8")
         manifest_path = batch_root / f"{batch_id}.json"
         manifest = {
+            "schema_version": 3,
+            "stage": STAGE2_MERGE,
             "batch_id": batch_id,
             "request_file": str(request_file),
             "input_file_id": f"file_{batch_id}",
             "submitted_at": "2026-03-29T10:00:00+08:00",
             "model": self.settings.llm_model,
             "status": "submitted",
-            "items": [{"item_id": str(item["item_id"]), "title": str(item["title"])} for item in items],
+            "items": [
+                {
+                    "custom_id": f"{item['item_id']}::{STAGE2_MERGE}",
+                    "item_id": str(item["item_id"]),
+                    "title": str(item["title"]),
+                    "input_hash": "test_hash",
+                    "output_path": str(item_paths(self.paths, str(item["item_id"])).normalized_dir / "model_note.md"),
+                    "prompt_meta": {},
+                }
+                for item in items
+            ],
         }
         manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
         for item in items:
@@ -186,6 +201,18 @@ class NormalizeBatchTests(unittest.TestCase):
         with self.assertRaises(MarkdownNoteParseError):
             parse_model_note_markdown(MODEL_MARKDOWN.replace("overview, viewpoint, knowledge", "overview, bogus"))
 
+    def test_markdown_parser_converts_v3_tables(self) -> None:
+        parsed = parse_model_note_markdown(
+            MODEL_MARKDOWN.replace(
+                "Tables:\nNone.",
+                "Tables:\n#### 产量规划\n| 年份 | 产量 |\n| --- | --- |\n| 2026 | 100 万吨 |\n| 2027 | 120 万吨 |\n| 2028 | 150 万吨 |",
+            )
+        )
+        table = parsed["topic_cards"][0]["tables"][0]
+        self.assertEqual(table["title"], "产量规划")
+        self.assertEqual(table["columns"], ["年份", "产量"])
+        self.assertEqual(table["rows"][1], ["2027", "120 万吨"])
+
     def test_normalize_input_prefers_full_text_over_sparse(self) -> None:
         item = self._create_item("item_input_priority")
         paths = item_paths(self.paths, str(item["item_id"]))
@@ -201,13 +228,21 @@ class NormalizeBatchTests(unittest.TestCase):
         raw_source = '# Transcript\n\n[00:00:00] 他说 "If...Then" 和 "1+6+N"。'
         paths.extracted_dir.joinpath("transcript_sparse.md").write_text(raw_source, encoding="utf-8")
 
-        prompt_text, prompt_meta = self.service._build_prompt_request(item)
+        input_path = self.service._normalize_input_path(str(item["item_id"]))
+        source_text = _sanitize_source_text_for_prompt(input_path.read_text(encoding="utf-8"))
+        prompt_text, prompt_meta = self.service._build_stage1_prompt(
+            item=item,
+            input_path=input_path,
+            chunk_text=source_text,
+            chunk_index=1,
+            chunk_count=1,
+        )
 
         self.assertIn("他说 'If...Then' 和 '1+6+N'。", prompt_text)
         self.assertNotIn('"If...Then"', prompt_text)
-        self.assertEqual(prompt_meta["input_chars"], len(_sanitize_source_text_for_prompt(raw_source)))
+        self.assertEqual(prompt_meta["chunk_chars"], len(_sanitize_source_text_for_prompt(raw_source)))
 
-    def test_sync_normalize_writes_model_note_and_v2_structured_note(self) -> None:
+    def test_sync_normalize_writes_model_note_and_v3_structured_note(self) -> None:
         item = self._create_item("item_sync_v2")
         response_payload = {"choices": [{"message": {"content": MODEL_MARKDOWN}}], "usage": {"total_tokens": 10}}
         with patch.object(self.service, "_chat_completion", return_value=response_payload):
@@ -216,7 +251,7 @@ class NormalizeBatchTests(unittest.TestCase):
         self.assertEqual(results[0]["status"], "normalized")
         paths = item_paths(self.paths, "item_sync_v2")
         structured = json.loads((paths.normalized_dir / "structured_note.json").read_text(encoding="utf-8"))
-        self.assertEqual(structured["schema_version"], 2)
+        self.assertEqual(structured["schema_version"], 3)
         self.assertEqual(structured["canonical_terms"], ["黄金", "原油", "铜"])
         self.assertEqual(structured["topic_cards"][0]["topic"], "降息周期资产轮动")
         self.assertTrue((paths.normalized_dir / "model_note.md").exists())
@@ -256,7 +291,7 @@ class NormalizeBatchTests(unittest.TestCase):
             results = self.service.normalize_items([item], use_batch=False)
         self.assertEqual(results[0]["status"], "normalized")
 
-    def test_v2_note_skips(self) -> None:
+    def test_v3_note_skips(self) -> None:
         item = self._create_item("item_v2_skip")
         with patch.object(self.service, "_chat_completion", return_value={"choices": [{"message": {"content": MODEL_MARKDOWN}}]}):
             self.service.normalize_items([item], use_batch=False)
@@ -278,7 +313,7 @@ class NormalizeBatchTests(unittest.TestCase):
         self.assertEqual(len(manifests), 1)
         manifest = json.loads(manifests[0].read_text(encoding="utf-8"))
         request_payload = json.loads(Path(manifest["request_file"]).read_text(encoding="utf-8").strip())
-        self.assertEqual(request_payload["custom_id"], "item_batch_submit")
+        self.assertEqual(request_payload["custom_id"], "item_batch_submit::stage1_text::0001")
         self.assertIn("sparse 内容", request_payload["body"]["messages"][0]["content"])
         note = self.db.get_normalized_note("item_batch_submit")
         self.assertEqual(note["status"], "submitted")
@@ -289,7 +324,7 @@ class NormalizeBatchTests(unittest.TestCase):
         batch_payload = {"id": "batch_completed_1", "status": "completed", "output_file_id": "file_output_1", "error_file_id": None}
         output_text = json.dumps(
             {
-                "custom_id": "item_completed",
+                "custom_id": f"{item['item_id']}::{STAGE2_MERGE}",
                 "response": {"body": {"choices": [{"message": {"content": MODEL_MARKDOWN}}]}},
             },
             ensure_ascii=False,
@@ -304,7 +339,7 @@ class NormalizeBatchTests(unittest.TestCase):
         self.assertEqual(results[0]["status"], "normalized")
         paths = item_paths(self.paths, "item_completed")
         structured = json.loads((paths.normalized_dir / "structured_note.json").read_text(encoding="utf-8"))
-        self.assertEqual(structured["schema_version"], 2)
+        self.assertEqual(structured["schema_version"], 3)
         self.assertTrue((paths.normalized_dir / "model_note.md").exists())
         self.assertFalse(manifest_path.exists())
         self.assertTrue(self.service._completed_manifest_path(manifest_path.name).exists())
@@ -315,7 +350,7 @@ class NormalizeBatchTests(unittest.TestCase):
         batch_payload = {"id": "batch_pending_rerun", "status": "in_progress", "request_counts": {"total": 1}}
         with (
             patch.object(self.service, "_get_batch", return_value=batch_payload),
-            patch.object(self.service, "_submit_batch") as submit_mock,
+            patch.object(self.service, "_submit_batch_requests") as submit_mock,
         ):
             results = self.service.normalize_items([item], use_batch=True)
         self.assertEqual(results[0]["status"], "submitted")

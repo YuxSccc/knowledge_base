@@ -150,7 +150,7 @@ def one_shot_parser_prompt(*, query: str, catalog_payload: dict[str, Any]) -> st
         "- secondary_topics: 辅助召回的上位概念、相关行业或语义扩展。可以适当泛化一层。例如“过去半年A关于大豆的观点是什么”可填 农产品、农业。\n"
         "- intent_terms: 问法意图词，不是检索实体。例如 观点、计划、总结、风险、投资机会、估值、复盘。不要把它们和 primary_topics 混在一起。\n"
         "- topics: 必须等于 primary_topics + secondary_topics + intent_terms 的去重合并，用于兼容旧流程。\n"
-        "- focus_types: 这是弱字段。它对应 Normalize V2 topic card 的 Types。只有在置信度较高、或者用户意图非常明显时才填写；否则返回空数组，避免召回过少。比如“有哪些投资机会”可偏向 prediction/risk；“简单说说过去一个月有哪些关键信息”可偏向 overview；“PBROE 的投资原理是怎么说的”可偏向 method/knowledge。\n"
+        "- focus_types: 这是弱字段。它对应 Normalize topic card 的 Types。只有在置信度较高、或者用户意图非常明显时才填写；否则返回空数组，避免召回过少。比如“有哪些投资机会”可偏向 prediction/risk；“简单说说过去一个月有哪些关键信息”可偏向 overview；“PBROE 的投资原理是怎么说的”可偏向 method/knowledge。\n"
         "- sort: 必须是对象数组，每个对象格式固定为 {\"field\":\"published_at|relevance\",\"order\":\"asc|desc\"}。不要输出 \"published_at desc\" 这种字符串。\n"
         "  只有当用户是在找某个已知 series/栏目/平台的“最新一期、最近几期、上周几场”时，才把 published_at desc 放在第一位。\n"
         "  如果用户问的是“关于某个主题/资产/事件的视频或观点”，即使出现“最近/新发”，也应先 relevance desc，再 published_at desc，避免只因时间新而召回弱相关内容。\n"

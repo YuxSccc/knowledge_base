@@ -353,6 +353,27 @@ h1 {
 }
 .topic-card h3 { margin: 0 42px 8px 0; font-size: 20px; }
 .topic-card p, .topic-card li { line-height: 1.65; }
+.card-detail-block {
+  border-top: 1px solid rgba(33, 28, 22, .1);
+  margin-top: 12px;
+  padding-top: 10px;
+}
+.card-detail-block > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-weight: 850;
+  letter-spacing: .02em;
+}
+.card-table-stack {
+  display: grid;
+  gap: 14px;
+  margin-top: 12px;
+}
+.table-note {
+  color: var(--muted);
+  font-size: 13px;
+  margin: 8px 0 0;
+}
 .visual-enhanced-panel {
   border: 1px solid rgba(45, 95, 154, .22);
   background:
@@ -379,6 +400,17 @@ h1 {
 .visual-enhanced-panel > summary small {
   color: var(--muted);
   line-height: 1.5;
+}
+.visual-diagnostics-panel {
+  margin-top: 18px;
+  border: 1px dashed rgba(33, 28, 22, .2);
+  border-radius: 18px;
+  padding: 14px;
+  color: var(--muted);
+}
+.visual-diagnostics-panel > summary {
+  cursor: pointer;
+  font-weight: 850;
 }
 .visual-enhanced-header {
   display: flex;

@@ -78,6 +78,15 @@ class Settings:
     answer_timeout_seconds: int = 180
     answer_max_items: int = 6
     answer_max_cards_per_item: int = 3
+    normalize_chunk_chars: int = 18000
+    visual_enabled: bool = True
+    visual_scene_thresholds: tuple[float, ...] = (0.08, 0.12, 0.18)
+    visual_max_frames_per_hour: int = 400
+    visual_ocr_workers: int = 2
+    visual_frame_selection_model: str = "qwen3.5-flash"
+    visual_vision_model: str = "qwen3.5-flash"
+    visual_target_prompt_tokens: int = 100000
+    visual_max_select_per_full_budget: int = 15
 
     @classmethod
     def from_env(cls, root: Path) -> "Settings":
@@ -144,4 +153,25 @@ class Settings:
             answer_timeout_seconds=int(os.environ.get("KB_ANSWER_TIMEOUT_SECONDS", str(os.environ.get("KB_LLM_TIMEOUT_SECONDS", "180")))),
             answer_max_items=int(os.environ.get("KB_ANSWER_MAX_ITEMS", "6")),
             answer_max_cards_per_item=int(os.environ.get("KB_ANSWER_MAX_CARDS_PER_ITEM", "3")),
+            normalize_chunk_chars=int(os.environ.get("KB_NORMALIZE_CHUNK_CHARS", "18000")),
+            visual_enabled=os.environ.get("KB_VISUAL_ENABLED", "1").lower() not in {"0", "false", "no"},
+            visual_scene_thresholds=_parse_float_tuple(os.environ.get("KB_VISUAL_SCENE_THRESHOLDS", "0.08,0.12,0.18")),
+            visual_max_frames_per_hour=int(os.environ.get("KB_VISUAL_MAX_FRAMES_PER_HOUR", "400")),
+            visual_ocr_workers=_default_visual_ocr_workers(os.environ.get("KB_VISUAL_OCR_WORKERS")),
+            visual_frame_selection_model=os.environ.get("KB_VISUAL_FRAME_SELECTION_MODEL", "qwen3.5-flash").strip(),
+            visual_vision_model=os.environ.get("KB_VISUAL_VISION_MODEL", "qwen3.5-flash").strip(),
+            visual_target_prompt_tokens=int(os.environ.get("KB_VISUAL_TARGET_PROMPT_TOKENS", "100000")),
+            visual_max_select_per_full_budget=int(os.environ.get("KB_VISUAL_MAX_SELECT_PER_FULL_BUDGET", "15")),
         )
+
+
+def _parse_float_tuple(value: str) -> tuple[float, ...]:
+    result = tuple(float(part.strip()) for part in value.split(",") if part.strip())
+    return result or (0.08, 0.12, 0.18)
+
+
+def _default_visual_ocr_workers(value: str | None) -> int:
+    if value and value.strip():
+        return max(1, int(value))
+    cpu_count = os.cpu_count() or 2
+    return min(4, max(1, cpu_count // 2))

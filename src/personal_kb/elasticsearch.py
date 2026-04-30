@@ -9,7 +9,7 @@ import httpx
 
 from .config import AppPaths, Settings
 from .db import Database
-from .note_adapter import is_v2_structured_note
+from .note_adapter import is_supported_structured_note
 from .query_parser_llm import RemoteOneShotQuerySchemaParser
 from .query_schema import CanonicalQuery
 
@@ -47,6 +47,30 @@ def _dict_list(value: Any) -> list[dict[str, Any]]:
     return [item for item in value if isinstance(item, dict)]
 
 
+def _tables_text(tables: list[dict[str, Any]]) -> str:
+    parts: list[str] = []
+    for table in tables:
+        title = str(table.get("title") or "").strip()
+        if title:
+            parts.append(f"表格: {title}")
+        columns = _string_list(table.get("columns"))
+        if columns:
+            parts.append("列: " + " | ".join(columns))
+        for row in table.get("rows") or []:
+            if isinstance(row, list):
+                values = [str(cell or "").strip() for cell in row if str(cell or "").strip()]
+            elif isinstance(row, dict):
+                values = [str(cell or "").strip() for cell in row.values() if str(cell or "").strip()]
+            else:
+                values = []
+            if values:
+                parts.append(" | ".join(values))
+        notes = str(table.get("notes") or "").strip()
+        if notes:
+            parts.append(notes)
+    return "\n".join(parts)
+
+
 def _join_search_text(values: list[Any]) -> str:
     parts: list[str] = []
     for value in values:
@@ -68,7 +92,6 @@ def _document_ranking_text(payload: dict[str, Any]) -> str:
             f"系列: {'；'.join(_string_list(payload.get('series_names')))}",
             f"主题: {payload.get('topic') or ''}",
             f"摘要: {payload.get('summary') or ''}",
-            ["细节: " + item for item in _string_list(payload.get("details"))],
             ["标准词: " + item for item in _string_list(payload.get("canonical_terms"))],
             ["表层词: " + item for item in _string_list(payload.get("surface_terms"))],
             ["工具/资产: " + item for item in _string_list(payload.get("instruments"))],
@@ -123,7 +146,7 @@ class ElasticsearchDocumentBuilder:
         if not note or note.get("status") != "succeeded":
             return []
         note_json = note.get("note_json")
-        if not is_v2_structured_note(note_json):
+        if not is_supported_structured_note(note_json):
             return []
 
         item_id = str(item["item_id"])
@@ -157,6 +180,8 @@ class ElasticsearchDocumentBuilder:
         documents: list[ElasticsearchTopicCardDocument] = []
         for index, card in enumerate(_dict_list(note_json.get("topic_cards")), start=1):
             details = _string_list(card.get("details"))
+            tables = _dict_list(card.get("tables"))
+            tables_text = _tables_text(tables)
             canonical_terms = _string_list(card.get("canonical_terms"))
             surface_terms = _string_list(card.get("surface_terms"))
             instruments = _string_list(card.get("instruments"))
@@ -168,6 +193,8 @@ class ElasticsearchDocumentBuilder:
                 "types": _string_list(card.get("types")),
                 "summary": str(card.get("summary") or ""),
                 "details": details,
+                "tables": tables,
+                "tables_text": tables_text,
                 "canonical_terms": canonical_terms,
                 "surface_terms": surface_terms,
                 "instruments": instruments,
@@ -179,7 +206,6 @@ class ElasticsearchDocumentBuilder:
                 [
                     payload["topic"],
                     payload["summary"],
-                    details,
                     canonical_terms,
                     surface_terms,
                     instruments,
@@ -401,7 +427,7 @@ class ElasticsearchIndexService:
             item_id = str(item["item_id"])
             documents = self.builder.build(item)
             if not documents:
-                results.append({"item_id": item_id, "status": "skipped", "reason": "missing_normalized_v2_note"})
+                results.append({"item_id": item_id, "status": "skipped", "reason": "missing_supported_normalized_note"})
                 continue
             if not recreate and self._item_documents_are_current(client, item_id=item_id, documents=documents):
                 results.append(
@@ -569,13 +595,14 @@ class ElasticsearchRetrievalService:
                 "canonical_terms^8",
                 "title^6",
                 "canonical_title^6",
-                "summary^4",
-                "details^4",
+                "summary^5",
+                "details^0.8",
+                "tables_text^0.6",
                 "instruments^4",
                 "entities^4",
                 "doc_summary^2",
-                "surface_terms",
-                "search_text",
+                "surface_terms^1.5",
+                "search_text^0.5",
             ],
         )
         secondary_query = self._multi_match(
@@ -584,12 +611,13 @@ class ElasticsearchRetrievalService:
                 "topic^3",
                 "canonical_terms^3",
                 "summary^2",
-                "details^2",
+                "details^0.5",
+                "tables_text^0.4",
                 "instruments^2",
                 "entities^2",
                 "doc_summary",
                 "surface_terms",
-                "search_text",
+                "search_text^0.5",
             ],
         )
         intent_query = self._multi_match(
@@ -597,7 +625,6 @@ class ElasticsearchRetrievalService:
             fields=[
                 "topic",
                 "summary",
-                "details",
                 "doc_summary",
                 "search_text^0.5",
             ],
@@ -628,6 +655,7 @@ class ElasticsearchRetrievalService:
                     "topic": {},
                     "summary": {},
                     "details": {},
+                    "tables_text": {},
                     "canonical_terms": {},
                     "surface_terms": {},
                     "doc_summary": {},
@@ -842,6 +870,8 @@ class ElasticsearchRetrievalService:
                     "source_url": source.get("source_url") or "",
                     "summary": source.get("summary") or "",
                     "details": source.get("details") or [],
+                    "tables": source.get("tables") or [],
+                    "tables_text": source.get("tables_text") or "",
                     "matched_terms": matched_terms,
                     "highlight": row.get("highlight") or {},
                     "metadata": {
@@ -906,7 +936,6 @@ class ElasticsearchRetrievalService:
                 f"系列: {'；'.join(_string_list(hit.get('series')))}",
                 f"主题: {hit.get('topic') or ''}",
                 f"摘要: {hit.get('summary') or ''}",
-                ["细节: " + item for item in _string_list(hit.get("details"))],
                 ["标准词: " + item for item in _string_list((hit.get("metadata") or {}).get("canonical_terms"))],
                 ["表层词: " + item for item in _string_list((hit.get("metadata") or {}).get("surface_terms"))],
             ]
@@ -1029,6 +1058,7 @@ def _index_body(*, text_analyzer: str = "smartcn", embedding_dimension: int = 10
         "topic",
         "summary",
         "details",
+        "tables_text",
         "canonical_terms",
         "surface_terms",
         "instruments",
@@ -1043,6 +1073,7 @@ def _index_body(*, text_analyzer: str = "smartcn", embedding_dimension: int = 10
     properties.update(
         {
             "source_url": {"type": "keyword", "index": False},
+            "tables": {"type": "object", "enabled": False},
             "published_at": {"type": "date", "ignore_malformed": True},
             "published_at_ts": {"type": "long"},
             "card_index": {"type": "long"},

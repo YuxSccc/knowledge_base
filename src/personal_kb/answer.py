@@ -147,7 +147,6 @@ class AnswerService:
                             "card_index": card.get("card_index"),
                             "topic": card.get("topic") or "",
                             "summary": card.get("summary") or "",
-                            "details": card.get("details") or [],
                             "types": (card.get("metadata") or {}).get("types") or [],
                             "canonical_terms": (card.get("metadata") or {}).get("canonical_terms") or [],
                             "surface_terms": (card.get("metadata") or {}).get("surface_terms") or [],

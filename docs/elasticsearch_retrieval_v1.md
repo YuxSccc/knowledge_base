@@ -2,7 +2,7 @@
 
 Current formal query flow:
 
-1. `kb normalize` produces Normalize V2 `structured_note.json`.
+1. `kb normalize` produces Normalize V3 `structured_note.json`.
 2. `kb classify-series` writes stable `series` and `organizations` metadata.
 3. `kb index` writes one Elasticsearch document per `topic_card`.
 4. `kb retrieve` parses natural language into `CanonicalQuery`, runs ES BM25 + dense vector retrieval, merges candidates with RRF, reranks with qwen3-rerank, and returns retrieval artifacts.
@@ -12,9 +12,9 @@ Answer synthesis is a separate layer. It does not retrieve raw transcript/source
 
 ## Retrieval Unit
 
-The only formal retrieval unit is a Normalize V2 `topic_card`.
+The only formal retrieval unit is a Normalize `topic_card`.
 
-Raw transcript, source text, document chunks, Qdrant, SQLite FTS, and RAGFlow are not part of the formal search path. Items without `normalized_notes.status = succeeded` and `schema_version = 2` are not queryable. RRF is only used to merge BM25 and vector candidate lists.
+Raw transcript, source text, document chunks, Qdrant, SQLite FTS, and RAGFlow are not part of the formal search path. Items without `normalized_notes.status = succeeded` are not queryable. V3 is the current output schema; V2 is accepted only during migration. RRF is only used to merge BM25 and vector candidate lists.
 
 ## Elasticsearch Index
 
@@ -34,25 +34,28 @@ Important fields:
 
 - `item_id`, `creator`, `organizations`, `source_type`, `series_ids`, `types` are keyword filter fields.
 - `published_at` and `published_at_ts` support date filters and tie-break sorting.
-- `topic`, `summary`, `details`, `canonical_terms`, `surface_terms`, `instruments`, `entities`, and `doc_summary` are BM25 text fields.
-- `embedding` is a `dense_vector` generated from the topic card's title, metadata, summary, details, terms, instruments, and entities.
+- `topic`, `summary`, `details`, `tables_text`, `canonical_terms`, `surface_terms`, `instruments`, `entities`, and `doc_summary` are BM25 text fields.
+- `embedding` is a `dense_vector` generated from the topic card's title, metadata, summary, terms, instruments, and entities. V3 `details` and `tables` are excluded from embedding.
 - `search_text` is a low-weight debug/helper field, not the main source of ranking.
 
 ## Ranking V1
 
 V1 applies parser filters first, retrieves candidates with BM25 and dense vector search, merges candidates with RRF, then reranks with `qwen3-rerank`. The default text analyzer is `smartcn`, provided by Elasticsearch's official `analysis-smartcn` plugin.
 
-- `topic^5`
-- `canonical_terms^5`
-- `title^4`
-- `canonical_title^4`
-- `summary^3`
-- `details^3`
-- `instruments^3`
-- `entities^3`
+- `topic^8`
+- `canonical_terms^8`
+- `title^6`
+- `canonical_title^6`
+- `summary^5`
+- `details^0.8`
+- `tables_text^0.6`
+- `instruments^4`
+- `entities^4`
 - `doc_summary^2`
 - `surface_terms^1.5`
-- `search_text^1`
+- `search_text^0.5`
+
+Rerank and ask answer context use summaries, metadata, and terms. They intentionally do not include full V3 details/tables; those are for frontend evidence drill-down.
 
 `focus_types` are soft boosts on `types`, not hard filters. This avoids dropping relevant cards when the parser is uncertain.
 

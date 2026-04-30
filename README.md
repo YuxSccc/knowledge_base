@@ -7,7 +7,7 @@
 1. `add` 采集原始来源并抽取文本。
 2. `normalize` 用云端模型生成模板化 Markdown，再由本地 parser 转成 `structured_note.json`。
 3. `classify-series` 给 normalized note 回填稳定 `series` / `organizations` 元数据。
-4. `index` 把 Normalize V2 `topic_cards` 同步到 Elasticsearch。
+4. `index` 把 Normalize V3 `topic_cards` 同步到 Elasticsearch。
 5. `retrieve` 调用远程 query parser，并用 Elasticsearch BM25 + dense vector + qwen3-rerank 输出检索 artifact。
 6. `ask` 基于 `retrieve` 的证据包调用 LLM 生成带引用的回答。
 
@@ -65,10 +65,9 @@ pip install -e .
 
 - `data/meta.sqlite`: 主数据库
 - `data/items/<item_id>/raw/`: 原件与来源元数据
-- `data/items/<item_id>/extracted/`: 转写或文本抽取结果
+- `data/items/<item_id>/extracted/`: 转写、文本抽取和可选视频视觉 artifact
 - `data/items/<item_id>/normalized/`: `model_note.md`、`structured_note.json` 和 `raw_model_output.json`
-- `data/items/<item_id>/normalized/visual_enhanced_report.md`: 可选的视觉增强二阶段报告
-- `data/items/<item_id>/normalized/visual_enhanced_cost.json`: 可选的视觉增强 token 和成本统计
+- `data/items/<item_id>/normalized/stage1_text/`: Normalize V3 第一阶段 chunk notes
 - `data/tool_cache/`: BBDown、normalize batch 等工具缓存
 - `exports/`: 手工导出的可读文本，非正式检索输入
 
@@ -163,34 +162,33 @@ Web Console 的 Add 页面支持保存预设。适合 B站空间页、知识星�
 
 ## Normalize
 
-`normalize` 会读取 `extracted` 内容和仓库根目录 `prompt`，生成：
+`normalize` 会读取 `extracted` 文本和可选视频视觉 artifact，执行 V3 两阶段整理，生成：
 
+- `data/items/<item_id>/normalized/stage1_text/chunk_*.md`
 - `data/items/<item_id>/normalized/model_note.md`
 - `data/items/<item_id>/normalized/structured_note.json`
 - `data/items/<item_id>/normalized/raw_model_output.json`
 - `normalized_notes` 数据库记录
 
-Normalize V2 约束：
+Normalize V3 约束：
 
-- LLM 输出严格 Markdown，不直接输出 JSON
-- 本地 parser 将 Markdown 转换为 `schema_version: 2` 的 `structured_note.json`
+- Stage1 text 将完整文本按 chunk 整理成中间 notes
+- 视频 item 会在 `extracted/visual/` 生成可缓存视觉 artifact：场景帧 manifest、OCR、选帧结果、视觉识别 notes 和成本统计
+- Stage2 merge 合并 chunk notes 与可选视觉 notes，输出严格 Markdown
+- 本地 parser 将 Markdown 转换为 `schema_version: 3` 的 `structured_note.json`
 - `topic_cards` 是唯一的文档子项，后续搜索以 topic card 为核心
+- `summary` 是索引、embedding、rerank 和 ask answer 的主内容
+- `details` / `tables` 是阅读和 evidence drill-down 内容，不进入 embedding/rerank/answer prompt
 - 旧版 `theses / predictions / risks / methods / knowledge_points / key_facts` 并列结构已移除
-- 缺少 `schema_version: 2` 的旧 note 视为过期，下次 normalize 会重跑覆盖
+- 缺少 `schema_version: 3` 的旧 note 视为过期，下次 normalize 会重跑覆盖
 
-视觉增强实验流程当前仍是可选 probe，不会自动改变正式 `structured_note.json`：
+设计细节见 [`docs/normalize_v3.md`](/home/yux/github/personal_knowledge_base/docs/normalize_v3.md)。
 
-- 先对视频场景帧做 OCR，低成本筛选可能包含表格/图表的帧
-- 对少量候选帧调用视觉模型提取表格和关键数字
-- 在二阶段 normalize merge 时把视觉识别文本作为补充证据
-- 发布后前端会在 Library item 详情中展示 `visual_enhanced_report.md` 和成本统计
-- 用户可读正文会移除内部 frame 标签；内部来源记录单独保存在 `visual_source_notes.md`
-
-V2 核心结构：
+V3 核心结构：
 
 ```json
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "canonical_title": "",
   "doc_description": "",
   "doc_summary": "",
@@ -205,12 +203,14 @@ V2 核心结构：
       "types": [],
       "summary": "",
       "details": [],
+      "tables": [],
       "canonical_terms": [],
       "surface_terms": [],
       "instruments": [],
       "entities": [],
       "time_horizon": "",
-      "evidence_refs": []
+      "evidence_refs": [],
+      "quality_flags": []
     }
   ]
 }
@@ -234,8 +234,11 @@ Batch 行为：
 
 - 只在显式 `--batch` 时使用 batch file
 - 每次执行会先收集已完成 batch 的结果
+- `stage1_text`、`visual_select`、`visual_recognize`、`stage2_merge` 使用独立 batch manifest，不混模型/阶段
+- 视频视觉阶段也走 batch：已有 pending 就跳过，完成后回写 `extracted/visual/`
+- stage2 只有在 text chunk notes 完成且 visual 完成或跳过后才会提交
 - 未完成 batch 不轮询、不重复提交
-- 已有 V2 成功 note 的 item 会跳过；V1 note 会重跑
+- 已有 V3 成功 note 的 item 会跳过；V1/V2 note 会重跑
 
 ## Series
 
@@ -316,7 +319,7 @@ docker restart personal-kb-es
 ./kb index-delete --all
 ```
 
-Elasticsearch 正式检索只索引 Normalize V2 `topic_cards`，不包含 transcript 或 source_text fallback。
+Elasticsearch 正式检索只索引 Normalize V2/V3 `topic_cards`，不包含 transcript 或 source_text fallback。新 normalize 只产 V3，V2 仅作为迁移期可读可索引格式。
 
 每个 topic card 是一条 ES document。主要字段包括：
 
@@ -335,10 +338,17 @@ Elasticsearch 正式检索只索引 Normalize V2 `topic_cards`，不包含 trans
 - `types`
 - `summary`
 - `details`
+- `tables_text`
 - `canonical_terms`
 - `surface_terms`
 
 当前正式检索使用 BM25 + `smartcn` 中文分词 + dense vector + RRF 候选合并 + qwen3-rerank。所有候选都先应用 parser 生成的 metadata/time filter，不使用 transcript/source_text fallback chunk。
+
+V3 检索语义：
+
+- embedding 文本只包含标题、作者/时间/series、topic、summary、terms、instruments/entities 和少量 doc_summary。
+- BM25 仍索引 `details` / `tables_text`，但权重很低，只用于补召回，不让阅读细节主导排序。
+- rerank 和 ask answer prompt 默认只使用 `summary`、metadata 和 terms；用户需要细节时通过 evidence 跳转到 topic card 内展开 `details` / `tables`。
 
 ## Retrieve
 
@@ -490,7 +500,7 @@ http://127.0.0.1:5173
 - `Add`: 粘贴 URL、本地路径或腾讯会议 `Copy as cURL (bash)`，后台执行 `add -> normalize -> classify-series -> index`
 - `Series`: 管理 series 定义，并手动触发全量 series 重扫
 - `Settings`: 管理 LLM、Embedding、Rerank、ES、知识星球、ASR 等运行配置；数据库配置优先于环境变量，保存后立即重载服务运行时
-- `Normalized Note`: 美化展示 doc summary、terms、topic cards 和 raw normalized JSON
+- `Normalized Note`: 美化展示 doc summary、terms、topic cards；V3 card 内可展开 details 和 tables，raw JSON 默认折叠
 
 小红书回放和腾讯会议录制的 URL 通常不是稳定知识来源链接，Web UI 默认不展示这两类 item 的 `Open source` 链接。
 
@@ -537,9 +547,9 @@ KB_ASR_MODEL=large-v3 ./kb add "<url>"
 - 知识星球当前只内置一个 group 的抓取规则
 - Series classifier 暂时不是 LLM 版本
 - Elasticsearch 当前使用 BM25 + vector + rerank，但尚未接入同义词或领域词典
-- `ask` 只总结 normalized topic cards，不读取原文全文；如果 normalize 丢失细节，回答层无法恢复
+- `ask` 只总结 normalized topic card summaries，不读取原文全文；如果 V3 summary 过窄，回答层不会自动读取 details/tables
 - 未 normalized 成功的 item 不参与正式检索
-- 缺少 `schema_version: 2` 的旧 normalized note 不再视为可用
+- 缺少 `schema_version: 3` 的旧 normalized note 会在新 normalize 时重跑；V2 仅在迁移期允许索引
 
 ## 推荐最小流程
 

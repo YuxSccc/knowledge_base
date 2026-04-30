@@ -53,7 +53,7 @@ def build_parser() -> argparse.ArgumentParser:
     classify_series_parser = subparsers.add_parser("classify-series", help="Classify normalized items into stable series metadata")
     classify_series_parser.add_argument("target", nargs="?", help="Item ID, URL, creator name, or omit for all items")
 
-    index_parser = subparsers.add_parser("index", help="Index normalized V2 topic cards into Elasticsearch")
+    index_parser = subparsers.add_parser("index", help="Index normalized topic cards into Elasticsearch")
     index_parser.add_argument("target", nargs="?", help="Item ID, URL, creator name, or omit for all items")
     index_parser.add_argument("--recreate", action="store_true", help="Delete and recreate the ES index before indexing")
 

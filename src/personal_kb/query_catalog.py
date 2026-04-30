@@ -5,7 +5,7 @@ from datetime import date
 from typing import Any
 
 from personal_kb.db import Database, _decode_json_fields
-from personal_kb.note_adapter import is_v2_structured_note
+from personal_kb.note_adapter import is_supported_structured_note
 from personal_kb.query_catalog_curations import CREATOR_CURATIONS, SERIES_CURATIONS
 from personal_kb.query_schema import (
     ALLOWED_FOCUS_TYPES,
@@ -56,7 +56,7 @@ def build_query_parser_catalog(db: Database) -> tuple[QueryParserCatalog, dict[s
         },
         "focus_type_selection": {
             "strategy": [
-                "Focus types correspond to Normalize V2 topic card Types.",
+                "Focus types correspond to Normalize topic card Types.",
                 "Only fill this field when query intent is very clear; otherwise leave it empty to avoid reducing recall.",
             ],
             "values": focus_type_catalog,
@@ -84,7 +84,7 @@ def _list_queryable_items(db: Database) -> list[dict[str, Any]]:
         """
     ).fetchall()
     items = [_decode_json_fields(row, ("source_native", "note_json")) for row in rows]
-    return [item for item in items if is_v2_structured_note(item.get("note_json"))]
+    return [item for item in items if is_supported_structured_note(item.get("note_json"))]
 
 
 def _build_creators_catalog(
