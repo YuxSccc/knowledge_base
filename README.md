@@ -67,6 +67,8 @@ pip install -e .
 - `data/items/<item_id>/raw/`: 原件与来源元数据
 - `data/items/<item_id>/extracted/`: 转写或文本抽取结果
 - `data/items/<item_id>/normalized/`: `model_note.md`、`structured_note.json` 和 `raw_model_output.json`
+- `data/items/<item_id>/normalized/visual_enhanced_report.md`: 可选的视觉增强二阶段报告
+- `data/items/<item_id>/normalized/visual_enhanced_cost.json`: 可选的视觉增强 token 和成本统计
 - `data/tool_cache/`: BBDown、normalize batch 等工具缓存
 - `exports/`: 手工导出的可读文本，非正式检索输入
 
@@ -175,6 +177,14 @@ Normalize V2 约束：
 - `topic_cards` 是唯一的文档子项，后续搜索以 topic card 为核心
 - 旧版 `theses / predictions / risks / methods / knowledge_points / key_facts` 并列结构已移除
 - 缺少 `schema_version: 2` 的旧 note 视为过期，下次 normalize 会重跑覆盖
+
+视觉增强实验流程当前仍是可选 probe，不会自动改变正式 `structured_note.json`：
+
+- 先对视频场景帧做 OCR，低成本筛选可能包含表格/图表的帧
+- 对少量候选帧调用视觉模型提取表格和关键数字
+- 在二阶段 normalize merge 时把视觉识别文本作为补充证据
+- 发布后前端会在 Library item 详情中展示 `visual_enhanced_report.md` 和成本统计
+- 用户可读正文会移除内部 frame 标签；内部来源记录单独保存在 `visual_source_notes.md`
 
 V2 核心结构：
 

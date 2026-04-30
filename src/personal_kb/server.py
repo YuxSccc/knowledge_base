@@ -113,8 +113,13 @@ def create_app(root: Path | None = None) -> FastAPI:
             "assets": kb.db.get_assets(item_id),
             "normalized": note,
             "model_note": _read_optional_text(paths.normalized_dir / "model_note.md"),
+            "visual_enhanced_report": _read_optional_text(paths.normalized_dir / "visual_enhanced_report.md"),
+            "visual_source_notes": _read_optional_text(paths.normalized_dir / "visual_source_notes.md"),
+            "visual_enhanced_cost": _read_optional_json(paths.normalized_dir / "visual_enhanced_cost.json"),
             "structured_note_path": str(paths.normalized_dir / "structured_note.json"),
             "model_note_path": str(paths.normalized_dir / "model_note.md"),
+            "visual_enhanced_report_path": str(paths.normalized_dir / "visual_enhanced_report.md"),
+            "visual_enhanced_cost_path": str(paths.normalized_dir / "visual_enhanced_cost.json"),
             "extracted_files": _list_files(paths.extracted_dir),
             "raw_files": _list_files(paths.raw_dir),
         }
@@ -636,6 +641,15 @@ def _read_optional_text(path: Path) -> str | None:
     if not path.exists() or not path.is_file():
         return None
     return path.read_text(encoding="utf-8", errors="replace")
+
+
+def _read_optional_json(path: Path) -> Any:
+    if not path.exists() or not path.is_file():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return {"error": "invalid_json", "path": str(path)}
 
 
 def _list_files(path: Path) -> list[dict[str, Any]]:

@@ -64,8 +64,34 @@ type ItemDetail = {
   assets: Array<Record<string, unknown>>;
   normalized: NormalizedNote | null;
   model_note: string | null;
+  visual_enhanced_report: string | null;
+  visual_source_notes: string | null;
+  visual_enhanced_cost: VisualEnhancedCost | null;
   extracted_files: Array<{ name: string; rel_path: string; size_bytes: number }>;
   raw_files: Array<{ name: string; rel_path: string; size_bytes: number }>;
+};
+
+type VisualEnhancedCost = {
+  generated_at?: string;
+  stages?: Array<{
+    stage: string;
+    model: string;
+    usage?: {
+      prompt_tokens?: number;
+      completion_tokens?: number;
+      total_tokens?: number;
+    };
+    estimated_cny?: number;
+    metadata_file?: string;
+    artifact_files?: Record<string, unknown>;
+  }>;
+  total?: {
+    prompt_tokens?: number;
+    completion_tokens?: number;
+    total_tokens?: number;
+    estimated_cny?: number;
+  };
+  pricing?: Record<string, unknown>;
 };
 
 type Citation = {
@@ -1317,7 +1343,7 @@ function AnswerView({ result }: { result: AskResult }) {
   return (
     <div className="answer-layout">
       <div className="answer-markdown">
-        <ReactMarkdown>{result.answer_markdown || "No answer."}</ReactMarkdown>
+        <MarkdownContent>{result.answer_markdown || "No answer."}</MarkdownContent>
       </div>
     </div>
   );
@@ -1446,10 +1472,183 @@ function ItemDetailView({ detail, selectedCardIndex }: { detail: ItemDetail; sel
           );
         })}
       </div>
+      {detail.visual_enhanced_report && (
+        <VisualEnhancedPanel
+          report={detail.visual_enhanced_report}
+          sourceNotes={detail.visual_source_notes}
+          cost={detail.visual_enhanced_cost}
+        />
+      )}
       <details className="raw-json">
         <summary>Raw normalized JSON</summary>
         <JsonBlock data={note} />
       </details>
+    </div>
+  );
+}
+
+function VisualEnhancedPanel({ report, sourceNotes, cost }: { report: string; sourceNotes: string | null; cost: VisualEnhancedCost | null }) {
+  return (
+    <details className="visual-enhanced-panel">
+      <summary>
+        <span>Visual-enhanced report</span>
+        <small>Experimental ASR + visual evidence report, not part of the indexed topic cards.</small>
+      </summary>
+      <div className="markdown-body visual-report-markdown">
+        <MarkdownContent>{report}</MarkdownContent>
+      </div>
+      {(sourceNotes || cost) && (
+        <details className="visual-source-notes">
+          <summary>Internal diagnostics</summary>
+          {cost && <VisualCostSummary cost={cost} />}
+          {sourceNotes && (
+            <div className="markdown-body">
+              <MarkdownContent>{sourceNotes}</MarkdownContent>
+            </div>
+          )}
+        </details>
+      )}
+    </details>
+  );
+}
+
+function MarkdownContent({ children }: { children: string }) {
+  const blocks = splitMarkdownTables(children || "");
+  return (
+    <>
+      {blocks.map((block, index) => {
+        if (block.type === "table") {
+          const [header, ...body] = block.rows;
+          return (
+            <div className="markdown-table-wrap" key={`table-${index}`}>
+              <table>
+                {block.caption && <caption>{block.caption}</caption>}
+                <thead>
+                  <tr>{header.map((cell, cellIndex) => <th key={cellIndex}><InlineMarkdown>{cell}</InlineMarkdown></th>)}</tr>
+                </thead>
+                <tbody>
+                  {body.map((row, rowIndex) => (
+                    <tr key={rowIndex}>{row.map((cell, cellIndex) => <td key={cellIndex}><InlineMarkdown>{cell}</InlineMarkdown></td>)}</tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
+        }
+        return (
+          <div className="markdown-body">
+            <ReactMarkdown>{block.text}</ReactMarkdown>
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+function InlineMarkdown({ children }: { children: string }) {
+  return <ReactMarkdown components={{ p: ({ children }) => <>{children}</> }}>{children}</ReactMarkdown>;
+}
+
+type MarkdownTableBlock = { type: "table"; rows: string[][]; caption?: string };
+type MarkdownTextBlock = { type: "markdown"; text: string };
+type MarkdownBlock = MarkdownTableBlock | MarkdownTextBlock;
+
+function splitMarkdownTables(text: string): MarkdownBlock[] {
+  const lines = text.split(/\r?\n/);
+  const blocks: MarkdownBlock[] = [];
+  let markdownLines: string[] = [];
+
+  function flushMarkdown() {
+    const value = markdownLines.join("\n").trim();
+    if (value) blocks.push({ type: "markdown", text: value });
+    markdownLines = [];
+  }
+
+  for (let index = 0; index < lines.length; index += 1) {
+    if (isMarkdownTableStart(lines, index)) {
+      const caption = extractTrailingTableCaption(markdownLines);
+      flushMarkdown();
+      const rows = [parseMarkdownTableRow(lines[index])];
+      index += 2;
+      while (index < lines.length && looksLikeMarkdownTableRow(lines[index]) && !isMarkdownTableSeparator(lines[index])) {
+        rows.push(parseMarkdownTableRow(lines[index]));
+        index += 1;
+      }
+      index -= 1;
+      blocks.push({ type: "table", rows: normalizeTableRows(rows), caption });
+      continue;
+    }
+    markdownLines.push(lines[index]);
+  }
+  flushMarkdown();
+  return blocks;
+}
+
+function extractTrailingTableCaption(markdownLines: string[]) {
+  while (markdownLines.length && !markdownLines[markdownLines.length - 1].trim()) {
+    markdownLines.pop();
+  }
+  const last = markdownLines[markdownLines.length - 1] || "";
+  const match = last.match(/^#{4,6}\s+(.+?)\s*$/);
+  if (!match) return undefined;
+  markdownLines.pop();
+  return match[1].trim();
+}
+
+function isMarkdownTableStart(lines: string[], index: number) {
+  return looksLikeMarkdownTableRow(lines[index]) && isMarkdownTableSeparator(lines[index + 1] || "");
+}
+
+function looksLikeMarkdownTableRow(line: string) {
+  return line.includes("|") && parseMarkdownTableRow(line).length >= 2;
+}
+
+function isMarkdownTableSeparator(line: string) {
+  const cells = parseMarkdownTableRow(line);
+  return cells.length >= 2 && cells.every((cell) => /^:?-{3,}:?$/.test(cell.replace(/\s+/g, "")));
+}
+
+function parseMarkdownTableRow(line: string) {
+  return line
+    .trim()
+    .replace(/^\|/, "")
+    .replace(/\|$/, "")
+    .split("|")
+    .map((cell) => cell.replace(/\\\|/g, "|").trim());
+}
+
+function normalizeTableRows(rows: string[][]) {
+  const width = Math.max(...rows.map((row) => row.length));
+  return rows.map((row) => {
+    const next = [...row];
+    while (next.length < width) next.push("");
+    return next;
+  });
+}
+
+function VisualCostSummary({ cost }: { cost: VisualEnhancedCost }) {
+  const stages = cost.stages || [];
+  return (
+    <div className="visual-cost-card">
+      <div className="cost-total">
+        <span>Total tokens</span>
+        <strong>{formatNumber(cost.total?.total_tokens)}</strong>
+        <small>
+          input {formatNumber(cost.total?.prompt_tokens)} · output {formatNumber(cost.total?.completion_tokens)}
+        </small>
+      </div>
+      <div className="cost-stage-grid">
+        {stages.map((stage) => (
+          <div className="cost-stage" key={stage.stage}>
+            <strong>{formatStageName(stage.stage)}</strong>
+            <span>{stage.model}</span>
+            <small>
+              {formatNumber(stage.usage?.prompt_tokens)} in · {formatNumber(stage.usage?.completion_tokens)} out
+            </small>
+            <em>{formatCny(stage.estimated_cny)}</em>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
@@ -1514,6 +1713,23 @@ function formatDate(value: string) {
 function formatScore(value: unknown) {
   const number = Number(value || 0);
   return Number.isFinite(number) ? number.toFixed(3) : "-";
+}
+
+function formatNumber(value: unknown) {
+  const number = Number(value || 0);
+  return Number.isFinite(number) ? new Intl.NumberFormat("zh-CN").format(number) : "-";
+}
+
+function formatCny(value: unknown) {
+  const number = Number(value || 0);
+  return Number.isFinite(number) ? `¥${number.toFixed(4)}` : "-";
+}
+
+function formatStageName(value: string) {
+  return value
+    .replace("visual_frame_selection", "Frame selection")
+    .replace("visual_frame_recognition", "Vision extraction")
+    .replace("visual_enhanced_merge", "Second-pass merge");
 }
 
 function seriesId(row: SeriesDefinition) {
