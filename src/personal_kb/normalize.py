@@ -1040,6 +1040,8 @@ Summary:
 Details:
 - 每条 detail 必须自包含，尽量保留关键数字、条件、时间和作者措辞强度。
 - 不要把外部常识或合理推断写成原文事实。
+- Canonical Terms / Surface Terms 只写高置信度、用户可能检索的词。
+- 对明显 ASR 错词，能高置信度纠正就只写纠正后的词；不能高置信度纠正就不要写入 Terms，可放到 Uncertain。
 
 Potential Tables:
 仅当原文有同类、同单位、适合研报式对比的 3 行以上结构化数据时写 Markdown 表格；否则写 None.
@@ -1090,6 +1092,11 @@ Uncertain:
 - topic card 的 Summary 是索引、embedding、rerank、ask answer 的主内容，控制在 100-220 个中文字符左右，必须信息密度高。
 - Details 是用户点开 evidence 后阅读的细节，可以比 Summary 详细，但必须可追溯到输入。
 - Tables 只放正规研报里也能成立的表格：同类项目、同单位或同一维度对比、通常 3 行以上。不要把零散事实硬塞进表格。
+- Types 字段只能从允许枚举中选择，不能新增自创标签；策略更新/调仓/组合计划应归入 overview、viewpoint、prediction、watch 或 risk。
+- Canonical Terms 必须是稳定、简洁的规范词，可以是中文、英文、缩写或原文常用表达。
+- 不要把两种语言合并成“中文（English）”或“English（中文）”这类括号项；如果两种表达都有检索价值，分别写成两个独立 term。
+- Canonical Terms / Surface Terms 只写高置信度、用户可能检索的词；不要写 ASR 错词、疑似实体、纠错说明或低置信度猜测。
+- 对明显 ASR 错词，能高置信度纠正就直接使用纠正后的词；不能高置信度纠正就不要放入 Terms，可写入 Quality Flags 或正文说明。
 - 不要输出 Visual Source Notes、frame id、图片路径、token、cost 或调试信息。
 
 必须严格输出以下 Markdown 模板，本地 parser 只接受这些标题和字段：
@@ -1154,6 +1161,7 @@ None.
 - Coverage Density: deep, broad, balanced, shallow, unknown
 - Time Sensitivity: high, medium, low, unknown
 - Types: overview, viewpoint, prediction, risk, watch, method, knowledge, fact
+Types 只能使用上述 8 个值。不确定时留空或使用 overview。
 
 Item metadata:
 - item_id: {item.get('item_id')}

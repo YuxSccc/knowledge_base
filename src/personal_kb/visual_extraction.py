@@ -906,6 +906,7 @@ def _build_vision_prompt(frame: dict[str, Any]) -> str:
 - 读出图片中真实存在的表格、数字、标题、行列结构和结论文字。
 - 看不清就写 unclear，不要猜。
 - 保留单位、年份、币种、百分比、公司名、分部名。
+- 术语按图片原文输出，不要主动翻译或补充括号译名；不要写“中文（English）”或“English（中文）”这类合并表达。
 
 输出严格 JSON，不要 Markdown：
 {{"low_value":false,"visual_type":"table | chart | slide_text | spreadsheet | mixed | unclear","title":"","readability":"high | medium | low","what_is_visible":"","tables":[{{"table_title":"","columns":[],"rows":[{{"cells":[]}}],"unit":"","notes":""}}],"charts":[],"key_numbers":[{{"label":"","value":"","unit":"","context":""}}],"summary_for_normalize":"","uncertain_or_unreadable":[],"search_terms":[]}}

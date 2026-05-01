@@ -22,6 +22,7 @@ venv/
 # Generated knowledge-base data
 data/
 exports/
+backups/
 
 # Local tool state / credentials
 BBDown.data

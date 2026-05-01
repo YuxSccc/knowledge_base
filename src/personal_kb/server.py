@@ -112,6 +112,7 @@ def create_app(root: Path | None = None) -> FastAPI:
             "raw_item": item,
             "assets": kb.db.get_assets(item_id),
             "normalized": note,
+            "normalize_stage_runs": kb.db.list_normalize_stage_runs(item_id),
             "model_note": _read_optional_text(paths.normalized_dir / "model_note.md"),
             "visual_enhanced_report": _read_optional_text(paths.normalized_dir / "visual_enhanced_report.md"),
             "visual_source_notes": _read_optional_text(paths.normalized_dir / "visual_source_notes.md")

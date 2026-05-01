@@ -70,6 +70,7 @@ type ItemDetail = {
   raw_item: Record<string, unknown>;
   assets: Array<Record<string, unknown>>;
   normalized: NormalizedNote | null;
+  normalize_stage_runs: NormalizeStageRun[];
   model_note: string | null;
   visual_enhanced_report: string | null;
   visual_source_notes: string | null;
@@ -78,16 +79,35 @@ type ItemDetail = {
   raw_files: Array<{ name: string; rel_path: string; size_bytes: number }>;
 };
 
+type TokenUsage = {
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  total_tokens?: number;
+};
+
+type NormalizeStageRun = {
+  stage: string;
+  status: string;
+  model: string;
+  usage_json?: TokenUsage;
+  updated_at?: string;
+  error_text?: string | null;
+};
+
 type VisualEnhancedCost = {
   generated_at?: string;
+  frame_selection?: {
+    model?: string;
+    usage?: TokenUsage;
+  };
+  vision?: {
+    model?: string;
+    usage?: TokenUsage;
+  };
   stages?: Array<{
     stage: string;
     model: string;
-    usage?: {
-      prompt_tokens?: number;
-      completion_tokens?: number;
-      total_tokens?: number;
-    };
+    usage?: TokenUsage;
     estimated_cny?: number;
     metadata_file?: string;
     artifact_files?: Record<string, unknown>;
@@ -1455,14 +1475,12 @@ function ItemDetailView({ detail, selectedCardIndex }: { detail: ItemDetail; sel
       </div>
       <section className="note-section">
         <h3>Description</h3>
-        <p>{note.doc_description || "No description."}</p>
+        <p><InlineMarkdown>{note.doc_description || "No description."}</InlineMarkdown></p>
       </section>
       <section className="note-section">
         <h3>Summary</h3>
-        <p>{note.doc_summary || "No summary."}</p>
+        <p><InlineMarkdown>{note.doc_summary || "No summary."}</InlineMarkdown></p>
       </section>
-      <TermCloud title="Primary topics" terms={note.primary_topics || []} />
-      <TermCloud title="Canonical terms" terms={note.canonical_terms || []} />
       <div className="topic-card-grid">
         {(note.topic_cards || []).map((card, index) => {
           const cardIndex = index + 1;
@@ -1479,6 +1497,9 @@ function ItemDetailView({ detail, selectedCardIndex }: { detail: ItemDetail; sel
           );
         })}
       </div>
+      <div className="note-tail">
+        <TermCloud title="Canonical terms" terms={note.canonical_terms || []} />
+      </div>
       {detail.visual_enhanced_report && note.schema_version !== 3 && (
         <VisualEnhancedPanel
           report={detail.visual_enhanced_report}
@@ -1486,13 +1507,17 @@ function ItemDetailView({ detail, selectedCardIndex }: { detail: ItemDetail; sel
           cost={detail.visual_enhanced_cost}
         />
       )}
-      {note.schema_version === 3 && (detail.visual_source_notes || detail.visual_enhanced_cost) && (
-        <VisualDiagnosticsPanel sourceNotes={detail.visual_source_notes} cost={detail.visual_enhanced_cost} />
-      )}
       <details className="raw-json">
         <summary>Raw normalized JSON</summary>
         <JsonBlock data={note} />
       </details>
+      {(detail.normalize_stage_runs?.length || detail.visual_source_notes || detail.visual_enhanced_cost) && (
+        <NormalizeDiagnosticsPanel
+          stageRuns={detail.normalize_stage_runs || []}
+          sourceNotes={detail.visual_source_notes}
+          visualCost={detail.visual_enhanced_cost}
+        />
+      )}
     </div>
   );
 }
@@ -1522,11 +1547,20 @@ function VisualEnhancedPanel({ report, sourceNotes, cost }: { report: string; so
   );
 }
 
-function VisualDiagnosticsPanel({ sourceNotes, cost }: { sourceNotes: string | null; cost: VisualEnhancedCost | null }) {
+function NormalizeDiagnosticsPanel({
+  stageRuns,
+  sourceNotes,
+  visualCost,
+}: {
+  stageRuns: NormalizeStageRun[];
+  sourceNotes: string | null;
+  visualCost: VisualEnhancedCost | null;
+}) {
   return (
     <details className="visual-source-notes visual-diagnostics-panel">
-      <summary>Internal visual diagnostics</summary>
-      {cost && <VisualCostSummary cost={cost} />}
+      <summary>Diagnostics / token usage</summary>
+      {!!stageRuns.length && <NormalizeStageRunSummary runs={stageRuns} />}
+      {visualCost && <VisualCostSummary cost={visualCost} />}
       {sourceNotes && (
         <div className="markdown-body">
           <MarkdownContent>{sourceNotes}</MarkdownContent>
@@ -1651,7 +1685,7 @@ function normalizeTableRows(rows: string[][]) {
 }
 
 function VisualCostSummary({ cost }: { cost: VisualEnhancedCost }) {
-  const stages = cost.stages || [];
+  const stages = buildVisualCostStages(cost);
   return (
     <div className="visual-cost-card">
       <div className="cost-total">
@@ -1669,7 +1703,34 @@ function VisualCostSummary({ cost }: { cost: VisualEnhancedCost }) {
             <small>
               {formatNumber(stage.usage?.prompt_tokens)} in · {formatNumber(stage.usage?.completion_tokens)} out
             </small>
-            <em>{formatCny(stage.estimated_cny)}</em>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function NormalizeStageRunSummary({ runs }: { runs: NormalizeStageRun[] }) {
+  const succeeded = runs.filter((run) => run.status === "succeeded");
+  const total = sumUsages(succeeded.map((run) => run.usage_json || {}));
+  return (
+    <div className="visual-cost-card">
+      <div className="cost-total">
+        <span>Normalize tokens</span>
+        <strong>{formatNumber(total.total_tokens)}</strong>
+        <small>
+          input {formatNumber(total.prompt_tokens)} · output {formatNumber(total.completion_tokens)}
+        </small>
+      </div>
+      <div className="cost-stage-grid">
+        {runs.slice(0, 12).map((run) => (
+          <div className={`cost-stage ${run.status}`} key={`${run.stage}-${run.updated_at || ""}`}>
+            <strong>{formatStageName(run.stage)}</strong>
+            <span>{run.model} · {run.status}</span>
+            <small>
+              {formatNumber(run.usage_json?.prompt_tokens)} in · {formatNumber(run.usage_json?.completion_tokens)} out
+            </small>
+            {run.error_text && <small>{run.error_text}</small>}
           </div>
         ))}
       </div>
@@ -1683,30 +1744,21 @@ function TopicCardView({ card, index, selected, refCallback }: { card: TopicCard
       <div className="topic-index">{index}</div>
       <h3>{card.topic}</h3>
       <div className="badges">{(card.types || []).map((type) => <Badge key={type}>{type}</Badge>)}</div>
-      <p>{card.summary}</p>
+      <p className="card-summary"><InlineMarkdown>{card.summary}</InlineMarkdown></p>
       {!!(card.details || []).length && (
-        <details className="card-detail-block" open={selected}>
-          <summary>Details</summary>
+        <section className="card-detail-block">
+          <h4>Details</h4>
           <ul>
-            {(card.details || []).map((detail) => <li key={detail}>{detail}</li>)}
+            {(card.details || []).map((detail) => <li key={detail}><InlineMarkdown>{detail}</InlineMarkdown></li>)}
           </ul>
-        </details>
+        </section>
       )}
       {!!(card.tables || []).length && (
-        <details className="card-detail-block" open={selected}>
-          <summary>Tables</summary>
+        <section className="card-detail-block card-table-block">
           <CardTables tables={card.tables || []} />
-        </details>
+        </section>
       )}
-      {!!(card.quality_flags || []).length && (
-        <details className="card-detail-block">
-          <summary>Quality flags</summary>
-          <ul>
-            {(card.quality_flags || []).map((flag) => <li key={flag}>{flag}</li>)}
-          </ul>
-        </details>
-      )}
-      <TermCloud title="Terms" terms={[...(card.canonical_terms || []), ...(card.surface_terms || [])]} compact />
+      <TermCloud title="Terms" terms={[...(card.canonical_terms || []), ...(card.surface_terms || [])]} compact hideTitle />
     </article>
   );
 }
@@ -1731,7 +1783,7 @@ function CardTables({ tables }: { tables: NonNullable<TopicCard["tables"]> }) {
                 ))}
               </tbody>
             </table>
-            {table.notes && <p className="table-note">{table.notes}</p>}
+            {table.notes && <p className="table-note"><InlineMarkdown>{table.notes}</InlineMarkdown></p>}
           </div>
         );
       })}
@@ -1739,11 +1791,11 @@ function CardTables({ tables }: { tables: NonNullable<TopicCard["tables"]> }) {
   );
 }
 
-function TermCloud({ title, terms, compact }: { title: string; terms: string[]; compact?: boolean }) {
+function TermCloud({ title, terms, compact, hideTitle }: { title: string; terms: string[]; compact?: boolean; hideTitle?: boolean }) {
   if (!terms.length) return null;
   return (
     <section className={compact ? "term-cloud compact" : "term-cloud"}>
-      <h3>{title}</h3>
+      {!hideTitle && <h3>{title}</h3>}
       <div>{terms.map((term) => <span key={term}>{term}</span>)}</div>
     </section>
   );
@@ -1791,16 +1843,47 @@ function formatNumber(value: unknown) {
   return Number.isFinite(number) ? new Intl.NumberFormat("zh-CN").format(number) : "-";
 }
 
-function formatCny(value: unknown) {
-  const number = Number(value || 0);
-  return Number.isFinite(number) ? `¥${number.toFixed(4)}` : "-";
+function sumUsages(usages: TokenUsage[]) {
+  return usages.reduce<TokenUsage>(
+    (total, usage) => ({
+      prompt_tokens: Number(total.prompt_tokens || 0) + Number(usage.prompt_tokens || 0),
+      completion_tokens: Number(total.completion_tokens || 0) + Number(usage.completion_tokens || 0),
+      total_tokens: Number(total.total_tokens || 0) + Number(usage.total_tokens || 0),
+    }),
+    { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+  );
 }
 
 function formatStageName(value: string) {
   return value
+    .replace("stage1_text", "Text extraction")
+    .replace("stage2_merge", "Second-pass merge")
     .replace("visual_frame_selection", "Frame selection")
+    .replace("visual_select", "Frame selection")
+    .replace("visual_recognition", "Vision extraction")
+    .replace("visual_recognize", "Vision extraction")
     .replace("visual_frame_recognition", "Vision extraction")
     .replace("visual_enhanced_merge", "Second-pass merge");
+}
+
+function buildVisualCostStages(cost: VisualEnhancedCost) {
+  if (cost.stages?.length) return cost.stages;
+  const stages: NonNullable<VisualEnhancedCost["stages"]> = [];
+  if (cost.frame_selection) {
+    stages.push({
+      stage: "visual_frame_selection",
+      model: cost.frame_selection.model || "unknown model",
+      usage: cost.frame_selection.usage,
+    });
+  }
+  if (cost.vision) {
+    stages.push({
+      stage: "visual_recognition",
+      model: cost.vision.model || "unknown model",
+      usage: cost.vision.usage,
+    });
+  }
+  return stages;
 }
 
 function seriesId(row: SeriesDefinition) {
