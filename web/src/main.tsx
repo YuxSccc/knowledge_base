@@ -1481,6 +1481,26 @@ function ItemDetailView({ detail, selectedCardIndex }: { detail: ItemDetail; sel
         <h3>Summary</h3>
         <p><InlineMarkdown>{note.doc_summary || "No summary."}</InlineMarkdown></p>
       </section>
+      {!!(note.topic_cards || []).length && (
+        <nav className="card-nav" aria-label="Topic cards">
+          <span>Cards</span>
+          <div>
+            {(note.topic_cards || []).map((card, index) => {
+              const cardIndex = index + 1;
+              return (
+                <button
+                  key={`${card.topic}-${index}`}
+                  className={selectedCardIndex === cardIndex ? "active" : ""}
+                  onClick={() => cardRefs.current[cardIndex]?.scrollIntoView({ behavior: "smooth", block: "center" })}
+                >
+                  <strong>{cardIndex}</strong>
+                  <span>{card.topic}</span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+      )}
       <div className="topic-card-grid">
         {(note.topic_cards || []).map((card, index) => {
           const cardIndex = index + 1;
