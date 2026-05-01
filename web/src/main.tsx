@@ -308,6 +308,7 @@ async function request<T>(input: string, init?: RequestInit): Promise<T> {
 
 function App() {
   const [page, setPage] = useState<Page>(() => pageFromHash());
+  const [theme, setTheme] = useState<"light" | "dark">(() => loadTheme());
   const [items, setItems] = useState<ItemSummary[]>([]);
   const [creators, setCreators] = useState<string[]>([]);
   const [itemsError, setItemsError] = useState("");
@@ -328,6 +329,11 @@ function App() {
     refreshItems();
     refreshHistory();
   }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    window.localStorage.setItem("pkb.theme", theme);
+  }, [theme]);
 
   useEffect(() => {
     const onHashChange = () => setPage(pageFromHash());
@@ -417,9 +423,12 @@ function App() {
   return (
     <main className="shell">
       <header className="topbar">
-        <div>
-          <p className="eyebrow">Personal Investment KB</p>
-          <h1>Knowledge Console</h1>
+        <div className="brand-lockup">
+          <div className="brand-mark" aria-hidden="true">K</div>
+          <div>
+            <p className="eyebrow">Personal Investment KB</p>
+            <h1>Knowledge Console</h1>
+          </div>
         </div>
         <nav className="nav">
           <button className={page === "ask" ? "active" : ""} onClick={() => navigatePage("ask")}>Ask</button>
@@ -428,9 +437,18 @@ function App() {
           <button className={page === "series" ? "active" : ""} onClick={() => navigatePage("series")}>Series</button>
           <button className={page === "settings" ? "active" : ""} onClick={() => navigatePage("settings")}>Settings</button>
         </nav>
-        <div className="top-stats">
-          <Metric label="Items" value={String(items.length)} />
-          <Metric label="Cards" value={String(items.reduce((sum, item) => sum + item.topic_card_count, 0))} />
+        <div className="top-actions">
+          <button
+            className="theme-toggle"
+            onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+            title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+          >
+            {theme === "dark" ? "Light" : "Dark"}
+          </button>
+          <div className="top-stats">
+            <Metric label="Items" value={String(items.length)} />
+            <Metric label="Cards" value={String(items.reduce((sum, item) => sum + item.topic_card_count, 0))} />
+          </div>
         </div>
       </header>
 
@@ -462,9 +480,7 @@ function App() {
           error={itemsError}
           refreshItems={refreshItems}
           selectedItemId={libraryItemId}
-          setSelectedItemId={(itemId) => {
-            setLibraryItemId(itemId);
-          }}
+          setSelectedItemId={setLibraryItemId}
           selectedItem={libraryItem}
           selectedCardIndex={null}
           onDeleteItem={deleteLibraryItem}
@@ -506,7 +522,7 @@ function AskPage(props: {
             <div key={entry.history_id} className="history-row">
               <button onClick={() => props.onLoadHistory(entry)}>
                 <strong>{entry.query}</strong>
-                <span>{formatDate(entry.created_at)} · {plainText(entry.answer_markdown).slice(0, 72)}</span>
+                <span>{formatDateTime(entry.created_at)}</span>
               </button>
               <button className="mini-danger" title="删除历史" onClick={() => props.onDeleteHistory(entry.history_id)}>×</button>
             </div>
@@ -571,7 +587,7 @@ function LibraryPage(props: {
   error: string;
   refreshItems: () => void;
   selectedItemId: string | null;
-  setSelectedItemId: (itemId: string) => void;
+  setSelectedItemId: (itemId: string | null) => void;
   selectedItem: ItemDetail | null;
   selectedCardIndex: number | null;
   onDeleteItem: (itemId: string) => void;
@@ -579,8 +595,6 @@ function LibraryPage(props: {
   const [itemSearch, setItemSearch] = useState("");
   const [sourceFilter, setSourceFilter] = useState("all");
   const [creatorFilter, setCreatorFilter] = useState("all");
-  const [leftPercent, setLeftPercent] = useState(() => loadLibrarySplitPercent());
-  const splitRef = useRef<HTMLElement | null>(null);
   const sourceTypes = useMemo(() => {
     const labels = new Map<string, string>();
     for (const item of props.items) labels.set(item.source_type, item.source_type_label || item.source_type);
@@ -606,32 +620,32 @@ function LibraryPage(props: {
     });
   }, [props.items, itemSearch, sourceFilter, creatorFilter]);
 
-  function startResize(event: React.PointerEvent<HTMLDivElement>) {
-    event.preventDefault();
-    const container = splitRef.current;
-    if (!container) return;
-    const rect = container.getBoundingClientRect();
-    const onMove = (moveEvent: PointerEvent) => {
-      const next = ((moveEvent.clientX - rect.left) / rect.width) * 100;
-      const clamped = Math.max(30, Math.min(78, next));
-      setLeftPercent(clamped);
-      window.localStorage.setItem("pkb.librarySplitPercent", String(Math.round(clamped)));
-    };
-    const onUp = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-    };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
+  if (props.selectedItemId) {
+    return (
+      <section className="library-detail-workspace">
+        <section className="panel detail-panel library-detail-page">
+          <div className="panel-title">
+            <button className="ghost" onClick={() => props.setSelectedItemId(null)}>← 返回 Library</button>
+            <span className="panel-actions">
+              {props.selectedItem && safeSourceLink(props.selectedItem.item) && (
+                <a className="source-link" href={props.selectedItem.item.source_url} target="_blank">Open source</a>
+              )}
+              <button className="danger" onClick={() => props.onDeleteItem(props.selectedItemId || "")}>删除</button>
+            </span>
+          </div>
+          {props.selectedItem ? (
+            <ItemDetailView detail={props.selectedItem} selectedCardIndex={props.selectedCardIndex} />
+          ) : (
+            <EmptyState text="正在加载 normalized note..." />
+          )}
+        </section>
+      </section>
+    );
   }
 
   return (
-    <section
-      ref={splitRef}
-      className="library-workspace"
-      style={{ gridTemplateColumns: `${leftPercent}% 10px minmax(360px, 1fr)` }}
-    >
-      <section className="panel library-list">
+    <section className="library-index-workspace">
+      <section className="panel library-list library-list-full">
         <div className="panel-title">
           <span>Library</span>
           <button className="ghost" onClick={props.refreshItems}>Refresh</button>
@@ -677,20 +691,6 @@ function LibraryPage(props: {
             </div>
           ))}
         </div>
-      </section>
-      <div className="split-handle" title="拖动调整列表和详情宽度" onPointerDown={startResize} />
-      <section className="panel detail-panel library-detail">
-        <div className="panel-title">
-          <span>Normalized Note</span>
-          {props.selectedItem && safeSourceLink(props.selectedItem.item) && (
-            <a className="source-link" href={props.selectedItem.item.source_url} target="_blank">Open source</a>
-          )}
-        </div>
-        {props.selectedItem ? (
-          <ItemDetailView detail={props.selectedItem} selectedCardIndex={props.selectedCardIndex} />
-        ) : (
-          <EmptyState text="选择一个 item 查看 normalized note。" />
-        )}
       </section>
     </section>
   );
@@ -1235,6 +1235,7 @@ function SeriesDialog(props: {
 function SettingsPage() {
   const [settings, setSettings] = useState<AppSetting[]>([]);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [initialDrafts, setInitialDrafts] = useState<Record<string, string>>({});
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
 
@@ -1245,23 +1246,33 @@ function SettingsPage() {
   async function refreshSettings() {
     try {
       const response = await api.settings();
+      const nextDrafts = Object.fromEntries(response.settings.map((setting) => [setting.key, setting.value || ""]));
       setSettings(response.settings);
-      setDrafts(Object.fromEntries(response.settings.map((setting) => [setting.key, setting.value || ""])));
+      setDrafts(nextDrafts);
+      setInitialDrafts(nextDrafts);
       setError("");
     } catch (err) {
       setError(String(err));
     }
   }
 
-  async function save(setting: AppSetting) {
-    const value = drafts[setting.key] || "";
-    if (setting.is_secret && !value.trim()) {
-      setError("Secret 字段为空时不会覆盖。需要更新请填写新值。");
+  async function saveGroup(group: string, rows: AppSetting[]) {
+    const changed = rows.filter((setting) => {
+      const value = drafts[setting.key] || "";
+      if (setting.is_secret) return Boolean(value.trim());
+      return value !== (initialDrafts[setting.key] || "");
+    });
+    if (!changed.length) {
+      setMessage(`${group} 没有需要保存的修改。`);
+      setError("");
       return;
     }
     try {
-      await api.saveSetting(setting.key, value, setting.is_secret);
-      setMessage(`${setting.key} 已保存并重载运行时配置。`);
+      for (const setting of changed) {
+        const value = drafts[setting.key] || "";
+        await api.saveSetting(setting.key, value, setting.is_secret);
+      }
+      setMessage(`${group} 已保存 ${changed.length} 项，并重载运行时配置。`);
       await refreshSettings();
     } catch (err) {
       setError(String(err));
@@ -1280,40 +1291,76 @@ function SettingsPage() {
 
   return (
     <section className="settings-workspace">
-      <section className="panel">
+      <section className="panel settings-panel">
         <div className="panel-title">
           <span>Settings</span>
           <button className="ghost" onClick={refreshSettings}>Refresh</button>
         </div>
         <p className="management-hint">
-          保存后立即重载后端运行时。Secret 只显示掩码；如需更新，请填写新值后保存。
+          保存后立即重载后端运行时。Secret 只显示掩码；如需更新，请填写新值，留空不会覆盖现有密钥。
         </p>
-        {groups.map(([group, rows]) => (
-          <div className="settings-group" key={group}>
-            <h2>{group}</h2>
+        <div className="settings-grid">
+          {groups.map(([group, rows]) => (
+          <section className="settings-card" key={group}>
+            <header>
+              <div>
+                <h2>{group}</h2>
+                <p>{settingGroupDescription(group)}</p>
+              </div>
+              <button className="primary compact" onClick={() => saveGroup(group, rows)}>Save {group}</button>
+            </header>
             {rows.map((setting) => (
-              <div className="setting-row" key={setting.key}>
-                <div>
+              <label className="setting-field" key={setting.key}>
+                <span className="setting-label">
                   <strong>{setting.label}</strong>
-                  <span>{setting.key} · {setting.source}{setting.has_value && setting.is_secret ? ` · ${setting.masked_value}` : ""}</span>
-                </div>
+                  <small>{settingSourceLabel(setting.source)}</small>
+                </span>
+                {setting.is_secret && setting.has_value && (
+                  <span className="masked-secret" aria-label={`${setting.label} is configured`}>
+                    {formatMaskedSecret(setting.masked_value)}
+                  </span>
+                )}
                 <input
                   className="input"
                   type={setting.is_secret ? "password" : "text"}
                   value={drafts[setting.key] || ""}
-                  placeholder={setting.is_secret && setting.has_value ? setting.masked_value : ""}
+                  placeholder={setting.is_secret ? (setting.has_value ? "输入新值以更新" : "未配置") : ""}
                   onChange={(event) => setDrafts({ ...drafts, [setting.key]: event.target.value })}
                 />
-                <button className="primary compact" disabled={!String(drafts[setting.key] || "").trim()} onClick={() => save(setting)}>Save</button>
-              </div>
+              </label>
             ))}
-          </div>
+          </section>
         ))}
+        </div>
         {message && <div className="notice">{message}</div>}
         {error && <div className="error">{error}</div>}
       </section>
     </section>
   );
+}
+
+function settingGroupDescription(group: string) {
+  const descriptions: Record<string, string> = {
+    LLM: "Normalize、query parser 和 answer 使用的对话模型配置。",
+    Embedding: "向量召回使用的 embedding 服务配置。",
+    Rerank: "候选结果精排模型和候选数量配置。",
+    Elasticsearch: "正式 topic card 索引和 BM25 检索后端。",
+    Sources: "外部内容源的登录凭据和请求环境。",
+    ASR: "视频/音频转写模型和运行设备。",
+  };
+  return descriptions[group] || "运行时配置。";
+}
+
+function settingSourceLabel(source: string) {
+  if (source === "database") return "Saved in app";
+  if (source === "environment") return "From environment";
+  if (source === "default") return "Default";
+  return source || "";
+}
+
+function formatMaskedSecret(maskedValue: string) {
+  const suffix = String(maskedValue || "").match(/([A-Za-z0-9_-]{4})$/)?.[1] || "";
+  return suffix ? `••••••••••••••••••••${suffix}` : "••••••••";
 }
 
 function AddJobsView({ jobs }: { jobs: AddJob[] }) {
@@ -1853,6 +1900,11 @@ function formatDate(value: string) {
   return value.slice(0, 10);
 }
 
+function formatDateTime(value: string) {
+  if (!value) return "no time";
+  return value.replace("T", " ").slice(0, 16);
+}
+
 function formatScore(value: unknown) {
   const number = Number(value || 0);
   return Number.isFinite(number) ? number.toFixed(3) : "-";
@@ -1952,6 +2004,12 @@ function loadLibrarySplitPercent() {
     return value;
   }
   return 67;
+}
+
+function loadTheme(): "light" | "dark" {
+  const stored = window.localStorage.getItem("pkb.theme");
+  if (stored === "light" || stored === "dark") return stored;
+  return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
 createRoot(document.getElementById("root")!).render(<App />);

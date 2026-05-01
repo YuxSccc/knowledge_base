@@ -579,8 +579,8 @@ SETTINGS_CATALOG: list[dict[str, Any]] = [
 
 def _mask_secret(value: str) -> str:
     if len(value) <= 8:
-        return "******"
-    return f"{value[:4]}...{value[-4:]}"
+        return "••••••••"
+    return f"••••••••••••••••••••{value[-4:]}"
 
 
 def _clean_string_list(values: list[str]) -> list[str]:
