@@ -37,10 +37,11 @@ There is no formal transcript/source-text fallback search path.
 - `visual_extraction.py` mixes local frame/OCR work, batch request construction,
   sync visual calls, and markdown rendering. Split local extraction from LLM
   visual interpretation.
-- `retrieval/search.py` is the next retrieval hotspot. ES document building,
-  indexing clients, embedding, and rerank clients have been split out, but
-  hybrid retrieval still combines query-to-ES mapping, BM25/vector merge,
-  rerank application, grouping, and answerability heuristics.
+- `retrieval/search.py` is now a thin orchestration layer. Query-to-ES mapping
+  lives in `retrieval/query_builder.py`; BM25/vector merge, rerank application,
+  grouping, and answerability heuristics live in `retrieval/ranking.py`.
+  Future ranking experiments should happen in those focused modules, not in the
+  service entrypoint.
 - `server.py` currently holds most web API routes in one factory. Split route
   groups by library, add, ask, settings, and pipeline status if the API grows.
 - Source ingestors still contain some source-specific workflow and metadata
@@ -57,8 +58,13 @@ There is no formal transcript/source-text fallback search path.
   enhancement document.
 - Split Elasticsearch retrieval into `personal_kb.retrieval` modules while
   keeping `personal_kb.elasticsearch` as a compatibility shim.
+- Split hybrid retrieval query construction and ranking/grouping helpers out
+  of `retrieval/search.py`.
 - Moved normalize prompt construction and text chunk/input selection into
   `personal_kb.normalization` without changing `NormalizationService` behavior.
+- Moved normalize OpenAI-compatible chat and Batch File HTTP calls into
+  `normalization/llm_client.py`; `NormalizationService` keeps compatibility
+  wrapper methods for existing tests and scripts.
 
 ## Suggested Next Refactors
 
@@ -67,14 +73,10 @@ There is no formal transcript/source-text fallback search path.
    - `normalization/batch.py`
    - `normalization/state.py`
    - `normalization/persistence.py`
-2. Split `retrieval/search.py` into:
-   - `retrieval/query_builder.py`
-   - `retrieval/hybrid_ranker.py`
-   - `retrieval/grouping.py`
-3. Split `visual_extraction.py` into:
+2. Split `visual_extraction.py` into:
    - `visual_local.py`
    - `visual_batch.py`
    - `visual_render.py`
-4. Add a batch dry-run command that reports staged requests, estimated prompt
+3. Add a batch dry-run command that reports staged requests, estimated prompt
    size, and blockers without submitting remote jobs.
-5. Add explicit prompt-size guards for stage2 merge before remote submission.
+4. Add explicit prompt-size guards for stage2 merge before remote submission.

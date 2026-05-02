@@ -7,13 +7,12 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-import httpx
-
 from .config import AppPaths, Settings
 from .db import Database
 from .note_adapter import canonicalize_model_note, is_v3_structured_note
 from .normalization import (
     BATCH_TOOL_DIR,
+    OpenAICompatibleLLMClient,
     PROMPT_PLACEHOLDER,
     STAGE1_TEXT,
     STAGE2_MERGE,
@@ -23,6 +22,15 @@ from .normalization import (
     sanitize_source_text_for_prompt,
     sha256_text,
     split_text,
+)
+from .normalization.artifacts import (
+    read_stage1_notes,
+    stage1_chunk_path,
+    stage1_dir,
+    stage1_manifest_path,
+    stage1_state,
+    write_ready_stage1_manifests,
+    write_stage1_manifest,
 )
 from .storage import item_paths, stable_id, write_json
 from .utils import utc_now_iso
@@ -41,6 +49,7 @@ class NormalizationService:
         self.settings = settings
         self.db = db
         self.visual = VideoVisualExtractionService(root=root, paths=paths, settings=settings, db=db)
+        self.llm_client = OpenAICompatibleLLMClient(settings=settings)
 
     def normalize_items(self, items: list[dict[str, Any]], *, use_batch: bool = False) -> list[dict[str, Any]]:
         self._validate_config()
@@ -1038,25 +1047,7 @@ class NormalizationService:
         return build_stage2_prompt(item=item, stage1_notes=stage1_notes, visual_state=visual_state)
 
     def _stage1_state(self, item: dict[str, Any]) -> dict[str, Any]:
-        item_id = str(item["item_id"])
-        manifest_path = self._stage1_manifest_path(item_id)
-        if not manifest_path.exists():
-            return {"ready": False, "status": "missing"}
-        try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
-            return {"ready": False, "status": "invalid_manifest"}
-        chunk_count = int(manifest.get("chunk_count") or 0)
-        if chunk_count < 1:
-            return {"ready": False, "status": "invalid_chunk_count"}
-        missing = [index for index in range(1, chunk_count + 1) if not self._stage1_chunk_path(item_id, index).exists()]
-        return {
-            "ready": not missing,
-            "status": "ready" if not missing else "missing_chunks",
-            "chunk_count": chunk_count,
-            "missing_chunks": missing,
-            "manifest": manifest,
-        }
+        return stage1_state(self.paths, str(item["item_id"]))
 
     def _visual_state(self, item: dict[str, Any]) -> dict[str, Any]:
         item_id = str(item["item_id"])
@@ -1130,55 +1121,28 @@ class NormalizationService:
         return split_text(text, normalize_chunk_chars=self.settings.normalize_chunk_chars)
 
     def _stage1_dir(self, item_id: str) -> Path:
-        return item_paths(self.paths, item_id).normalized_dir / "stage1_text"
+        return stage1_dir(self.paths, item_id)
 
     def _stage1_manifest_path(self, item_id: str) -> Path:
-        return self._stage1_dir(item_id) / "manifest.json"
+        return stage1_manifest_path(self.paths, item_id)
 
     def _stage1_chunk_path(self, item_id: str, index: int) -> Path:
-        return self._stage1_dir(item_id) / f"chunk_{index:04d}.md"
+        return stage1_chunk_path(self.paths, item_id, index)
 
     def _write_stage1_manifest(self, *, item_id: str, input_path: Path, input_hash: str, chunk_count: int) -> None:
-        write_json(
-            self._stage1_manifest_path(item_id),
-            {
-                "schema_version": 3,
-                "stage": STAGE1_TEXT,
-                "item_id": item_id,
-                "input_path": str(input_path),
-                "input_hash": input_hash,
-                "chunk_count": chunk_count,
-                "updated_at": utc_now_iso(),
-            },
+        write_stage1_manifest(
+            self.paths,
+            item_id=item_id,
+            input_path=input_path,
+            input_hash=input_hash,
+            chunk_count=chunk_count,
         )
 
     def _write_ready_stage1_manifests(self, batch_manifest: dict[str, Any]) -> None:
-        by_item: dict[str, list[dict[str, Any]]] = {}
-        for row in batch_manifest.get("items", []):
-            by_item.setdefault(str(row["item_id"]), []).append(row)
-        for item_id, rows in by_item.items():
-            manifest_path = self._stage1_manifest_path(item_id)
-            if not manifest_path.exists():
-                continue
-            try:
-                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            except json.JSONDecodeError:
-                continue
-            chunk_count = int(manifest.get("chunk_count") or len(rows))
-            if all(self._stage1_chunk_path(item_id, index).exists() for index in range(1, chunk_count + 1)):
-                manifest["status"] = "ready"
-                manifest["updated_at"] = utc_now_iso()
-                write_json(manifest_path, manifest)
+        write_ready_stage1_manifests(self.paths, batch_manifest)
 
     def _read_stage1_notes(self, item_id: str) -> list[dict[str, Any]]:
-        state = self._stage1_state({"item_id": item_id})
-        if not state["ready"]:
-            raise RuntimeError(f"stage1 text notes are not ready for {item_id}: {state.get('status')}")
-        notes: list[dict[str, Any]] = []
-        for index in range(1, int(state["chunk_count"]) + 1):
-            path = self._stage1_chunk_path(item_id, index)
-            notes.append({"chunk_index": index, "path": path, "content": path.read_text(encoding="utf-8")})
-        return notes
+        return read_stage1_notes(self.paths, item_id)
 
     def _iter_batch_output_payloads(self, file_id: str) -> list[dict[str, Any]]:
         text = self._download_file_text(file_id)
@@ -1229,94 +1193,25 @@ class NormalizationService:
         return content
 
     def _chat_completion(self, prompt_text: str, *, model: str) -> dict[str, Any]:
-        response = httpx.post(
-            f"{self._api_base_url()}/chat/completions",
-            headers={
-                "Authorization": f"Bearer {self.settings.llm_api_key}",
-                "Content-Type": "application/json",
-            },
-            json={
-                "model": model,
-                "messages": [{"role": "user", "content": prompt_text}],
-                "temperature": self.settings.llm_temperature,
-                "enable_thinking": False,
-            },
-            timeout=self.settings.llm_timeout_seconds,
-        )
-        response.raise_for_status()
-        payload = response.json()
-        logger.info(
-            "normalize completion model=%s id=%s usage=%s",
-            model,
-            payload.get("id"),
-            json.dumps(payload.get("usage", {}), ensure_ascii=False, sort_keys=True),
-        )
-        return payload
+        return dict(self.llm_client.chat_completion(prompt_text, model=model))
 
     def _normalize_input_path(self, item_id: str) -> Path:
         return normalize_input_path(self.paths, item_id)
 
     def _upload_batch_file(self, request_file: Path) -> str:
-        with request_file.open("rb") as handle:
-            response = httpx.post(
-                f"{self._api_base_url()}/files",
-                headers={"Authorization": f"Bearer {self.settings.llm_api_key}"},
-                data={"purpose": "batch"},
-                files={"file": (request_file.name, handle, "application/jsonl")},
-                timeout=self.settings.llm_timeout_seconds,
-            )
-        response.raise_for_status()
-        payload = response.json()
-        logger.info("normalize batch upload response=%s", json.dumps(payload, ensure_ascii=False))
-        return str(payload["id"])
+        return self.llm_client.upload_batch_file(request_file)
 
     def _create_batch(self, input_file_id: str) -> dict[str, Any]:
-        response = httpx.post(
-            f"{self._api_base_url()}/batches",
-            headers={
-                "Authorization": f"Bearer {self.settings.llm_api_key}",
-                "Content-Type": "application/json",
-            },
-            json={
-                "input_file_id": input_file_id,
-                "endpoint": "/v1/chat/completions",
-                "completion_window": self.settings.llm_batch_completion_window,
-            },
-            timeout=self.settings.llm_timeout_seconds,
-        )
-        response.raise_for_status()
-        payload = response.json()
-        logger.info("normalize batch create response=%s", json.dumps(payload, ensure_ascii=False))
-        return payload
+        return dict(self.llm_client.create_batch(input_file_id))
 
     def _get_batch(self, batch_id: str) -> dict[str, Any]:
-        response = httpx.get(
-            f"{self._api_base_url()}/batches/{batch_id}",
-            headers={"Authorization": f"Bearer {self.settings.llm_api_key}"},
-            timeout=self.settings.llm_timeout_seconds,
-        )
-        response.raise_for_status()
-        return response.json()
+        return dict(self.llm_client.get_batch(batch_id))
 
     def _download_file_text(self, file_id: str) -> str:
-        response = httpx.get(
-            f"{self._api_base_url()}/files/{file_id}/content",
-            headers={"Authorization": f"Bearer {self.settings.llm_api_key}"},
-            timeout=self.settings.llm_timeout_seconds,
-        )
-        response.raise_for_status()
-        return response.text
+        return self.llm_client.download_file_text(file_id)
 
     def _api_base_url(self) -> str:
-        base_url = self.settings.llm_base_url.rstrip("/")
-        if not base_url:
-            raise RuntimeError("KB_LLM_BASE_URL is not configured")
-        base_url = base_url.replace("://batch.dashscope.aliyuncs.com/", "://dashscope.aliyuncs.com/")
-        if base_url.endswith("/chat/completions"):
-            return base_url[: -len("/chat/completions")]
-        if base_url.endswith("/v1"):
-            return base_url
-        return f"{base_url}/v1"
+        return self.llm_client.api_base_url()
 
     def _batch_root(self) -> Path:
         root = self.paths.tool_cache_dir / BATCH_TOOL_DIR / "pending"
