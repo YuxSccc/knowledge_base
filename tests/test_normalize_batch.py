@@ -479,14 +479,54 @@ class NormalizeBatchTests(unittest.TestCase):
         batch_payload = {"id": "batch_pending_visual", "status": "in_progress", "request_counts": {"total": 1}}
         with (
             patch.object(self.service, "_get_batch", return_value=batch_payload),
-            patch.object(self.service, "_submit_batch_requests") as submit_mock,
+            patch.object(
+                self.service,
+                "_submit_batch_requests",
+                return_value=("batch_stage1", self.service._batch_root() / "batch_stage1.json"),
+            ) as submit_mock,
         ):
             results = self.service.normalize_items([item], use_batch=True)
 
         self.assertEqual(results[0]["status"], "submitted")
         self.assertEqual(results[0]["stage"], VISUAL_SELECT_STAGE)
         self.assertEqual(results[0]["reason"], "pending_batch")
-        submit_mock.assert_not_called()
+        submit_mock.assert_called_once()
+        self.assertEqual(submit_mock.call_args.kwargs["stage"], STAGE1_TEXT)
+        submitted_stages = [row.get("stage") for row in results if row.get("status") == "submitted"]
+        self.assertEqual(submitted_stages, [VISUAL_SELECT_STAGE, STAGE1_TEXT])
+
+    def test_pending_stage1_does_not_block_visual_submission(self) -> None:
+        item = self._create_item("item_pending_stage1", source_type="tencent_meeting_recording")
+        self._write_pending_manifest("batch_pending_stage1", [item], stage=STAGE1_TEXT)
+        visual_request = {
+            "custom_id": "item_pending_stage1::visual_select::0001",
+            "item_id": "item_pending_stage1",
+            "title": "测试条目",
+            "body": {"model": self.settings.visual_frame_selection_model, "messages": [{"role": "user", "content": "select"}]},
+            "prompt_meta": {},
+            "input_hash": "visual_hash",
+            "output_path": item_paths(self.paths, "item_pending_stage1").extracted_dir / "visual" / "frame_selection.json",
+        }
+        submit_calls: list[dict[str, object]] = []
+
+        def fake_submit(*, requests: list[dict[str, object]], stage: str, model: str) -> tuple[str, Path]:
+            submit_calls.append({"stage": stage, "model": model, "requests": requests})
+            return f"batch_{stage}", self.service._batch_root() / f"batch_{stage}.json"
+
+        with (
+            patch.object(self.service, "_get_batch", return_value={"id": "batch_pending_stage1", "status": "in_progress"}),
+            patch.object(
+                self.service,
+                "_visual_batch_state",
+                return_value={"ready": False, "stage": VISUAL_SELECT_STAGE, "status": "needs_selection", "requests": [visual_request]},
+            ),
+            patch.object(self.service, "_submit_batch_requests", side_effect=fake_submit),
+        ):
+            results = self.service.normalize_items([item], use_batch=True)
+
+        self.assertEqual([call["stage"] for call in submit_calls], [VISUAL_SELECT_STAGE])
+        submitted_stages = [row.get("stage") for row in results if row.get("status") == "submitted"]
+        self.assertEqual(submitted_stages, [STAGE1_TEXT, VISUAL_SELECT_STAGE])
 
     def test_stage1_error_does_not_create_ready_state_or_stage2(self) -> None:
         item = self._create_item("item_stage1_error")

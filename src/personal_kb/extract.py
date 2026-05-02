@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import logging
 import shutil
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 
@@ -54,27 +53,9 @@ class ExtractionService:
         items: list[dict[str, Any]],
         *,
         force: bool = False,
-        workers: int = 1,
         visual: bool = True,
     ) -> list[dict[str, Any]]:
-        if workers <= 1 or len(items) <= 1:
-            return [self.extract_item(item, force=force, visual=visual) for item in items]
-
-        results: list[dict[str, Any]] = []
-        with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-            futures = [
-                pool.submit(
-                    _extract_item_worker,
-                    root=str(self.root),
-                    item_id=str(item["item_id"]),
-                    force=force,
-                    visual=visual,
-                )
-                for item in items
-            ]
-            for future in as_completed(futures):
-                results.append(future.result())
-        return sorted(results, key=lambda row: str(row.get("item_id") or ""))
+        return [self.extract_item(item, force=force, visual=visual) for item in items]
 
     def extract_item(self, item: dict[str, Any], *, force: bool = False, visual: bool = True) -> dict[str, Any]:
         item_id = str(item["item_id"])
@@ -261,18 +242,3 @@ class ExtractionService:
         if extracted_dir.exists():
             shutil.rmtree(extracted_dir)
         extracted_dir.mkdir(parents=True, exist_ok=True)
-
-
-def _extract_item_worker(*, root: str, item_id: str, force: bool, visual: bool) -> dict[str, Any]:
-    root_path = Path(root)
-    paths = AppPaths.from_root(root_path)
-    db = Database(paths.meta_db)
-    try:
-        settings = Settings.from_env(root_path)
-        item = db.get_item(item_id)
-        if not item:
-            return {"item_id": item_id, "status": "failed", "error": "item not found"}
-        service = ExtractionService(root=root_path, paths=paths, settings=settings, db=db)
-        return service.extract_item(item, force=force, visual=visual)
-    finally:
-        db.close()

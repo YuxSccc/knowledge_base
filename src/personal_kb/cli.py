@@ -45,7 +45,6 @@ def build_parser() -> argparse.ArgumentParser:
     extract_parser = subparsers.add_parser("extract", help="Rebuild extracted artifacts from existing raw assets")
     extract_parser.add_argument("target", nargs="?", help="Item ID, URL, creator name, or omit for all items")
     extract_parser.add_argument("--force", action="store_true", help="Delete existing extracted artifacts and rebuild them")
-    extract_parser.add_argument("--workers", type=int, default=1, help="Parallel item workers; keep low for GPU ASR")
     extract_parser.add_argument("--no-visual", action="store_true", help="Skip local video frame/OCR artifact preparation")
 
     normalize_parser = subparsers.add_parser("normalize", help="Generate structured_note.json for items")
@@ -174,7 +173,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "extract":
         print(
             json.dumps(
-                app.extract(args.target, force=args.force, workers=args.workers, visual=not args.no_visual),
+                app.extract(args.target, force=args.force, visual=not args.no_visual),
                 ensure_ascii=False,
                 indent=2,
             )

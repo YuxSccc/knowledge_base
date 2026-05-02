@@ -204,8 +204,8 @@ class ElasticsearchTests(unittest.TestCase):
             try:
                 item = _seed(db, paths)
                 settings = _settings(root)
-                with patch("personal_kb.elasticsearch.ElasticsearchClient") as client_cls, patch(
-                    "personal_kb.elasticsearch.DashScopeEmbeddingClient"
+                with patch("personal_kb.retrieval.indexing.ElasticsearchClient") as client_cls, patch(
+                    "personal_kb.retrieval.indexing.DashScopeEmbeddingClient"
                 ) as embedding_cls:
                     client = client_cls.return_value
                     embedding_cls.return_value.embed_texts.return_value = [[0.1] * 1024, [0.2] * 1024]
@@ -229,8 +229,8 @@ class ElasticsearchTests(unittest.TestCase):
                 item = _seed(db, paths)
                 settings = _settings(root)
                 existing_docs = ElasticsearchDocumentBuilder(db=db).build(item)
-                with patch("personal_kb.elasticsearch.ElasticsearchClient") as client_cls, patch(
-                    "personal_kb.elasticsearch.DashScopeEmbeddingClient"
+                with patch("personal_kb.retrieval.indexing.ElasticsearchClient") as client_cls, patch(
+                    "personal_kb.retrieval.indexing.DashScopeEmbeddingClient"
                 ) as embedding_cls:
                     client = client_cls.return_value
                     client.get_item_documents.return_value = [
@@ -298,10 +298,10 @@ class ElasticsearchTests(unittest.TestCase):
                         ]
                     }
                 }
-                with patch("personal_kb.elasticsearch.RemoteOneShotQuerySchemaParser") as parser_cls, patch(
-                    "personal_kb.elasticsearch.ElasticsearchClient"
-                ) as client_cls, patch("personal_kb.elasticsearch.DashScopeEmbeddingClient") as embedding_cls, patch(
-                    "personal_kb.elasticsearch.DashScopeRerankClient"
+                with patch("personal_kb.retrieval.search.RemoteOneShotQuerySchemaParser") as parser_cls, patch(
+                    "personal_kb.retrieval.search.ElasticsearchClient"
+                ) as client_cls, patch("personal_kb.retrieval.search.DashScopeEmbeddingClient") as embedding_cls, patch(
+                    "personal_kb.retrieval.search.DashScopeRerankClient"
                 ) as rerank_cls:
                     parser_cls.return_value.parse.return_value = artifact
                     embedding_cls.return_value.embed_query.return_value = [0.1] * 1024
@@ -355,10 +355,10 @@ class ElasticsearchTests(unittest.TestCase):
                     },
                     to_dict=lambda: {},
                 )
-                with patch("personal_kb.elasticsearch.RemoteOneShotQuerySchemaParser") as parser_cls, patch(
-                    "personal_kb.elasticsearch.ElasticsearchClient"
-                ) as client_cls, patch("personal_kb.elasticsearch.DashScopeEmbeddingClient") as embedding_cls, patch(
-                    "personal_kb.elasticsearch.DashScopeRerankClient"
+                with patch("personal_kb.retrieval.search.RemoteOneShotQuerySchemaParser") as parser_cls, patch(
+                    "personal_kb.retrieval.search.ElasticsearchClient"
+                ) as client_cls, patch("personal_kb.retrieval.search.DashScopeEmbeddingClient") as embedding_cls, patch(
+                    "personal_kb.retrieval.search.DashScopeRerankClient"
                 ) as rerank_cls:
                     parser_cls.return_value.parse.return_value = artifact
                     embedding_cls.return_value.embed_query.return_value = [0.1] * 1024
@@ -397,10 +397,10 @@ class ElasticsearchTests(unittest.TestCase):
                     catalog={},
                     to_dict=lambda: {},
                 )
-                with patch("personal_kb.elasticsearch.RemoteOneShotQuerySchemaParser") as parser_cls, patch(
-                    "personal_kb.elasticsearch.ElasticsearchClient"
-                ) as client_cls, patch("personal_kb.elasticsearch.DashScopeEmbeddingClient") as embedding_cls, patch(
-                    "personal_kb.elasticsearch.DashScopeRerankClient"
+                with patch("personal_kb.retrieval.search.RemoteOneShotQuerySchemaParser") as parser_cls, patch(
+                    "personal_kb.retrieval.search.ElasticsearchClient"
+                ) as client_cls, patch("personal_kb.retrieval.search.DashScopeEmbeddingClient") as embedding_cls, patch(
+                    "personal_kb.retrieval.search.DashScopeRerankClient"
                 ) as rerank_cls:
                     parser_cls.return_value.parse.return_value = artifact
                     embedding_cls.return_value.embed_query.return_value = [0.1] * 1024
@@ -541,10 +541,10 @@ class ElasticsearchTests(unittest.TestCase):
                         ],
                     }
                 }
-                with patch("personal_kb.elasticsearch.RemoteOneShotQuerySchemaParser") as parser_cls, patch(
-                    "personal_kb.elasticsearch.ElasticsearchClient"
-                ) as client_cls, patch("personal_kb.elasticsearch.DashScopeEmbeddingClient") as embedding_cls, patch(
-                    "personal_kb.elasticsearch.DashScopeRerankClient"
+                with patch("personal_kb.retrieval.search.RemoteOneShotQuerySchemaParser") as parser_cls, patch(
+                    "personal_kb.retrieval.search.ElasticsearchClient"
+                ) as client_cls, patch("personal_kb.retrieval.search.DashScopeEmbeddingClient") as embedding_cls, patch(
+                    "personal_kb.retrieval.search.DashScopeRerankClient"
                 ) as rerank_cls:
                     parser_cls.return_value.parse.return_value = artifact
                     embedding_cls.return_value.embed_query.return_value = [0.1] * 1024
@@ -580,10 +580,10 @@ class ElasticsearchTests(unittest.TestCase):
                     catalog={},
                     to_dict=lambda: {},
                 )
-                with patch("personal_kb.elasticsearch.RemoteOneShotQuerySchemaParser") as parser_cls, patch(
-                    "personal_kb.elasticsearch.ElasticsearchClient"
-                ) as client_cls, patch("personal_kb.elasticsearch.DashScopeEmbeddingClient") as embedding_cls, patch(
-                    "personal_kb.elasticsearch.DashScopeRerankClient"
+                with patch("personal_kb.retrieval.search.RemoteOneShotQuerySchemaParser") as parser_cls, patch(
+                    "personal_kb.retrieval.search.ElasticsearchClient"
+                ) as client_cls, patch("personal_kb.retrieval.search.DashScopeEmbeddingClient") as embedding_cls, patch(
+                    "personal_kb.retrieval.search.DashScopeRerankClient"
                 ) as rerank_cls:
                     parser_cls.return_value.parse.return_value = artifact
                     embedding_cls.return_value.embed_query.return_value = [0.1] * 1024

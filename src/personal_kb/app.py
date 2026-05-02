@@ -242,13 +242,13 @@ class KnowledgeBaseApp:
             self._ensure_export_assets(item)
         return self.normalizer.normalize_items(items, use_batch=use_batch)
 
-    def extract(self, target: str | None = None, *, force: bool = False, workers: int = 1, visual: bool = True) -> list[dict[str, Any]]:
+    def extract(self, target: str | None = None, *, force: bool = False, visual: bool = True) -> list[dict[str, Any]]:
         items = self._resolve_items(target)
         if not items:
             if target is None:
                 return []
             raise ValueError(f"no ingested items found for target: {target}")
-        return self.extractor.extract_items(items, force=force, workers=workers, visual=visual)
+        return self.extractor.extract_items(items, force=force, visual=visual)
 
     def delete_note(self, target: str | None = None) -> dict[str, Any]:
         items = self._resolve_items(target)

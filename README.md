@@ -187,12 +187,6 @@ Web Console 的 Add 页面支持保存预设。适合 B站空间页、知识星�
 ./kb extract --force
 ```
 
-并行执行：
-
-```bash
-./kb extract --workers 2
-```
-
 说明：
 
 - `--force` 会删除旧 `extracted/` 并清理对应 normalized note，避免后续 normalize 因旧 note 跳过。
@@ -200,7 +194,7 @@ Web Console 的 Add 页面支持保存预设。适合 B站空间页、知识星�
 - Bilibili 新导入默认保存 `raw_video`；历史条目如果只有 `raw_audio`，可用 `python scripts/backfill_bilibili_raw_video.py` 补齐视频原件。该脚本不会删除音频或 transcript。
 - PDF 图片候选按 `min(100, 页数 * 3)` 保留；超过上限时按固定种子抽样，避免 artifact 数量失控。
 - `extract` 不做 qwen 选图/识图；这些仍由 `normalize --batch` 的 visual stages 处理。
-- GPU ASR 不建议把 `--workers` 设太高，通常 `1-2` 更稳。
+- `extract` 按 item 串行执行。`ffmpeg` 抽帧和 OCR 内部已经会占用多核，并行多个 item 容易让 CPU、磁盘和 GPU 资源失控。
 
 ## Normalize
 

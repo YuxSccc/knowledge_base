@@ -12,6 +12,9 @@ Normalize V3 is the current standard normalize pipeline.
 
 Only the final V3 note is written to `normalized_notes` as `succeeded`. Stage outputs are tracked in `normalize_stage_runs`.
 
+Video visual extraction details are documented in
+[`visual_enhanced_normalize.md`](visual_enhanced_normalize.md).
+
 ## Topic Card Semantics
 
 `topic_cards` remain the only formal retrieval unit.

@@ -1,0 +1,203 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from .text_chunks import sha256_text
+from .types import STAGE1_TEXT, STAGE2_MERGE
+
+
+def build_stage1_prompt(
+    *,
+    item: dict[str, Any],
+    input_path: Path,
+    chunk_text: str,
+    chunk_index: int,
+    chunk_count: int,
+) -> tuple[str, dict[str, Any]]:
+    prompt = f"""你是个人投研知识库的 normalize 第一阶段抽取器。
+
+只基于本 chunk 原文整理，不要补充行业常识，不要改写为比原文更确定的结论。
+如果原文含糊、ASR 疑似听错或实体不确定，必须写入 Uncertain，不要猜测实体。
+本阶段输出只是给第二阶段合并使用，不是最终用户文档。
+
+Item metadata:
+- item_id: {item.get('item_id')}
+- title: {item.get('title') or ''}
+- creator: {item.get('creator_name') or ''}
+- source_type: {item.get('source_type') or ''}
+- published_at: {item.get('source_published_at') or ''}
+- input_path: {input_path}
+- chunk: {chunk_index}/{chunk_count}
+
+输出 Markdown，必须使用以下结构：
+
+# Stage1 Chunk Note
+
+## Chunk Summary
+用 4-8 句概括本 chunk 的核心内容。
+
+## Candidate Topic Notes
+
+### Topic:
+Types:
+Time Horizon:
+Canonical Terms:
+Surface Terms:
+Instruments:
+Entities:
+
+Summary:
+100-180 字，只写本 chunk 能支持的内容。
+
+Details:
+- 每条 detail 必须自包含，尽量保留关键数字、条件、时间和作者措辞强度。
+- 不要把外部常识或合理推断写成原文事实。
+- Canonical Terms / Surface Terms 只写高置信度、用户可能检索的词。
+- 对明显 ASR 错词，能高置信度纠正就只写纠正后的词；不能高置信度纠正就不要写入 Terms，可放到 Uncertain。
+
+Potential Tables:
+仅当原文有同类、同单位、适合研报式对比的 3 行以上结构化数据时写 Markdown 表格；否则写 None.
+
+Uncertain:
+- ASR/实体/数字不确定处。
+
+## Source Chunk
+{chunk_text}
+"""
+    meta = {
+        "prompt_source": "normalize_v3_stage1",
+        "stage": STAGE1_TEXT,
+        "prompt_chars": len(prompt),
+        "prompt_sha256": sha256_text(prompt),
+        "input_path": str(input_path),
+        "chunk_index": chunk_index,
+        "chunk_count": chunk_count,
+        "chunk_chars": len(chunk_text),
+    }
+    return prompt, meta
+
+
+def build_stage2_prompt(
+    *,
+    item: dict[str, Any],
+    stage1_notes: list[dict[str, Any]],
+    visual_state: dict[str, Any],
+) -> tuple[str, dict[str, Any]]:
+    chunk_notes_text = "\n\n".join(
+        f"<!-- chunk {row.get('chunk_index')} -->\n{str(row.get('content') or '').strip()}"
+        for row in stage1_notes
+    )
+    visual_notes_text = str(visual_state.get("content") or "").strip()
+    visual_section = (
+        "无视频视觉补充。"
+        if not visual_notes_text
+        else "以下是视频截图视觉识别得到的补充证据。它可能包含表格、图表、幻灯片或屏幕文字。只在它能增强或校正文本文档时使用；不要输出 frame id、图片路径或 token/cost。\n\n"
+        + visual_notes_text
+    )
+    prompt = f"""你是个人投研知识库的 normalize 第二阶段合并器。
+
+任务：把第一阶段 chunk notes 和可选视觉识别证据合并成最终用户可读、可索引的 Normalize V3 Markdown。
+
+硬性约束：
+- 只使用输入中的信息，不要补充行业常识，不要把合理推断写成原文观点。
+- 如果信息来自视觉识别，必须先和文本主线相容；不相容或不确定时写入 quality_flags，不要强行合并。
+- topic card 的 Summary 是索引、embedding、rerank、ask answer 的主内容，控制在 100-220 个中文字符左右，必须信息密度高。
+- Details 是用户点开 evidence 后阅读的细节，可以比 Summary 详细，但必须可追溯到输入。
+- Tables 只放正规研报里也能成立的表格：同类项目、同单位或同一维度对比、通常 3 行以上。不要把零散事实硬塞进表格。
+- Types 字段只能从允许枚举中选择，不能新增自创标签；策略更新/调仓/组合计划应归入 overview、viewpoint、prediction、watch 或 risk。
+- Canonical Terms 必须是稳定、简洁的规范词，可以是中文、英文、缩写或原文常用表达。
+- 不要把两种语言合并成“中文（English）”或“English（中文）”这类括号项；如果两种表达都有检索价值，分别写成两个独立 term。
+- Canonical Terms / Surface Terms 只写高置信度、用户可能检索的词；不要写 ASR 错词、疑似实体、纠错说明或低置信度猜测。
+- 对明显 ASR 错词，能高置信度纠正就直接使用纠正后的词；不能高置信度纠正就不要放入 Terms，可写入 Quality Flags 或正文说明。
+- 不要输出 Visual Source Notes、frame id、图片路径、token、cost 或调试信息。
+
+必须严格输出以下 Markdown 模板，本地 parser 只接受这些标题和字段：
+
+# Normalized Note
+
+Schema Version: 3
+Canonical Title:
+Source Shape:
+Coverage Density:
+Time Sensitivity:
+
+## Doc Description
+
+一段话说明这份内容是什么、覆盖哪些主线。
+
+## Doc Summary
+
+比单个 card 更高层的整体摘要，覆盖主要结论、计划、风险和观察项。
+
+## Primary Topics
+- ...
+
+## Secondary Topics
+- ...
+
+## Canonical Terms
+- ...
+
+## Surface Terms
+- ...
+
+## Topic Cards
+
+### Topic:
+Types:
+Time Horizon:
+Canonical Terms:
+Surface Terms:
+Instruments:
+Entities:
+Evidence Refs:
+Quality Flags:
+
+Summary:
+100-220 字摘要。
+
+Details:
+- 自包含细节。
+
+Tables:
+None.
+
+如需表格，Tables 写法：
+#### 表格标题
+| 列1 | 列2 |
+| --- | --- |
+| ... | ... |
+
+允许枚举：
+- Source Shape: deep_dive, roundup, meeting, lecture, news_reaction, mixed, unknown
+- Coverage Density: deep, broad, balanced, shallow, unknown
+- Time Sensitivity: high, medium, low, unknown
+- Types: overview, viewpoint, prediction, risk, watch, method, knowledge, fact
+Types 只能使用上述 8 个值。不确定时留空或使用 overview。
+
+Item metadata:
+- item_id: {item.get('item_id')}
+- title: {item.get('title') or ''}
+- creator: {item.get('creator_name') or ''}
+- source_type: {item.get('source_type') or ''}
+- published_at: {item.get('source_published_at') or ''}
+- source_url: {item.get('source_url') or ''}
+
+## Stage1 Text Notes
+{chunk_notes_text}
+
+## Visual Evidence Notes
+{visual_section}
+"""
+    meta = {
+        "prompt_source": "normalize_v3_stage2_merge",
+        "stage": STAGE2_MERGE,
+        "prompt_chars": len(prompt),
+        "prompt_sha256": sha256_text(prompt),
+        "stage1_chunks": len(stage1_notes),
+        "visual_status": visual_state.get("status"),
+        "visual_notes_path": visual_state.get("path"),
+        "visual_chars": len(visual_notes_text),
+    }
+    return prompt, meta
