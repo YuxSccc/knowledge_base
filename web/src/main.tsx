@@ -423,32 +423,33 @@ function App() {
   return (
     <main className="shell">
       <header className="topbar">
-        <div className="brand-lockup">
-          <div className="brand-mark" aria-hidden="true">K</div>
+        <div className="brand-lockup" aria-label="Personal KB">
+          <div className="brand-mark" aria-hidden="true">KB</div>
           <div>
-            <p className="eyebrow">Personal Investment KB</p>
-            <h1>Knowledge Console</h1>
+            <h1>Personal KB</h1>
+            <p className="eyebrow">Research workspace</p>
           </div>
         </div>
-        <nav className="nav">
-          <button className={page === "ask" ? "active" : ""} onClick={() => navigatePage("ask")}>Ask</button>
-          <button className={page === "library" ? "active" : ""} onClick={() => navigatePage("library")}>Library</button>
-          <button className={page === "add" ? "active" : ""} onClick={() => navigatePage("add")}>Add</button>
-          <button className={page === "series" ? "active" : ""} onClick={() => navigatePage("series")}>Series</button>
-          <button className={page === "settings" ? "active" : ""} onClick={() => navigatePage("settings")}>Settings</button>
-        </nav>
-        <div className="top-actions">
+        <div className="top-chrome">
+          <nav className="nav">
+            <button className={page === "ask" ? "active" : ""} onClick={() => navigatePage("ask")}>Ask</button>
+            <button className={page === "library" ? "active" : ""} onClick={() => navigatePage("library")}>Library</button>
+            <button className={page === "add" ? "active" : ""} onClick={() => navigatePage("add")}>Add</button>
+            <button className={page === "series" ? "active" : ""} onClick={() => navigatePage("series")}>Series</button>
+            <button className={page === "settings" ? "active" : ""} onClick={() => navigatePage("settings")}>Settings</button>
+          </nav>
           <button
             className="theme-toggle"
             onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
             title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
           >
+            <span aria-hidden="true" />
             {theme === "dark" ? "Light" : "Dark"}
           </button>
-          <div className="top-stats">
-            <Metric label="Items" value={String(items.length)} />
-            <Metric label="Cards" value={String(items.reduce((sum, item) => sum + item.topic_card_count, 0))} />
-          </div>
+        </div>
+        <div className="top-meta" aria-label="Library stats">
+          <span>{items.length} items</span>
+          <span>{items.reduce((sum, item) => sum + item.topic_card_count, 0)} cards</span>
         </div>
       </header>
 
@@ -534,20 +535,18 @@ function AskPage(props: {
         <section className="panel ask-panel">
           <div className="panel-title">
             <span>Ask</span>
-            <span className="subtle">answer + citations + retrieval debug</span>
           </div>
           <textarea className="query-box" value={props.query} onChange={(event) => props.setQuery(event.target.value)} />
           <div className="ask-actions">
-            <label className="inline-control">最多参考文档数
+            <label className="inline-control">References
               <input type="number" min={1} max={12} value={props.limit} onChange={(event) => props.setLimit(Number(event.target.value))} />
-              <span className="field-hint">控制最终答案最多参考多少个 item，不是搜索候选数量。</span>
             </label>
             <button className="primary" disabled={props.loadingAsk || !props.query.trim()} onClick={props.runAsk}>
               {props.loadingAsk ? "Running..." : "Ask"}
             </button>
           </div>
           {props.askError && <div className="error">{props.askError}</div>}
-          {props.askResult ? <AnswerView result={props.askResult} /> : <EmptyState text="输入问题后运行 Ask。回答会以 Markdown 渲染，引用和召回细节在右侧查看。" />}
+          {props.askResult ? <AnswerView result={props.askResult} /> : <EmptyState text="Ask a question to start." />}
         </section>
 
         <section className="panel detail-panel embedded">
@@ -560,7 +559,7 @@ function AskPage(props: {
           {props.selectedItem ? (
             <ItemDetailView detail={props.selectedItem} selectedCardIndex={props.selectedCardIndex} />
           ) : (
-            <EmptyState text="点击右侧 evidence card，这里会打开对应 item 并定位到 card。" />
+            <EmptyState text="Select evidence to open a note." />
           )}
         </section>
       </section>
@@ -574,7 +573,7 @@ function AskPage(props: {
         {props.askResult ? (
           <DebugView result={props.askResult} tab={props.debugTab} onOpenCitation={props.onOpenCitation} />
         ) : (
-          <EmptyState text="运行 Ask 后，这里会显示按 item 分组的证据、BM25/vector/rerank 结果和 parser schema。" />
+          <EmptyState text="No evidence yet." />
         )}
       </section>
     </section>
@@ -843,15 +842,13 @@ function AddPage({ refreshItems }: { refreshItems: () => void }) {
         <section className="panel add-panel">
           <div className="panel-title">
             <span>Add Source</span>
-            <span className="subtle">Add → Normalize → Series → Index</span>
           </div>
           <div className="add-target-header">
-            <label className="inline-control">批量数量
+            <label className="inline-control">Inputs
               <select value={targetCount} onChange={(event) => resizeTargets(Number(event.target.value))}>
                 {Array.from({ length: 10 }, (_, index) => index + 1).map((count) => <option key={count} value={count}>{count}</option>)}
               </select>
             </label>
-            <span className="subtle">空输入会跳过；腾讯会议 curl 请单独放一个输入框。</span>
           </div>
           <div className="target-stack">
             {Array.from({ length: targetCount }, (_, index) => (
@@ -868,7 +865,7 @@ function AddPage({ refreshItems }: { refreshItems: () => void }) {
           </div>
           <div className="ask-actions">
             <button className="primary" disabled={Boolean(activeJob) || !targets.some((value) => value.trim())} onClick={() => submit()}>
-              {activeJob ? "Pipeline running..." : "Add + Normalize + Index"}
+              {activeJob ? "Adding..." : "Add"}
             </button>
           </div>
           {error && <div className="error">{error}</div>}
@@ -886,7 +883,7 @@ function AddPage({ refreshItems }: { refreshItems: () => void }) {
             }}>添加预设</button>
           </div>
           <div className="preset-strip">
-            {presets.length === 0 && <span className="preset-empty">还没有预设。适合保存 B站空间页、知识星球 group 等稳定来源。</span>}
+            {presets.length === 0 && <span className="preset-empty">暂无预设</span>}
             {presets.map((preset) => (
               <button className="preset-chip" key={preset.preset_id} onClick={() => runPreset(preset)} title={preset.target}>
                 <span>{preset.label}</span>
@@ -950,16 +947,6 @@ function AddPage({ refreshItems }: { refreshItems: () => void }) {
           />
         )}
       </div>
-      <section className="panel source-guide">
-        <div className="panel-title"><span>Supported inputs</span></div>
-        <div className="guide-grid">
-          <Guide title="Bilibili" text="单视频 URL 或作者空间页。需要登录时先用 CLI login-bilibili。" />
-          <Guide title="小红书回放" text="粘贴直播回放分享链接。页面不会把这类临时分享链接当作稳定 source link 展示。" />
-          <Guide title="腾讯会议" text="从 Chrome Network 复制 Copy as cURL (bash)，整段粘贴到左侧。" />
-          <Guide title="知识星球" text="粘贴已支持 group URL。token 和 user-agent 仍通过环境变量配置。" />
-          <Guide title="本地文档" text="粘贴 pdf/md/txt 文件路径或目录路径。" />
-        </div>
-      </section>
     </section>
   );
 }
@@ -1074,7 +1061,7 @@ function SeriesPage({ refreshItems }: { refreshItems: () => void }) {
         creators: payload.creators,
         source_types: payload.source_types
       });
-      setMessage("Series 已保存。query parser 会在下一次查询时使用新 catalog。");
+      setMessage("Series 已保存。");
       await refreshSeries();
     } catch (err) {
       setError(String(err));
@@ -1095,7 +1082,7 @@ function SeriesPage({ refreshItems }: { refreshItems: () => void }) {
     try {
       const response = await api.classifyAllSeries();
       const updated = response.results.filter((row) => row.status === "updated").length;
-      setMessage(`重扫完成：${updated} 个 item 更新。需要重新 index 才能让 ES filter 生效。`);
+      setMessage(`重扫完成：${updated} 个 item 更新。`);
       await refreshItems();
     } catch (err) {
       setError(String(err));
@@ -1109,15 +1096,12 @@ function SeriesPage({ refreshItems }: { refreshItems: () => void }) {
           <span>Series</span>
           <button className="ghost" onClick={newSeries}>New Series</button>
         </div>
-        <p className="management-hint">
-          Series 是用户定义的栏目/合集。Query description 给 query parser 看；Classifier description 给未来 LLM classifier 看。
-        </p>
         <div className="series-list">
           {series.map((row) => (
             <button key={seriesId(row)} className={`series-row ${seriesId(row) === selectedId ? "active" : ""}`} onClick={() => selectSeries(row)}>
               <strong>{row.name}</strong>
               <span>{seriesId(row)} · {(row.source_types || []).join(", ") || "all sources"}</span>
-              <small>{row.description || row.query_description || "No query description"}</small>
+              <small>{row.description || row.query_description || "No description"}</small>
             </button>
           ))}
         </div>
@@ -1143,11 +1127,11 @@ function SeriesPage({ refreshItems }: { refreshItems: () => void }) {
               <option value="0">Disabled</option>
             </select>
           </label>
-          <label className="wide">Query description
+          <label className="wide">Search description
             <textarea className="modal-textarea" value={draft.query_description || draft.description || ""} onChange={(event) => setDraft({ ...draft, query_description: event.target.value, description: event.target.value })} />
           </label>
-          <label className="wide">Classifier description
-            <textarea className="modal-textarea" value={draft.classifier_description || ""} onChange={(event) => setDraft({ ...draft, classifier_description: event.target.value })} placeholder="描述这个系列的稳定特征，例如更新时间、标题模式、作者范围、来源类型和内容形态。" />
+          <label className="wide">Classification clues
+            <textarea className="modal-textarea" value={draft.classifier_description || ""} onChange={(event) => setDraft({ ...draft, classifier_description: event.target.value })} />
           </label>
           <label>Creators, one per line
             <textarea className="small-textarea" value={(draft.creators || []).join("\n")} onChange={(event) => setDraft({ ...draft, creators: splitLines(event.target.value) })} />
@@ -1210,11 +1194,11 @@ function SeriesDialog(props: {
               <option value="0">Disabled</option>
             </select>
           </label>
-          <label className="wide">Query description
+          <label className="wide">Search description
             <textarea className="modal-textarea" value={draft.query_description || draft.description || ""} onChange={(event) => props.setDraft({ ...draft, query_description: event.target.value, description: event.target.value })} />
           </label>
-          <label className="wide">Classifier description
-            <textarea className="modal-textarea" value={draft.classifier_description || ""} onChange={(event) => props.setDraft({ ...draft, classifier_description: event.target.value })} placeholder="描述这个系列的稳定特征，例如更新时间、标题模式、作者范围、来源类型和内容形态。" />
+          <label className="wide">Classification clues
+            <textarea className="modal-textarea" value={draft.classifier_description || ""} onChange={(event) => props.setDraft({ ...draft, classifier_description: event.target.value })} />
           </label>
           <label>Creators, one per line
             <textarea className="small-textarea" value={(draft.creators || []).join("\n")} onChange={(event) => props.setDraft({ ...draft, creators: splitLines(event.target.value) })} />
@@ -1296,16 +1280,12 @@ function SettingsPage() {
           <span>Settings</span>
           <button className="ghost" onClick={refreshSettings}>Refresh</button>
         </div>
-        <p className="management-hint">
-          保存后立即重载后端运行时。Secret 只显示掩码；如需更新，请填写新值，留空不会覆盖现有密钥。
-        </p>
         <div className="settings-grid">
           {groups.map(([group, rows]) => (
           <section className="settings-card" key={group}>
             <header>
               <div>
                 <h2>{group}</h2>
-                <p>{settingGroupDescription(group)}</p>
               </div>
               <button className="primary compact" onClick={() => saveGroup(group, rows)}>Save {group}</button>
             </header>
@@ -1313,7 +1293,6 @@ function SettingsPage() {
               <label className="setting-field" key={setting.key}>
                 <span className="setting-label">
                   <strong>{setting.label}</strong>
-                  <small>{settingSourceLabel(setting.source)}</small>
                 </span>
                 {setting.is_secret && setting.has_value && (
                   <span className="masked-secret" aria-label={`${setting.label} is configured`}>
@@ -1339,25 +1318,6 @@ function SettingsPage() {
   );
 }
 
-function settingGroupDescription(group: string) {
-  const descriptions: Record<string, string> = {
-    LLM: "Normalize、query parser 和 answer 使用的对话模型配置。",
-    Embedding: "向量召回使用的 embedding 服务配置。",
-    Rerank: "候选结果精排模型和候选数量配置。",
-    Elasticsearch: "正式 topic card 索引和 BM25 检索后端。",
-    Sources: "外部内容源的登录凭据和请求环境。",
-    ASR: "视频/音频转写模型和运行设备。",
-  };
-  return descriptions[group] || "运行时配置。";
-}
-
-function settingSourceLabel(source: string) {
-  if (source === "database") return "Saved in app";
-  if (source === "environment") return "From environment";
-  if (source === "default") return "Default";
-  return source || "";
-}
-
 function formatMaskedSecret(maskedValue: string) {
   const suffix = String(maskedValue || "").match(/([A-Za-z0-9_-]{4})$/)?.[1] || "";
   return suffix ? `••••••••••••••••••••${suffix}` : "••••••••";
@@ -1365,7 +1325,7 @@ function formatMaskedSecret(maskedValue: string) {
 
 function AddJobsView({ jobs }: { jobs: AddJob[] }) {
   if (!jobs.length) {
-    return <EmptyState text="还没有 add pipeline 任务。提交后这里会显示 add、normalize、series、index 的进度和日志。" />;
+    return <EmptyState text="暂无任务" />;
   }
   return (
     <div className="job-list">
@@ -1399,14 +1359,6 @@ function AddJobsView({ jobs }: { jobs: AddJob[] }) {
       ))}
     </div>
   );
-}
-
-function Metric({ label, value }: { label: string; value: string }) {
-  return <div className="metric"><strong>{value}</strong><span>{label}</span></div>;
-}
-
-function Guide({ title, text }: { title: string; text: string }) {
-  return <article className="guide-card"><h3>{title}</h3><p>{text}</p></article>;
 }
 
 function Badge({ children, tone }: { children: React.ReactNode; tone?: "good" | "warn" }) {
@@ -1570,18 +1522,12 @@ function ItemDetailView({ detail, selectedCardIndex }: { detail: ItemDetail; sel
       {detail.visual_enhanced_report && note.schema_version !== 3 && (
         <VisualEnhancedPanel
           report={detail.visual_enhanced_report}
-          sourceNotes={detail.visual_source_notes}
           cost={detail.visual_enhanced_cost}
         />
       )}
-      <details className="raw-json">
-        <summary>Raw normalized JSON</summary>
-        <JsonBlock data={note} />
-      </details>
-      {(detail.normalize_stage_runs?.length || detail.visual_source_notes || detail.visual_enhanced_cost) && (
+      {(detail.normalize_stage_runs?.length || detail.visual_enhanced_cost) && (
         <NormalizeDiagnosticsPanel
           stageRuns={detail.normalize_stage_runs || []}
-          sourceNotes={detail.visual_source_notes}
           visualCost={detail.visual_enhanced_cost}
         />
       )}
@@ -1589,7 +1535,7 @@ function ItemDetailView({ detail, selectedCardIndex }: { detail: ItemDetail; sel
   );
 }
 
-function VisualEnhancedPanel({ report, sourceNotes, cost }: { report: string; sourceNotes: string | null; cost: VisualEnhancedCost | null }) {
+function VisualEnhancedPanel({ report, cost }: { report: string; cost: VisualEnhancedCost | null }) {
   return (
     <details className="visual-enhanced-panel">
       <summary>
@@ -1599,15 +1545,10 @@ function VisualEnhancedPanel({ report, sourceNotes, cost }: { report: string; so
       <div className="markdown-body visual-report-markdown">
         <MarkdownContent>{report}</MarkdownContent>
       </div>
-      {(sourceNotes || cost) && (
+      {cost && (
         <details className="visual-source-notes">
-          <summary>Internal diagnostics</summary>
-          {cost && <VisualCostSummary cost={cost} />}
-          {sourceNotes && (
-            <div className="markdown-body">
-              <MarkdownContent>{sourceNotes}</MarkdownContent>
-            </div>
-          )}
+          <summary>Token usage</summary>
+          <VisualCostSummary cost={cost} />
         </details>
       )}
     </details>
@@ -1616,23 +1557,16 @@ function VisualEnhancedPanel({ report, sourceNotes, cost }: { report: string; so
 
 function NormalizeDiagnosticsPanel({
   stageRuns,
-  sourceNotes,
   visualCost,
 }: {
   stageRuns: NormalizeStageRun[];
-  sourceNotes: string | null;
   visualCost: VisualEnhancedCost | null;
 }) {
   return (
     <details className="visual-source-notes visual-diagnostics-panel">
-      <summary>Diagnostics / token usage</summary>
+      <summary>Token usage</summary>
       {!!stageRuns.length && <NormalizeStageRunSummary runs={stageRuns} />}
       {visualCost && <VisualCostSummary cost={visualCost} />}
-      {sourceNotes && (
-        <div className="markdown-body">
-          <MarkdownContent>{sourceNotes}</MarkdownContent>
-        </div>
-      )}
     </details>
   );
 }

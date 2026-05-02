@@ -123,6 +123,62 @@ class VideoVisualExtractionService:
         )
         return {"status": "succeeded", "vision_notes_path": str(notes_path), "cached": False}
 
+    def ensure_ocr_artifacts(self, item: dict[str, Any], *, force: bool = False) -> dict[str, Any]:
+        """Prepare local visual extraction artifacts without calling any LLM.
+
+        This is the raw->extracted phase for video visuals: scene frame
+        extraction plus OCR. Frame selection and visual recognition remain
+        normalize stages so they can run through batch file requests.
+        """
+        item_id = str(item["item_id"])
+        if not self.settings.visual_enabled:
+            return {"status": "skipped_disabled", "item_id": item_id}
+        if str(item.get("source_type") or "") not in VIDEO_SOURCE_TYPES:
+            return {"status": "skipped_no_video", "item_id": item_id}
+        video_path = self._raw_video_path(item_id)
+        if video_path is None:
+            return {"status": "skipped_no_raw_video", "item_id": item_id}
+
+        visual_dir = item_paths(self.paths, item_id).extracted_dir / "visual"
+        visual_dir.mkdir(parents=True, exist_ok=True)
+        was_cached = not force and self._is_cache_current(video_path=video_path, visual_dir=visual_dir) and (visual_dir / "ocr.json").exists()
+        if force:
+            for stale_name in [
+                "scene_frames_manifest.json",
+                "ocr.json",
+                "frame_selection.json",
+                "vision_notes.json",
+                "vision_notes.md",
+                "visual_cost.json",
+                "frame_selection_shards_manifest.json",
+                "vision_recognition_manifest.json",
+            ]:
+                (visual_dir / stale_name).unlink(missing_ok=True)
+            for stale_dir in ["scene_frames", "frame_selection_shards", "vision_outputs"]:
+                target = visual_dir / stale_dir
+                if target.exists():
+                    shutil.rmtree(target)
+
+        rows = self._ensure_ocr_artifacts(item=item, video_path=video_path, visual_dir=visual_dir)
+        ocr_path = visual_dir / "ocr.json"
+        manifest_path = visual_dir / "scene_frames_manifest.json"
+        manifest: dict[str, Any] = {}
+        if manifest_path.exists():
+            try:
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                manifest = {}
+        return {
+            "status": "ocr_ready",
+            "item_id": item_id,
+            "path": str(ocr_path),
+            "frame_count": len(rows),
+            "candidate_frame_count": int(manifest.get("frame_count") or len(rows)),
+            "duration_seconds": manifest.get("duration_seconds"),
+            "threshold": manifest.get("threshold"),
+            "cached": was_cached,
+        }
+
     def batch_state(self, item: dict[str, Any]) -> dict[str, Any]:
         item_id = str(item["item_id"])
         if not self.settings.visual_enabled:

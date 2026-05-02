@@ -14,6 +14,7 @@ from .config import AppPaths, Settings
 from .db import Database
 from .documents import LocalDocumentIngestor, is_supported_document_path
 from .elasticsearch import ElasticsearchIndexService, ElasticsearchRetrievalService
+from .extract import ExtractionService
 from .exporter import Exporter
 from .ingest_common import is_ready_item_status
 from .normalize import NormalizationService
@@ -47,6 +48,7 @@ class KnowledgeBaseApp:
         self.zsxq = ZsxqIngestor(self.root, self.paths, self.settings, self.db, self.documents)
         self.exporter = Exporter()
         self.normalizer = NormalizationService(root=self.root, paths=self.paths, settings=self.settings, db=self.db)
+        self.extractor = ExtractionService(root=self.root, paths=self.paths, settings=self.settings, db=self.db)
         self._es_index_service: ElasticsearchIndexService | None = None
         self._es_retrieval_service: ElasticsearchRetrievalService | None = None
         self._answer_service: AnswerService | None = None
@@ -65,6 +67,7 @@ class KnowledgeBaseApp:
         self.tencent_meeting = TencentMeetingRecordingIngestor(self.root, self.paths, self.settings, self.db)
         self.zsxq = ZsxqIngestor(self.root, self.paths, self.settings, self.db, self.documents)
         self.normalizer = NormalizationService(root=self.root, paths=self.paths, settings=self.settings, db=self.db)
+        self.extractor = ExtractionService(root=self.root, paths=self.paths, settings=self.settings, db=self.db)
         self._es_index_service = None
         self._es_retrieval_service = None
         self._answer_service = None
@@ -238,6 +241,14 @@ class KnowledgeBaseApp:
         for item in items:
             self._ensure_export_assets(item)
         return self.normalizer.normalize_items(items, use_batch=use_batch)
+
+    def extract(self, target: str | None = None, *, force: bool = False, workers: int = 1, visual: bool = True) -> list[dict[str, Any]]:
+        items = self._resolve_items(target)
+        if not items:
+            if target is None:
+                return []
+            raise ValueError(f"no ingested items found for target: {target}")
+        return self.extractor.extract_items(items, force=force, workers=workers, visual=visual)
 
     def delete_note(self, target: str | None = None) -> dict[str, Any]:
         items = self._resolve_items(target)

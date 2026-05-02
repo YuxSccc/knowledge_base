@@ -18,6 +18,7 @@
   - 作者空间页 URL
   - 自动统一 `BV / av` 去重
   - BBDown 自动下载到 `data/tool_cache/bbdown/`
+  - 新导入默认保存带音频的视频原件，便于 ASR 和画面信息抽取
   - 未登录导致试看片段时，会按源视频时长与实际音频时长校验并报错
 
 - `zsxq_talk`
@@ -89,6 +90,7 @@ pip install -e .
 - `export`
 - `list-up`
 - `show-item`
+- `extract`
 - `normalize`
 - `classify-series`
 - `index`
@@ -159,6 +161,46 @@ export KB_ZSXQ_USER_AGENT="..."
 ```
 
 Web Console 的 Add 页面支持保存预设。适合 B站空间页、知识星球 group 这类稳定来源；保存后可以一键填入或执行，避免反复复制同一链接。
+
+## Extract
+
+`extract` 用已有 `raw/` 原件重建 `extracted/`，不调用 normalize LLM。
+
+适用场景：
+
+- 清理旧 extracted 后重新 ASR
+- 为视频预生成 `extracted/visual/` 的场景帧和 OCR 缓存
+- 为 PDF 预生成 `extracted/pdf_images/` 的图片候选缓存
+- 在进入 V3 normalize 前批量刷新本地抽取产物
+
+命令：
+
+```bash
+./kb extract item_44f156d20fefb8ba
+./kb extract "creator name"
+./kb extract
+```
+
+强制重建：
+
+```bash
+./kb extract --force
+```
+
+并行执行：
+
+```bash
+./kb extract --workers 2
+```
+
+说明：
+
+- `--force` 会删除旧 `extracted/` 并清理对应 normalized note，避免后续 normalize 因旧 note 跳过。
+- 视频会重跑 ASR；有 `raw_video` 的视频会额外做本地抽帧和 OCR。
+- Bilibili 新导入默认保存 `raw_video`；历史条目如果只有 `raw_audio`，可用 `python scripts/backfill_bilibili_raw_video.py` 补齐视频原件。该脚本不会删除音频或 transcript。
+- PDF 图片候选按 `min(100, 页数 * 3)` 保留；超过上限时按固定种子抽样，避免 artifact 数量失控。
+- `extract` 不做 qwen 选图/识图；这些仍由 `normalize --batch` 的 visual stages 处理。
+- GPU ASR 不建议把 `--workers` 设太高，通常 `1-2` 更稳。
 
 ## Normalize
 
@@ -543,7 +585,7 @@ KB_ASR_MODEL=large-v3 ./kb add "<url>"
 
 ## 当前限制
 
-- PDF 只抽文字，不识别图表
+- PDF 已抽取图片候选，但暂未把 PDF 图片送入视觉 LLM 和 normalize
 - 知识星球当前只内置一个 group 的抓取规则
 - Series classifier 暂时不是 LLM 版本
 - Elasticsearch 当前使用 BM25 + vector + rerank，但尚未接入同义词或领域词典
@@ -555,6 +597,7 @@ KB_ASR_MODEL=large-v3 ./kb add "<url>"
 
 ```bash
 ./kb add "<source>"
+./kb extract "<source>"
 ./kb normalize "<source>"
 ./kb classify-series "<source>"
 ./kb index "<source>"

@@ -44,4 +44,5 @@ BBDown
 batch_add_data
 eval
 
-scripts/
+scripts/*
+!scripts/backfill_bilibili_raw_video.py

@@ -14,9 +14,10 @@ if str(SRC) not in sys.path:
 
 from personal_kb.config import AppPaths, Settings
 from personal_kb.db import Database
-from personal_kb.normalize import NormalizationService, PROMPT_PLACEHOLDER, STAGE2_MERGE, _sanitize_source_text_for_prompt
+from personal_kb.normalize import NormalizationService, PROMPT_PLACEHOLDER, STAGE1_TEXT, STAGE2_MERGE, _sanitize_source_text_for_prompt
 from personal_kb.note_adapter import MarkdownNoteParseError, parse_model_note_markdown
 from personal_kb.storage import item_paths, stable_id, write_json
+from personal_kb.visual_extraction import VISUAL_RECOGNIZE_STAGE, VISUAL_SELECT_STAGE
 
 
 MODEL_MARKDOWN = """# Normalized Note
@@ -113,12 +114,12 @@ class NormalizeBatchTests(unittest.TestCase):
         self.db.close()
         self.tempdir.cleanup()
 
-    def _create_item(self, item_id: str, *, title: str = "测试条目") -> dict[str, object]:
+    def _create_item(self, item_id: str, *, title: str = "测试条目", source_type: str = "text_document") -> dict[str, object]:
         now = "2026-03-29T10:00:00+08:00"
         self.db.upsert_item(
             {
                 "item_id": item_id,
-                "source_type": "text_document",
+                "source_type": source_type,
                 "canonical_key": f"bilibili:{item_id}",
                 "source_url": f"https://example.com/{item_id}",
                 "title": title,
@@ -146,14 +147,33 @@ class NormalizeBatchTests(unittest.TestCase):
         assert loaded is not None
         return loaded
 
-    def _write_pending_manifest(self, batch_id: str, items: list[dict[str, object]]) -> Path:
+    def _write_ready_stage1(self, item_id: str, *, content: str = "# Stage1 Chunk Note\n\n## Chunk Summary\n已完成第一阶段。\n") -> None:
+        paths = item_paths(self.paths, item_id)
+        stage1_dir = paths.normalized_dir / "stage1_text"
+        stage1_dir.mkdir(parents=True, exist_ok=True)
+        write_json(
+            stage1_dir / "manifest.json",
+            {
+                "schema_version": 3,
+                "stage": STAGE1_TEXT,
+                "item_id": item_id,
+                "input_path": str(paths.extracted_dir / "transcript_sparse.md"),
+                "input_hash": "ready_hash",
+                "chunk_count": 1,
+                "status": "ready",
+                "updated_at": "2026-03-29T10:00:00+08:00",
+            },
+        )
+        (stage1_dir / "chunk_0001.md").write_text(content, encoding="utf-8")
+
+    def _write_pending_manifest(self, batch_id: str, items: list[dict[str, object]], *, stage: str = STAGE2_MERGE) -> Path:
         batch_root = self.service._batch_root()
         request_file = batch_root / f"{batch_id}.jsonl"
         request_file.write_text("", encoding="utf-8")
         manifest_path = batch_root / f"{batch_id}.json"
         manifest = {
             "schema_version": 3,
-            "stage": STAGE2_MERGE,
+            "stage": stage,
             "batch_id": batch_id,
             "request_file": str(request_file),
             "input_file_id": f"file_{batch_id}",
@@ -162,7 +182,7 @@ class NormalizeBatchTests(unittest.TestCase):
             "status": "submitted",
             "items": [
                 {
-                    "custom_id": f"{item['item_id']}::{STAGE2_MERGE}",
+                    "custom_id": f"{item['item_id']}::{stage}",
                     "item_id": str(item["item_id"]),
                     "title": str(item["title"]),
                     "input_hash": "test_hash",
@@ -317,6 +337,192 @@ class NormalizeBatchTests(unittest.TestCase):
         self.assertIn("sparse 内容", request_payload["body"]["messages"][0]["content"])
         note = self.db.get_normalized_note("item_batch_submit")
         self.assertEqual(note["status"], "submitted")
+
+    def test_completed_stage1_batch_writes_ready_chunk_manifest(self) -> None:
+        item = self._create_item("item_stage1_completed")
+        requests = self.service._build_stage1_batch_requests(item)
+        manifest = {
+            "schema_version": 3,
+            "stage": STAGE1_TEXT,
+            "batch_id": "batch_stage1_completed",
+            "model": self.settings.llm_model,
+            "items": requests,
+        }
+        output_text = json.dumps(
+            {
+                "custom_id": requests[0]["custom_id"],
+                "response": {
+                    "body": {
+                        "choices": [{"message": {"content": "# Stage1 Chunk Note\n\n## Chunk Summary\n第一阶段完成。"}}],
+                        "usage": {"total_tokens": 11},
+                    }
+                },
+            },
+            ensure_ascii=False,
+        )
+
+        with patch.object(self.service, "_download_file_text", return_value=output_text):
+            results = self.service._process_completed_stage1_batch(
+                manifest,
+                {"id": "batch_stage1_completed", "output_file_id": "file_output_1", "error_file_id": None},
+            )
+
+        self.assertEqual(results[0]["status"], "stage_completed")
+        self.assertEqual(results[0]["stage"], STAGE1_TEXT)
+        state = self.service._stage1_state(item)
+        self.assertTrue(state["ready"])
+        stage1_manifest = json.loads((item_paths(self.paths, "item_stage1_completed").normalized_dir / "stage1_text" / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(stage1_manifest["status"], "ready")
+        self.assertIn("第一阶段完成", self.service._stage1_chunk_path("item_stage1_completed", 1).read_text(encoding="utf-8"))
+
+    def test_batch_stage2_submits_only_after_stage1_ready_and_visual_skipped(self) -> None:
+        item = self._create_item("item_stage2_ready")
+        self._write_ready_stage1("item_stage2_ready", content="# Stage1 Chunk Note\n\n## Chunk Summary\n可用于第二阶段。\n")
+        submit_calls: list[dict[str, object]] = []
+
+        def fake_submit(*, requests: list[dict[str, object]], stage: str, model: str) -> tuple[str, Path]:
+            submit_calls.append({"stage": stage, "model": model, "requests": requests})
+            return f"batch_{stage}", self.service._batch_root() / f"batch_{stage}.json"
+
+        with patch.object(self.service, "_submit_batch_requests", side_effect=fake_submit):
+            results = self.service.normalize_items([item], use_batch=True)
+
+        self.assertEqual([call["stage"] for call in submit_calls], [STAGE2_MERGE])
+        self.assertEqual(submit_calls[0]["model"], self.settings.llm_model)
+        request = submit_calls[0]["requests"][0]  # type: ignore[index]
+        self.assertEqual(request["custom_id"], "item_stage2_ready::stage2_merge")
+        self.assertIn("可用于第二阶段", request["prompt_text"])
+        self.assertIn("无视频视觉补充。", request["prompt_text"])
+        self.assertEqual(results[-1]["status"], "submitted")
+        self.assertEqual(results[-1]["stage"], STAGE2_MERGE)
+
+    def test_batch_text_and_visual_stage1_submit_as_separate_models(self) -> None:
+        item = self._create_item("item_video_parallel", source_type="tencent_meeting_recording")
+        stage1_request = {
+            "custom_id": "item_video_parallel::stage1_text::0001",
+            "item_id": "item_video_parallel",
+            "title": "测试条目",
+            "chunk_index": 1,
+            "chunk_count": 1,
+            "prompt_text": "stage1 prompt",
+            "prompt_meta": {},
+            "input_hash": "stage1_hash",
+            "output_path": item_paths(self.paths, "item_video_parallel").normalized_dir / "stage1_text" / "chunk_0001.md",
+        }
+        visual_request = {
+            "custom_id": "item_video_parallel::visual_frame_select::0001",
+            "item_id": "item_video_parallel",
+            "title": "测试条目",
+            "body": {"model": self.settings.visual_frame_selection_model, "messages": [{"role": "user", "content": "select"}]},
+            "prompt_meta": {},
+            "input_hash": "visual_hash",
+            "output_path": item_paths(self.paths, "item_video_parallel").extracted_dir / "visual" / "frame_selection.json",
+        }
+        submit_calls: list[dict[str, object]] = []
+
+        def fake_submit(*, requests: list[dict[str, object]], stage: str, model: str) -> tuple[str, Path]:
+            submit_calls.append({"stage": stage, "model": model, "requests": requests})
+            return f"batch_{stage}", self.service._batch_root() / f"batch_{stage}.json"
+
+        with (
+            patch.object(self.service, "_build_stage1_batch_requests", return_value=[stage1_request]),
+            patch.object(
+                self.service,
+                "_visual_batch_state",
+                return_value={"ready": False, "stage": VISUAL_SELECT_STAGE, "status": "needs_selection", "requests": [visual_request]},
+            ),
+            patch.object(self.service, "_submit_batch_requests", side_effect=fake_submit),
+        ):
+            results = self.service.normalize_items([item], use_batch=True)
+
+        self.assertEqual([call["stage"] for call in submit_calls], [STAGE1_TEXT, VISUAL_SELECT_STAGE])
+        self.assertEqual(submit_calls[0]["model"], self.settings.llm_model)
+        self.assertEqual(submit_calls[1]["model"], self.settings.visual_frame_selection_model)
+        self.assertNotEqual(submit_calls[0]["model"], submit_calls[1]["model"])
+        self.assertEqual([row["stage"] for row in results if row.get("status") == "submitted"], [STAGE1_TEXT, VISUAL_SELECT_STAGE])
+
+    def test_batch_visual_recognize_waits_and_does_not_submit_stage2(self) -> None:
+        item = self._create_item("item_video_recognize", source_type="tencent_meeting_recording")
+        self._write_ready_stage1("item_video_recognize")
+        recognize_request = {
+            "custom_id": "item_video_recognize::visual_frame_recognize::0001",
+            "item_id": "item_video_recognize",
+            "title": "测试条目",
+            "body": {"model": self.settings.visual_vision_model, "messages": [{"role": "user", "content": "recognize"}]},
+            "prompt_meta": {},
+            "input_hash": "recognize_hash",
+            "output_path": item_paths(self.paths, "item_video_recognize").extracted_dir / "visual" / "vision_outputs.json",
+        }
+        submit_calls: list[dict[str, object]] = []
+
+        def fake_submit(*, requests: list[dict[str, object]], stage: str, model: str) -> tuple[str, Path]:
+            submit_calls.append({"stage": stage, "model": model, "requests": requests})
+            return f"batch_{stage}", self.service._batch_root() / f"batch_{stage}.json"
+
+        with (
+            patch.object(
+                self.service,
+                "_visual_batch_state",
+                return_value={"ready": False, "stage": VISUAL_RECOGNIZE_STAGE, "status": "needs_recognition", "requests": [recognize_request]},
+            ),
+            patch.object(self.service, "_submit_batch_requests", side_effect=fake_submit),
+        ):
+            results = self.service.normalize_items([item], use_batch=True)
+
+        self.assertEqual([call["stage"] for call in submit_calls], [VISUAL_RECOGNIZE_STAGE])
+        self.assertEqual(submit_calls[0]["model"], self.settings.visual_vision_model)
+        self.assertNotIn(STAGE2_MERGE, [row.get("stage") for row in results])
+
+    def test_pending_visual_batch_is_not_resubmitted(self) -> None:
+        item = self._create_item("item_pending_visual", source_type="tencent_meeting_recording")
+        self._write_pending_manifest("batch_pending_visual", [item], stage=VISUAL_SELECT_STAGE)
+        batch_payload = {"id": "batch_pending_visual", "status": "in_progress", "request_counts": {"total": 1}}
+        with (
+            patch.object(self.service, "_get_batch", return_value=batch_payload),
+            patch.object(self.service, "_submit_batch_requests") as submit_mock,
+        ):
+            results = self.service.normalize_items([item], use_batch=True)
+
+        self.assertEqual(results[0]["status"], "submitted")
+        self.assertEqual(results[0]["stage"], VISUAL_SELECT_STAGE)
+        self.assertEqual(results[0]["reason"], "pending_batch")
+        submit_mock.assert_not_called()
+
+    def test_stage1_error_does_not_create_ready_state_or_stage2(self) -> None:
+        item = self._create_item("item_stage1_error")
+        requests = self.service._build_stage1_batch_requests(item)
+        manifest = {
+            "schema_version": 3,
+            "stage": STAGE1_TEXT,
+            "batch_id": "batch_stage1_error",
+            "model": self.settings.llm_model,
+            "items": requests,
+        }
+        error_text = json.dumps(
+            {"custom_id": requests[0]["custom_id"], "error": {"message": "quota exceeded"}},
+            ensure_ascii=False,
+        )
+
+        with patch.object(self.service, "_download_file_text", return_value=error_text):
+            results = self.service._process_completed_stage1_batch(
+                manifest,
+                {"id": "batch_stage1_error", "output_file_id": None, "error_file_id": "file_error_1"},
+            )
+
+        self.assertEqual(results[0]["status"], "failed")
+        self.assertEqual(results[0]["stage"], STAGE1_TEXT)
+        self.assertFalse(self.service._stage1_state(item)["ready"])
+        self.assertFalse(self.service._stage1_chunk_path("item_stage1_error", 1).exists())
+
+        submit_calls: list[dict[str, object]] = []
+
+        def fake_submit(*, requests: list[dict[str, object]], stage: str, model: str) -> tuple[str, Path]:
+            submit_calls.append({"stage": stage, "model": model, "requests": requests})
+            return f"batch_{stage}", self.service._batch_root() / f"batch_{stage}.json"
+
+        with patch.object(self.service, "_submit_batch_requests", side_effect=fake_submit):
+            self.service.normalize_items([item], use_batch=True)
+        self.assertEqual([call["stage"] for call in submit_calls], [STAGE1_TEXT])
 
     def test_collect_completed_batch_writes_model_note_and_moves_manifest(self) -> None:
         item = self._create_item("item_completed")

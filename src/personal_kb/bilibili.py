@@ -32,6 +32,7 @@ VARIANT_PATTERNS = [
 
 logger = logging.getLogger(__name__)
 DEFAULT_BBDOWN_RELEASE_API = "https://api.github.com/repos/nilaoda/BBDown/releases/latest"
+VIDEO_EXTENSIONS = (".mp4", ".flv", ".mkv", ".webm", ".avi", ".mov", ".m4s")
 
 
 @dataclass
@@ -350,16 +351,16 @@ class BilibiliIngestor:
         )
         item = self.db.get_item(item_id)
         logger.info("prepared item item_id=%s title=%s", item_id, title)
-        raw_audio_path = self._ensure_audio_downloaded(item, inspection, page, source_native)
+        raw_video_path = self._ensure_video_downloaded(item, inspection, page, source_native)
         self.media.ensure_probe(
             item,
-            raw_audio_path,
-            probe_filename="audio_probe.json",
-            asset_type="audio_probe",
-            log_label="audio",
+            raw_video_path,
+            probe_filename="media_probe.json",
+            asset_type="media_probe",
+            log_label="video",
             validator=self._validate_download_duration,
         )
-        self.media.ensure_transcript(item, raw_audio_path, log_label="bilibili audio")
+        self.media.ensure_transcript(item, raw_video_path, log_label="bilibili video")
         refreshed = self.db.get_item(item_id)
         return {
             "item_id": item_id,
@@ -368,6 +369,88 @@ class BilibiliIngestor:
             "source_url": refreshed["source_url"],
             "group_key": refreshed["group_key"],
         }
+
+    def _ensure_video_downloaded(
+        self,
+        item: dict[str, Any],
+        inspection: VideoInspection,
+        page: PageInfo,
+        source_native: dict[str, Any],
+    ) -> Path:
+        raw_assets = self.db.get_assets(item["item_id"], "raw_video")
+        if raw_assets:
+            path = self.root / raw_assets[0]["rel_path"]
+            if path.exists():
+                logger.info("reusing raw video item_id=%s path=%s", item["item_id"], path)
+                return path
+
+        logger.info("downloading video item_id=%s page=%s", item["item_id"], page.page)
+        run_id = stable_id("run", f"{item['item_id']}:download_video:{utc_now_iso()}")
+        self.db.create_run(
+            {
+                "run_id": run_id,
+                "item_id": item["item_id"],
+                "stage": "download",
+                "tool_name": "BBDown",
+                "tool_version": None,
+                "tool_config_json": {"page": page.page, "video": True, "muxed": True},
+                "status": "running",
+                "started_at": utc_now_iso(),
+                "finished_at": None,
+                "error_text": None,
+            }
+        )
+        try:
+            with tmpdir() as temp_root:
+                temp_dir = Path(temp_root)
+                args = [
+                    str(self._bbdown_binary()),
+                    "--skip-cover",
+                    "--skip-subtitle",
+                    "--work-dir",
+                    str(temp_dir),
+                    "--ffmpeg-path",
+                    self.settings.ffmpeg_path,
+                    "--encoding-priority",
+                    "avc,hevc,av1",
+                    "-p",
+                    str(page.page),
+                    inspection.source_url,
+                ]
+                run_command(args, cwd=self.root)
+                downloaded_video = self._find_downloaded_video(temp_dir)
+                if not downloaded_video:
+                    raise RuntimeError(f"BBDown did not produce a video file under {temp_dir}")
+                destination = item_paths(self.paths, item["item_id"]).raw_dir / f"video{downloaded_video.suffix.lower()}"
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(downloaded_video), str(destination))
+
+            metadata_path = item_paths(self.paths, item["item_id"]).raw_dir / "source_metadata.json"
+            source_metadata = {
+                "source_type": "bilibili_video",
+                "source_url": item["source_url"],
+                "group_title": inspection.title,
+                "bbdown_info_stdout": inspection.bbdown_stdout,
+                "bilibili_api_payload": inspection.api_payload,
+                "page": {
+                    "page": page.page,
+                    "cid": page.cid,
+                    "part_title": page.part_title,
+                    "duration_seconds": page.duration_seconds,
+                },
+                "source_native": source_native,
+            }
+            write_json(metadata_path, source_metadata)
+            self.media.register_asset(item["item_id"], "raw_video", destination, {"kind": "video", "muxed": True})
+            self.media.register_asset(item["item_id"], "raw_metadata", metadata_path, {"kind": "metadata"})
+            self.db.set_item_status(item["item_id"], "downloaded", utc_now_iso())
+            self.db.finish_run(run_id, "succeeded", utc_now_iso())
+            logger.info("downloaded video item_id=%s path=%s", item["item_id"], destination)
+            return destination
+        except Exception as exc:
+            self.db.set_item_status(item["item_id"], "failed", utc_now_iso())
+            self.db.finish_run(run_id, "failed", utc_now_iso(), str(exc))
+            raise
 
     def _ensure_audio_downloaded(
         self,
@@ -463,7 +546,7 @@ class BilibiliIngestor:
         tolerance_seconds = max(15.0, expected * 0.02)
         if actual + tolerance_seconds < expected:
             raise RuntimeError(
-                "downloaded audio appears truncated; expected "
+                "downloaded media appears truncated; expected "
                 f"{expected:.1f}s from source metadata but got {actual:.1f}s. "
                 "This usually means BBDown is not logged in or the cookie has expired."
             )
@@ -645,6 +728,18 @@ class BilibiliIngestor:
             return None
         candidates.sort(key=lambda path: path.stat().st_size, reverse=True)
         return candidates[0]
+
+    def _find_downloaded_video(self, temp_dir: Path) -> Path | None:
+        candidates: list[Path] = []
+        for extension in VIDEO_EXTENSIONS:
+            candidates.extend(temp_dir.rglob(f"*{extension}"))
+        candidates = [path for path in candidates if path.is_file() and path.stat().st_size > 0]
+        if not candidates:
+            return None
+        preferred = [path for path in candidates if path.suffix.lower() != ".m4s"]
+        pool = preferred or candidates
+        pool.sort(key=lambda path: path.stat().st_size, reverse=True)
+        return pool[0]
 
     def _variant_label(self, title: str) -> str | None:
         for label, token in VARIANT_PATTERNS:

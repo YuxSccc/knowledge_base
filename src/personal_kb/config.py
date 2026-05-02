@@ -78,7 +78,7 @@ class Settings:
     answer_timeout_seconds: int = 180
     answer_max_items: int = 6
     answer_max_cards_per_item: int = 3
-    normalize_chunk_chars: int = 18000
+    normalize_chunk_chars: int = 48000
     visual_enabled: bool = True
     visual_scene_thresholds: tuple[float, ...] = (0.08, 0.12, 0.18)
     visual_max_frames_per_hour: int = 400
@@ -153,7 +153,7 @@ class Settings:
             answer_timeout_seconds=int(os.environ.get("KB_ANSWER_TIMEOUT_SECONDS", str(os.environ.get("KB_LLM_TIMEOUT_SECONDS", "180")))),
             answer_max_items=int(os.environ.get("KB_ANSWER_MAX_ITEMS", "6")),
             answer_max_cards_per_item=int(os.environ.get("KB_ANSWER_MAX_CARDS_PER_ITEM", "3")),
-            normalize_chunk_chars=int(os.environ.get("KB_NORMALIZE_CHUNK_CHARS", "18000")),
+            normalize_chunk_chars=int(os.environ.get("KB_NORMALIZE_CHUNK_CHARS", "48000")),
             visual_enabled=os.environ.get("KB_VISUAL_ENABLED", "1").lower() not in {"0", "false", "no"},
             visual_scene_thresholds=_parse_float_tuple(os.environ.get("KB_VISUAL_SCENE_THRESHOLDS", "0.08,0.12,0.18")),
             visual_max_frames_per_hour=int(os.environ.get("KB_VISUAL_MAX_FRAMES_PER_HOUR", "400")),
