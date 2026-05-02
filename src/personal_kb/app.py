@@ -238,9 +238,13 @@ class KnowledgeBaseApp:
             if target is None:
                 return []
             raise ValueError(f"no ingested items found for target: {target}")
-        for item in items:
+        ready_items, skipped_items = self._split_normalize_ready_items(items)
+        for item in ready_items:
             self._ensure_export_assets(item)
-        return self.normalizer.normalize_items(items, use_batch=use_batch)
+        results = self.normalizer.normalize_items(ready_items, use_batch=use_batch)
+        if target is not None:
+            results.extend(skipped_items)
+        return results
 
     def extract(self, target: str | None = None, *, force: bool = False, visual: bool = True) -> list[dict[str, Any]]:
         items = self._resolve_items(target)
@@ -418,6 +422,23 @@ class KnowledgeBaseApp:
 
         item = self.db.get_item(target)
         return [item] if item else []
+
+    def _split_normalize_ready_items(self, items: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        ready: list[dict[str, Any]] = []
+        skipped: list[dict[str, Any]] = []
+        for item in items:
+            if is_ready_item_status(item.get("status")):
+                ready.append(item)
+                continue
+            skipped.append(
+                {
+                    "item_id": item.get("item_id"),
+                    "status": "skipped",
+                    "reason": "item_not_ready",
+                    "item_status": item.get("status"),
+                }
+            )
+        return ready, skipped
 
     def _is_bilibili_space_url(self, url: str) -> bool:
         return "space.bilibili.com/" in url

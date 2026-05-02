@@ -396,6 +396,26 @@ class NormalizeBatchTests(unittest.TestCase):
         self.assertEqual(results[-1]["status"], "submitted")
         self.assertEqual(results[-1]["stage"], STAGE2_MERGE)
 
+    def test_visual_state_preserves_empty_visual_terminal_status(self) -> None:
+        item = self._create_item("item_empty_visual", source_type="bilibili_video")
+        visual_dir = item_paths(self.paths, "item_empty_visual").extracted_dir / "visual"
+        visual_dir.mkdir(parents=True, exist_ok=True)
+        (visual_dir / "vision_notes.md").write_text("# Visual Evidence Notes\n\nNo useful visual evidence selected.\n", encoding="utf-8")
+        write_json(visual_dir / "vision_notes.json", {"outputs": [], "status": "no_candidate_frames"})
+        write_json(
+            visual_dir / "visual_cost.json",
+            {
+                "status": "no_candidate_frames",
+                "total": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+            },
+        )
+
+        state = self.service._visual_state(item)
+
+        self.assertTrue(state["ready"])
+        self.assertEqual(state["status"], "no_candidate_frames")
+        self.assertEqual(state["usage"], {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0})
+
     def test_batch_text_and_visual_stage1_submit_as_separate_models(self) -> None:
         item = self._create_item("item_video_parallel", source_type="tencent_meeting_recording")
         stage1_request = {
@@ -494,6 +514,7 @@ class NormalizeBatchTests(unittest.TestCase):
         self.assertEqual(submit_mock.call_args.kwargs["stage"], STAGE1_TEXT)
         submitted_stages = [row.get("stage") for row in results if row.get("status") == "submitted"]
         self.assertEqual(submitted_stages, [VISUAL_SELECT_STAGE, STAGE1_TEXT])
+        self.assertNotIn("blocked", [row.get("status") for row in results])
 
     def test_pending_stage1_does_not_block_visual_submission(self) -> None:
         item = self._create_item("item_pending_stage1", source_type="tencent_meeting_recording")

@@ -120,6 +120,7 @@ class VisualBatchTests(unittest.TestCase):
                 "table_like_lines": ["收入 10 亿元 利润 2 亿元"],
             }
         ]
+        (visual_dir / "ocr.json").write_text(json.dumps({"summary": {}, "rows": rows}, ensure_ascii=False), encoding="utf-8")
 
         with (
             patch.object(self.service, "_is_cache_current", return_value=False),
@@ -135,7 +136,7 @@ class VisualBatchTests(unittest.TestCase):
                 {
                     "index": 1,
                     "timestamp": "00:00:10",
-                    "path": str(frame_path.relative_to(self.root)),
+                    "path": "data/items/wrong/extracted/visual/scene_frames/candidate_9999.jpg",
                     "reason": "含财务表格",
                     "duplicate_group": "slide-1",
                     "confidence": "high",
@@ -147,6 +148,8 @@ class VisualBatchTests(unittest.TestCase):
             response_body={"choices": [{"message": {"content": json.dumps(selected, ensure_ascii=False)}}], "usage": {"total_tokens": 20}},
         )
         self.assertTrue(self.service.finalize_frame_selection_if_ready(item_id))
+        selection_payload = json.loads((visual_dir / "frame_selection.json").read_text(encoding="utf-8"))
+        self.assertEqual(selection_payload["selected"][0]["path"], str(frame_path.relative_to(self.root)))
 
         with (
             patch.object(self.service, "_is_cache_current", return_value=False),
@@ -157,6 +160,7 @@ class VisualBatchTests(unittest.TestCase):
         self.assertEqual(recognize_state["stage"], VISUAL_RECOGNIZE_STAGE)
         self.assertEqual(len(recognize_state["requests"]), 1)
         self.assertIn("image_url", recognize_state["requests"][0]["body"]["messages"][0]["content"][1])
+        self.assertEqual(recognize_state["requests"][0]["prompt_meta"]["image_path"], str(frame_path.relative_to(self.root)))
 
         vision_payload = {
             "low_value": False,

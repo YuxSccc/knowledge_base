@@ -107,6 +107,7 @@ class VideoVisualExtractionService:
         rows, manifest = self._extract_and_ocr_frames(item=item, video_path=video_path, visual_dir=visual_dir, source_hash=source_hash)
         write_json(visual_dir / "ocr.json", {"summary": self._ocr_summary(item, video_path, manifest, rows), "rows": rows})
         selection, selection_usage = self._select_frames(item=item, rows=rows)
+        selection["selected"] = self._resolve_selected_frames(item_id=item_id, selected=selection.get("selected") or [])
         write_json(visual_dir / "frame_selection.json", selection)
         outputs, vision_usage = self._recognize_selected_frames(selection.get("selected") or [])
         write_json(visual_dir / "vision_notes.json", {"outputs": outputs})
@@ -208,10 +209,15 @@ class VideoVisualExtractionService:
                     return self.batch_state(item)
             return {"ready": False, "status": VISUAL_SELECT_STAGE, "stage": VISUAL_SELECT_STAGE, "requests": requests}
 
-        selected = (json.loads(selection_path.read_text(encoding="utf-8")).get("selected") or []) if selection_path.exists() else []
+        selection_payload = json.loads(selection_path.read_text(encoding="utf-8")) if selection_path.exists() else {}
+        selected = selection_payload.get("selected") or []
+        selected = self._resolve_selected_frames(item_id=item_id, selected=selected)
         if not selected:
-            self._write_empty_visual_notes(visual_dir, status="no_selected_frames")
-            return {"ready": True, "status": "no_selected_frames", "path": str(notes_path), "requests": []}
+            self._write_empty_visual_notes(visual_dir, status="no_resolved_selected_frames")
+            return {"ready": True, "status": "no_resolved_selected_frames", "path": str(notes_path), "requests": []}
+        selection_payload["selected"] = selected
+        selection_payload["updated_at"] = utc_now_iso()
+        write_json(selection_path, selection_payload)
 
         if not notes_path.exists():
             requests = self.build_vision_recognition_batch_requests(item=item, selected=selected)
@@ -294,6 +300,7 @@ class VideoVisualExtractionService:
             "outputs": [],
         }
         requests: list[dict[str, Any]] = []
+        selected = self._resolve_selected_frames(item_id=item_id, selected=selected)
         for ordinal, frame in enumerate(selected, start=1):
             output_path = output_dir / f"frame_{ordinal:04d}.json"
             manifest["outputs"].append({"ordinal": ordinal, "output_path": str(output_path), "frame": frame})
@@ -386,7 +393,10 @@ class VideoVisualExtractionService:
             selected.extend((payload.get("parsed") or {}).get("selected") or [])
             usages.append(payload.get("usage") or {})
         selection = {
-            "selected": _dedupe_selected(selected)[: self.settings.visual_max_select_per_full_budget],
+            "selected": self._resolve_selected_frames(
+                item_id=item_id,
+                selected=_dedupe_selected(selected),
+            )[: self.settings.visual_max_select_per_full_budget],
             "usage": _sum_usage(usages),
             "updated_at": utc_now_iso(),
         }
@@ -494,6 +504,68 @@ class VideoVisualExtractionService:
             if int(row.get("ordinal") or 0) == ordinal:
                 return row.get("frame") or {}
         return None
+
+    def _resolve_selected_frames(self, *, item_id: str, selected: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Resolve model-selected frames against local OCR rows.
+
+        Frame selection is produced by an LLM and may rewrite paths or item ids.
+        The selected frame index is the only field we trust for locating files.
+        """
+        rows_by_index = self._ocr_rows_by_index(item_id)
+        result: list[dict[str, Any]] = []
+        for frame in _dedupe_selected(selected):
+            try:
+                index = int(frame.get("index"))
+            except Exception:
+                continue
+            row = rows_by_index.get(index)
+            if not row:
+                continue
+            rel_path = row.get("path")
+            if not rel_path:
+                continue
+            image_path = Path(str(rel_path))
+            if not image_path.is_absolute():
+                image_path = self.root / str(rel_path)
+            if not image_path.exists():
+                continue
+            resolved = dict(frame)
+            resolved["index"] = index
+            resolved["path"] = row.get("path")
+            resolved["timestamp"] = row.get("timestamp") or frame.get("timestamp")
+            for key in [
+                "timestamp_seconds",
+                "cleaned_chars",
+                "numeric_token_count",
+                "table_like_line_count",
+                "unit_hits",
+                "info_score",
+                "table_like_lines",
+            ]:
+                if key in row:
+                    resolved[key] = row.get(key)
+            result.append(resolved)
+        return result
+
+    def _ocr_rows_by_index(self, item_id: str) -> dict[int, dict[str, Any]]:
+        ocr_path = item_paths(self.paths, item_id).extracted_dir / "visual" / "ocr.json"
+        if not ocr_path.exists():
+            return {}
+        try:
+            payload = json.loads(ocr_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            return {}
+        rows = payload.get("rows") if isinstance(payload, dict) else []
+        result: dict[int, dict[str, Any]] = {}
+        for row in rows or []:
+            if not isinstance(row, dict):
+                continue
+            try:
+                index = int(row.get("index"))
+            except Exception:
+                continue
+            result[index] = row
+        return result
 
     def _raw_video_path(self, item_id: str) -> Path | None:
         assets = self.db.get_assets(item_id, "raw_video")

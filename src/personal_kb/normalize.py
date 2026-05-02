@@ -148,7 +148,10 @@ class NormalizationService:
                     if pending_visual_stage
                     else self._visual_batch_state(item)
                 )
-                queued_for_item = False
+                # Pending work has already been reported above. Treat it as
+                # queued for output purposes so we do not emit a redundant
+                # "blocked: pending_batch" row for the same stage.
+                queued_for_item = bool(item_pending)
                 if not stage1_state["ready"] and STAGE1_TEXT not in item_pending:
                     requests = self._build_stage1_batch_requests(item)
                     stage1_requests.extend(requests)
@@ -1056,7 +1059,15 @@ class NormalizationService:
         if str(item.get("source_type") or "") not in {"bilibili_video", "xiaohongshu_live_replay", "tencent_meeting_recording"}:
             return {"ready": True, "status": "skipped_no_video", "content": "", "path": None}
         if visual_path.exists():
-            return {"ready": True, "status": "succeeded", "content": visual_path.read_text(encoding="utf-8"), "path": str(visual_path)}
+            metadata = self._visual_terminal_metadata(paths.extracted_dir / "visual")
+            return {
+                "ready": True,
+                "status": metadata.get("status") or "succeeded",
+                "content": visual_path.read_text(encoding="utf-8"),
+                "path": str(visual_path),
+                "usage": metadata.get("usage") or {},
+                "cost": metadata.get("cost") or {},
+            }
         try:
             return self._ensure_visual_state(item)
         except Exception as exc:  # noqa: BLE001
@@ -1099,15 +1110,39 @@ class NormalizationService:
         if status in {"skipped_no_video", "skipped_disabled", "disabled"}:
             return {"ready": True, "status": status, "content": "", "path": str(path) if path else None, "usage": result.get("usage") or {}}
         if status in {"succeeded", "cached"} and path and path.exists():
+            metadata = self._visual_terminal_metadata(path.parent)
             return {
                 "ready": True,
-                "status": status,
+                "status": metadata.get("status") or status,
                 "content": path.read_text(encoding="utf-8"),
                 "path": str(path),
-                "usage": result.get("usage") or {},
-                "cost": result.get("cost") or {},
+                "usage": result.get("usage") or metadata.get("usage") or {},
+                "cost": result.get("cost") or metadata.get("cost") or {},
             }
         raise RuntimeError(f"visual extraction did not produce usable notes: {status}")
+
+    def _visual_terminal_metadata(self, visual_dir: Path) -> dict[str, Any]:
+        metadata: dict[str, Any] = {"status": "succeeded", "usage": {}, "cost": {}}
+        notes_json = visual_dir / "vision_notes.json"
+        if notes_json.exists():
+            try:
+                payload = json.loads(notes_json.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                payload = {}
+            if isinstance(payload, dict) and payload.get("status"):
+                metadata["status"] = payload.get("status")
+        cost_json = visual_dir / "visual_cost.json"
+        if cost_json.exists():
+            try:
+                cost_payload = json.loads(cost_json.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                cost_payload = {}
+            if isinstance(cost_payload, dict):
+                metadata["cost"] = cost_payload
+                metadata["usage"] = cost_payload.get("total") or {}
+                if cost_payload.get("status") and metadata["status"] == "succeeded":
+                    metadata["status"] = cost_payload.get("status")
+        return metadata
 
     def _public_visual_state(self, visual_state: dict[str, Any]) -> dict[str, Any]:
         return {
