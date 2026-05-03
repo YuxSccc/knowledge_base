@@ -19,7 +19,7 @@
   - 自动统一 `BV / av` 去重
   - BBDown 自动下载到 `data/tool_cache/bbdown/`
   - 新导入默认保存带音频的视频原件，便于 ASR 和画面信息抽取
-  - 未登录导致试看片段时，会按源视频时长与实际音频时长校验并报错
+  - 未登录导致试看片段时，会按源视频时长与实际媒体时长校验并报错
 
 - `zsxq_talk`
 - `zsxq_pdf_document`
@@ -81,6 +81,8 @@ kb --help
 ```bash
 python scripts/check_environment.py
 ```
+
+运行配置和登录状态说明见 [`docs/configuration.md`](docs/configuration.md)。
 
 准备小红书 downloader：
 
@@ -147,7 +149,9 @@ Bilibili 登录：
 ./kb login-bilibili
 ```
 
-如果 BBDown 未登录或 cookie 过期，部分受限视频可能只能下载试看片段。导入流程会用源视频时长和实际音频时长做校验，发现明显截断时直接报错，不会静默写入残缺内容。
+Web Console 的 Settings 页面也支持检测 Bilibili 登录状态，并通过二维码登录写入 BBDown cookie。
+
+如果 BBDown 未登录或 cookie 过期，部分受限视频可能只能下载试看片段。导入流程会用源视频时长和实际媒体时长做校验，发现明显截断时直接报错，不会静默写入残缺内容。
 
 小红书直播回放：
 
@@ -164,6 +168,7 @@ export KB_ZSXQ_USER_AGENT="..."
 ```
 
 如果未配置 token，或者 token 已过期，导入会直接报错。当前支持 `KB_ZSXQ_ACCESS_TOKEN` 环境变量，或 `.zsxq_credentials.json` 中的 `access_token`。
+Web Console 的 Settings 页面可以检测知识星球 token 是否仍有效。
 
 腾讯会议录制：
 
@@ -244,7 +249,7 @@ Normalize V3 约束：
 - 旧版 `theses / predictions / risks / methods / knowledge_points / key_facts` 并列结构已移除
 - 缺少 `schema_version: 3` 的旧 note 视为过期，下次 normalize 会重跑覆盖
 
-设计细节见 [`docs/normalize_v3.md`](/home/yux/github/personal_knowledge_base/docs/normalize_v3.md)。
+设计细节见 [`docs/normalize_v3.md`](docs/normalize_v3.md)。
 
 V3 核心结构：
 
@@ -408,7 +413,7 @@ Elasticsearch 正式检索只索引 Normalize V2/V3 `topic_cards`，不包含 tr
 
 V3 检索语义：
 
-- embedding 文本只包含标题、作者/时间/series、topic、summary、terms、instruments/entities 和少量 doc_summary。
+- embedding 文本只包含标题、作者/时间/series、topic、summary、terms、instruments/entities。
 - BM25 仍索引 `details` / `tables_text`，但权重很低，只用于补召回，不让阅读细节主导排序。
 - rerank 和 ask answer prompt 默认只使用 `summary`、metadata 和 terms；用户需要细节时通过 evidence 跳转到 topic card 内展开 `details` / `tables`。
 
@@ -475,7 +480,7 @@ export KB_RERANK_INSTRUCT="Given a user query for a personal investment knowledg
 - item-level grouped hits
 - `answerability`，用于标记 `ok` / `no_results` / `low_confidence`
 
-`CanonicalQuery` 当前字段见 [`docs/elasticsearch_retrieval_v1.md`](/home/yux/github/personal_knowledge_base/docs/elasticsearch_retrieval_v1.md)。
+`CanonicalQuery` 当前字段见 [`docs/elasticsearch_retrieval_v1.md`](docs/elasticsearch_retrieval_v1.md)。
 
 当前 query parser 会把主题拆成：
 
@@ -561,7 +566,7 @@ http://127.0.0.1:5173
 - `Library`: 独立浏览 item，按来源过滤，查看 normalize 状态和 topic card 数量
 - `Add`: 粘贴 URL、本地路径或腾讯会议 `Copy as cURL (bash)`，后台执行 `add -> normalize -> classify-series -> index`
 - `Series`: 管理 series 定义，并手动触发全量 series 重扫
-- `Settings`: 管理 LLM、Embedding、Rerank、ES、知识星球、ASR 等运行配置；数据库配置优先于环境变量，保存后立即重载服务运行时
+- `Settings`: 管理常用运行配置，检测 Bilibili / 知识星球登录状态，并支持 Bilibili 二维码登录；数据库配置优先于环境变量，保存后立即重载服务运行时
 - `Normalized Note`: 美化展示 doc summary、terms、topic cards；V3 card 内可展开 details 和 tables，raw JSON 默认折叠
 
 小红书回放和腾讯会议录制的 URL 通常不是稳定知识来源链接，Web UI 默认不展示这两类 item 的 `Open source` 链接。

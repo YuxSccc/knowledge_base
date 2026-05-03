@@ -1,0 +1,113 @@
+# Configuration
+
+This project reads runtime configuration from two places:
+
+1. Environment variables.
+2. Web Console Settings stored in SQLite.
+
+SQLite settings take precedence after they are saved in the Web Console. Saving
+settings reloads the running backend configuration; it does not write to
+`os.environ`.
+
+## Source Authentication
+
+### Bilibili
+
+Bilibili video import uses BBDown. The BBDown binary defaults to the bundled
+cache location under `data/tool_cache/bbdown/`, or to `KB_BBDOWN_PATH` when set.
+
+Supported login flows:
+
+- CLI: `./kb login-bilibili`
+- Web Console: Settings -> Bilibili -> QR Login
+
+The Web Console QR login calls Bilibili's web QR API and writes a BBDown-style
+`BBDown.data` cookie file. The Bilibili status check verifies whether the cookie
+file has the required keys and, when online checking is enabled, calls the
+Bilibili nav endpoint to confirm the cookie is still accepted.
+
+Useful variables:
+
+```bash
+export KB_BBDOWN_PATH="/path/to/BBDown"
+```
+
+### ZSXQ
+
+Knowledge Planet requires an access token and user agent. Tokens expire
+frequently, so the Web Console Settings page provides a status check.
+
+Useful variables:
+
+```bash
+export KB_ZSXQ_ACCESS_TOKEN="..."
+export KB_ZSXQ_USER_AGENT="..."
+```
+
+The same values can also be stored in `.zsxq_credentials.json` for local use.
+
+## LLM And Retrieval
+
+Core chat/parser/normalize settings:
+
+```bash
+export KB_LLM_BASE_URL="https://dashscope.aliyuncs.com/compatible-mode/v1"
+export KB_LLM_API_KEY="..."
+export KB_LLM_MODEL="qwen3.5-plus"
+export KB_LLM_TEMPERATURE="0.0"
+```
+
+Embedding and rerank default to `KB_LLM_API_KEY` unless their own API keys are
+set:
+
+```bash
+export KB_EMBEDDING_MODEL="text-embedding-v4"
+export KB_EMBEDDING_DIMENSION="1024"
+export KB_EMBEDDING_BATCH_SIZE="10"
+export KB_RERANK_MODEL="qwen3-rerank"
+export KB_RERANK_TOP_N="30"
+```
+
+Elasticsearch:
+
+```bash
+export KB_ES_URL="http://127.0.0.1:9200"
+export KB_ES_INDEX="personal_kb_topic_cards"
+export KB_ES_TEXT_ANALYZER="smartcn"
+```
+
+`KB_ES_TEXT_ANALYZER` affects index creation. If it changes, recreate the index:
+
+```bash
+./kb index --recreate
+```
+
+## Visual Normalize
+
+Video visual extraction is controlled by local extraction settings and visual LLM
+settings:
+
+```bash
+export KB_VISUAL_ENABLED="1"
+export KB_VISUAL_OCR_WORKERS="2"
+export KB_VISUAL_SCENE_THRESHOLDS="0.08,0.12,0.18"
+export KB_VISUAL_MAX_FRAMES_PER_HOUR="400"
+export KB_VISUAL_FRAME_SELECTION_MODEL="qwen3.5-flash"
+export KB_VISUAL_VISION_MODEL="qwen3.5-flash"
+```
+
+`extract` only creates local visual artifacts and OCR caches. Frame selection and
+vision recognition are normalize stages and can run through Batch File mode.
+
+## ASR
+
+```bash
+export KB_ASR_MODEL="turbo"
+export KB_ASR_DEVICE="cuda"
+export KB_ASR_COMPUTE_TYPE="float16"
+export KB_ASR_BEAM_SIZE="5"
+export KB_ASR_VAD_FILTER="1"
+export KB_SPARSE_TIMESTAMP_SECONDS="30"
+```
+
+Use `KB_ASR_MODEL=large-v3` when quality matters more than runtime.

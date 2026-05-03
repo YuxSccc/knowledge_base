@@ -35,7 +35,7 @@ Important fields:
 - `item_id`, `creator`, `organizations`, `source_type`, `series_ids`, `types` are keyword filter fields.
 - `published_at` and `published_at_ts` support date filters and tie-break sorting.
 - `topic`, `summary`, `details`, `tables_text`, `canonical_terms`, `surface_terms`, `instruments`, `entities`, and `doc_summary` are BM25 text fields.
-- `embedding` is a `dense_vector` generated from the topic card's title, metadata, summary, terms, instruments, and entities. V3 `details` and `tables` are excluded from embedding.
+- `embedding` is a `dense_vector` generated from the topic card's title, creator/date/series metadata, topic, summary, terms, instruments, and entities. V3 `details`, `tables`, and `doc_summary` are excluded from embedding.
 - `search_text` is a low-weight debug/helper field, not the main source of ranking.
 
 ## Ranking V1
