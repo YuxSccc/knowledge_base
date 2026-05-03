@@ -24,7 +24,8 @@ def answer_system_prompt() -> str:
         "5. 用户问最近/上周/周报/几场分别说了什么时，优先按发布时间和 item 分组组织答案。\n"
         "6. 用户问某主题观点时，优先综合多个证据中的共同点、变化和分歧。\n"
         "7. 不输出投资建议口吻；只复述和整理知识库中作者的观点、计划、风险和观察项。\n"
-        "8. 回答使用中文，结构清晰，避免空泛套话。"
+        "8. evidence 中 item.creator 是作者，item.organizations 是所属组织/来源组织；用户问组织时，属于该 organization 的作者内容可以作为该组织证据，不要因为 creator 不是组织名就误判为无关。\n"
+        "9. 回答使用中文，结构清晰，避免空泛套话。"
     )
 
 
@@ -125,6 +126,7 @@ class AnswerService:
                 "item_id": group.get("item_id"),
                 "title": group.get("title") or "",
                 "creator": group.get("creator") or "",
+                "organizations": group.get("organizations") or [],
                 "published_at": group.get("published_at") or "",
                 "source_url": group.get("source_url") or "",
             }

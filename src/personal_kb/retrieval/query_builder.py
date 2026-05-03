@@ -220,10 +220,9 @@ def apply_time_decay(query: dict[str, Any], *, decay: dict[str, Any] | None) -> 
 
 def filters(canonical: CanonicalQuery, *, catalog: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     query_filters: list[dict[str, Any]] = []
-    if canonical.creators:
-        query_filters.append({"terms": {"creator": expand_creator_terms(canonical.creators, catalog=catalog)}})
-    if canonical.organizations:
-        query_filters.append({"terms": {"organizations": canonical.organizations}})
+    identity_filter = _identity_filter(canonical, catalog=catalog)
+    if identity_filter:
+        query_filters.append(identity_filter)
     if canonical.source_types:
         query_filters.append({"terms": {"source_type": canonical.source_types}})
     if canonical.series:
@@ -241,6 +240,27 @@ def filters(canonical: CanonicalQuery, *, catalog: dict[str, Any] | None = None)
     if range_filter:
         query_filters.append({"range": {"published_at_ts": range_filter}})
     return query_filters
+
+
+def _identity_filter(canonical: CanonicalQuery, *, catalog: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """Build the target identity filter.
+
+    Creator and organization are both user-facing identity targets. Treating them
+    as separate bool.filter clauses makes queries like "A 和 B 最近..." require a
+    single document to belong to both identities. That is too strict for multi-
+    target discovery. Source type, series and time remain hard AND filters.
+    """
+
+    identity_should: list[dict[str, Any]] = []
+    if canonical.creators:
+        identity_should.append({"terms": {"creator": expand_creator_terms(canonical.creators, catalog=catalog)}})
+    if canonical.organizations:
+        identity_should.append({"terms": {"organizations": canonical.organizations}})
+    if not identity_should:
+        return None
+    if len(identity_should) == 1:
+        return identity_should[0]
+    return {"bool": {"should": identity_should, "minimum_should_match": 1}}
 
 
 def preset_time_filter(canonical: CanonicalQuery) -> dict[str, Any] | None:

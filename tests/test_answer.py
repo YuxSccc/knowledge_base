@@ -35,6 +35,7 @@ class AnswerServiceTests(unittest.TestCase):
         self.assertIn("只使用 evidence pack", prompt)
         self.assertIn("[E1]", prompt)
         self.assertIn("弱相关证据", prompt)
+        self.assertIn("item.organizations", prompt)
 
     def test_answer_uses_grouped_hits_as_evidence_pack(self) -> None:
         with tempfile.TemporaryDirectory() as tempdir:
@@ -52,6 +53,7 @@ class AnswerServiceTests(unittest.TestCase):
                             "item_id": "item_1",
                             "title": "标题",
                             "creator": "作者",
+                            "organizations": ["研究机构"],
                             "published_at": "2026-03-30T00:00:00+08:00",
                             "source_url": "https://example.test",
                             "cards": [
@@ -95,9 +97,11 @@ class AnswerServiceTests(unittest.TestCase):
         self.assertEqual(result["answer_markdown"], "回答 [E1]")
         self.assertEqual(result["citations"][0]["id"], "E1")
         self.assertEqual(result["citations"][0]["topic"], "大豆")
+        self.assertEqual(result["citations"][0]["organizations"], ["研究机构"])
         request_payload = post.call_args.kwargs["json"]
         user_payload = json.loads(request_payload["messages"][1]["content"])
         self.assertEqual(len(user_payload["evidence"]), 1)
+        self.assertEqual(user_payload["evidence"][0]["item"]["organizations"], ["研究机构"])
         self.assertEqual(user_payload["evidence"][0]["card"]["summary"], "大豆价格处于低位。")
         self.assertNotIn("不应进入 evidence", request_payload["messages"][1]["content"])
 

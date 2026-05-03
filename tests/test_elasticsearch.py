@@ -16,6 +16,7 @@ from personal_kb.config import AppPaths, Settings
 from personal_kb.db import Database
 from personal_kb.elasticsearch import ElasticsearchDocumentBuilder, ElasticsearchIndexService, ElasticsearchRetrievalService, _index_body
 from personal_kb.query_schema import CanonicalQuery
+from personal_kb.retrieval.ranking import group_by_item
 from personal_kb.storage import item_paths, write_json
 
 
@@ -234,7 +235,7 @@ class ElasticsearchTests(unittest.TestCase):
                 ) as embedding_cls:
                     client = client_cls.return_value
                     client.get_item_documents.return_value = [
-                        {"_id": document.id, "_source": dict(document.payload)} for document in existing_docs
+                        {"_id": document.id, "_source": {**document.payload, "embedding": [0.1] * 1024}} for document in existing_docs
                     ]
                     result = ElasticsearchIndexService(paths=paths, settings=settings, db=db).index_items([item])
                     self.assertEqual(result[0], {"item_id": "item_a", "status": "skipped", "reason": "already_indexed", "documents": 2})
@@ -243,6 +244,32 @@ class ElasticsearchTests(unittest.TestCase):
                     embedding_cls.return_value.embed_texts.assert_not_called()
                     client.delete_items.assert_not_called()
                     client.index_document.assert_not_called()
+            finally:
+                db.close()
+
+    def test_index_rebuilds_current_item_docs_when_embedding_is_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = AppPaths.from_root(root)
+            paths.ensure()
+            db = Database(paths.meta_db)
+            try:
+                item = _seed(db, paths)
+                settings = _settings(root)
+                existing_docs = ElasticsearchDocumentBuilder(db=db).build(item)
+                with patch("personal_kb.retrieval.indexing.ElasticsearchClient") as client_cls, patch(
+                    "personal_kb.retrieval.indexing.DashScopeEmbeddingClient"
+                ) as embedding_cls:
+                    client = client_cls.return_value
+                    client.get_item_documents.return_value = [
+                        {"_id": document.id, "_source": dict(document.payload)} for document in existing_docs
+                    ]
+                    embedding_cls.return_value.embed_texts.return_value = [[0.1] * 1024, [0.2] * 1024]
+                    result = ElasticsearchIndexService(paths=paths, settings=settings, db=db).index_items([item])
+                    self.assertEqual(result[0]["status"], "indexed")
+                    embedding_cls.return_value.embed_texts.assert_called_once()
+                    client.delete_items.assert_called_once_with(["item_a"])
+                    self.assertEqual(client.index_document.call_count, 2)
             finally:
                 db.close()
 
@@ -310,7 +337,18 @@ class ElasticsearchTests(unittest.TestCase):
                     result = ElasticsearchRetrievalService(root=root, paths=paths, settings=settings, db=db).retrieve("地平线石油")
                     request = result["retrieval_plan"]["bm25_request"]
                     filters = _query_bool(request)["filter"]
-                    self.assertIn({"terms": {"creator": ["Ariston"]}}, filters)
+                    self.assertIn(
+                        {
+                            "bool": {
+                                "should": [
+                                    {"terms": {"creator": ["Ariston"]}},
+                                    {"terms": {"organizations": ["地平线"]}},
+                                ],
+                                "minimum_should_match": 1,
+                            }
+                        },
+                        filters,
+                    )
                     self.assertIn({"terms": {"series_ids": ["weekly_wrap"]}}, filters)
                     self.assertEqual(_query_bool(request)["should"], [{"terms": {"types": ["viewpoint"], "boost": 1.5}}])
                     self.assertEqual(request["sort"][0], {"published_at_ts": {"order": "desc", "missing": "_last"}})
@@ -418,6 +456,35 @@ class ElasticsearchTests(unittest.TestCase):
             finally:
                 db.close()
 
+    def test_group_by_item_respects_published_at_first_sort_without_specific_topic(self) -> None:
+        canonical = CanonicalQuery.from_dict(
+            {
+                "mode": "item_summary",
+                "time_range": {"preset": "latest", "gte": None, "lte": None},
+                "intent_terms": ["观点"],
+                "sort": [{"field": "published_at", "order": "desc"}],
+                "limit_items": 1,
+            }
+        )
+        hits = [
+            {
+                "item_id": "old",
+                "title": "old",
+                "score": 0.99,
+                "published_at": "2026-04-12T00:00:00+08:00",
+                "published_at_ts": 1775923200,
+            },
+            {
+                "item_id": "new",
+                "title": "new",
+                "score": 0.10,
+                "published_at": "2026-04-26T00:00:00+08:00",
+                "published_at_ts": 1777132800,
+            },
+        ]
+        grouped = group_by_item(hits, canonical=canonical, limit=2)
+        self.assertEqual([row["item_id"] for row in grouped], ["new", "old"])
+
     def test_vector_candidate_request_uses_same_schema_filters(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -453,8 +520,18 @@ class ElasticsearchTests(unittest.TestCase):
                 )
                 filters = request["query"]["bool"]["filter"]
                 self.assertEqual(request["size"], 30)
-                self.assertIn({"terms": {"creator": ["之亦", "之亦Alva"]}}, filters)
-                self.assertIn({"terms": {"organizations": ["地平线"]}}, filters)
+                self.assertIn(
+                    {
+                        "bool": {
+                            "should": [
+                                {"terms": {"creator": ["之亦", "之亦Alva"]}},
+                                {"terms": {"organizations": ["地平线"]}},
+                            ],
+                            "minimum_should_match": 1,
+                        }
+                    },
+                    filters,
+                )
                 self.assertIn({"terms": {"source_type": ["xiaohongshu_live_replay"]}}, filters)
                 self.assertIn({"terms": {"series_ids": ["zhiyi_weekly_meeting"]}}, filters)
                 self.assertIn({"range": {"published_at": {"gte": "now-45d/d", "lte": "now"}}}, filters)

@@ -27,6 +27,7 @@ backups/
 # Local tool state / credentials
 BBDown.data
 .zsxq_credentials.json
+normalize_batch_*.json
 
 # Vendored binary / ad-hoc local artifacts
 BBDown
@@ -46,3 +47,9 @@ eval
 
 scripts/*
 !scripts/backfill_bilibili_raw_video.py
+
+# Vendored downloader cache/install artifacts
+vendors/xhs_replay_downloader/.git/
+vendors/xhs_replay_downloader/.git
+vendors/xhs_replay_downloader/node_modules/
+vendors/xhs_replay_downloader/.runtime-libs-cache/

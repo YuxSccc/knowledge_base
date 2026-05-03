@@ -70,6 +70,19 @@ class AppNormalizeTests(unittest.TestCase):
         normalize_mock.assert_called_once_with([], use_batch=True)
         self.assertEqual(result, [{"item_id": "item_failed", "status": "skipped", "reason": "item_not_ready", "item_status": "failed"}])
 
+    def test_collect_only_does_not_resolve_or_submit_items(self) -> None:
+        self._upsert_item("item_ready", status="extracted")
+
+        with (
+            patch.object(self.app.normalizer, "collect_batch_updates", return_value=[{"status": "stage_completed"}]) as collect_mock,
+            patch.object(self.app.normalizer, "normalize_items", return_value=[]) as normalize_mock,
+        ):
+            result = self.app.normalize(use_batch=True, collect_only=True)
+
+        collect_mock.assert_called_once_with()
+        normalize_mock.assert_not_called()
+        self.assertEqual(result, [{"status": "stage_completed"}])
+
 
 if __name__ == "__main__":
     unittest.main()

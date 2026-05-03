@@ -156,7 +156,6 @@ class ElasticsearchClient:
             json={
                 "size": 1000,
                 "query": {"term": {"item_id": item_id}},
-                "_source": {"excludes": ["embedding"]},
                 "sort": [{"card_index": {"order": "asc"}}],
             },
             timeout=self.timeout,

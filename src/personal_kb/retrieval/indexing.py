@@ -83,6 +83,9 @@ class ElasticsearchIndexService:
             return False
         for document in documents:
             source = existing_by_id.get(document.id) or {}
+            embedding = source.get("embedding")
+            if not isinstance(embedding, list) or len(embedding) != int(self.settings.embedding_dimension):
+                return False
             for key, value in document.payload.items():
                 if source.get(key) != value:
                     return False
@@ -96,4 +99,3 @@ class ElasticsearchIndexService:
         item_ids = [str(item["item_id"]) for item in items or []]
         result = client.delete_items(item_ids)
         return {"status": "deleted", "item_ids": item_ids, "result": result}
-

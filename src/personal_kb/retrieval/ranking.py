@@ -122,6 +122,7 @@ def group_by_item(hits: list[dict[str, Any]], *, canonical: CanonicalQuery, limi
                 "published_at": hit.get("published_at") or "",
                 "published_at_ts": hit.get("published_at_ts") or 0,
                 "series": hit.get("series") or [],
+                "organizations": (hit.get("metadata") or {}).get("organizations") or [],
                 "source_url": hit.get("source_url") or "",
                 "score": 0.0,
                 "cards": [],
@@ -132,7 +133,7 @@ def group_by_item(hits: list[dict[str, Any]], *, canonical: CanonicalQuery, limi
             group["cards"].append(hit)
     ordered = list(grouped.values())
     specific = specific_topics(canonical.primary_topics or canonical.topics)
-    chronological_mode = canonical.mode in {"discover_recent", "series_slice_summary"} and not specific
+    chronological_mode = _prefers_chronological_item_order(canonical=canonical, specific_topics=specific)
     if chronological_mode:
         ordered.sort(
             key=lambda row: (int(row.get("published_at_ts") or 0), float(row.get("score") or 0)),
@@ -144,6 +145,14 @@ def group_by_item(hits: list[dict[str, Any]], *, canonical: CanonicalQuery, limi
             reverse=True,
         )
     return ordered[:limit]
+
+
+def _prefers_chronological_item_order(*, canonical: CanonicalQuery, specific_topics: list[str]) -> bool:
+    if specific_topics:
+        return False
+    if canonical.sort and canonical.sort[0].field == "published_at":
+        return True
+    return canonical.mode in {"discover_recent", "series_slice_summary"}
 
 
 def assess_answerability(

@@ -15,7 +15,7 @@ from typing import Any
 
 from .config import AppPaths, Settings
 from .db import Database
-from .ingest_common import build_creator_native, build_source_native, upsert_creator_record
+from .ingest_common import build_creator_native, build_source_native, is_skip_reingest_item_status, upsert_creator_record
 from .media_common import MediaItemPipeline
 from .storage import item_paths, stable_id, write_json
 from .transcription import Transcriber
@@ -350,6 +350,16 @@ class BilibiliIngestor:
             }
         )
         item = self.db.get_item(item_id)
+        if existing and is_skip_reingest_item_status(existing.get("status")):
+            logger.info("skipping bilibili unavailable item_id=%s title=%s", item_id, title)
+            return {
+                "item_id": item_id,
+                "title": item["title"],
+                "status": "skipped",
+                "reason": "marked_unavailable",
+                "source_url": item["source_url"],
+                "group_key": item["group_key"],
+            }
         logger.info("prepared item item_id=%s title=%s", item_id, title)
         raw_video_path = self._ensure_video_downloaded(item, inspection, page, source_native)
         self.media.ensure_probe(

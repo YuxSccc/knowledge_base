@@ -16,7 +16,7 @@ from .documents import LocalDocumentIngestor, is_supported_document_path
 from .elasticsearch import ElasticsearchIndexService, ElasticsearchRetrievalService
 from .extract import ExtractionService
 from .exporter import Exporter
-from .ingest_common import is_ready_item_status
+from .ingest_common import is_ready_item_status, is_skip_reingest_item_status
 from .normalize import NormalizationService
 from .series import SeriesClassifier
 from .storage import item_paths
@@ -113,13 +113,13 @@ class KnowledgeBaseApp:
 
     def add_url(self, url: str) -> list[dict[str, object]]:
         direct = self.db.get_item_by_source_url(url)
-        if direct and is_ready_item_status(direct.get("status")):
+        if direct and (is_ready_item_status(direct.get("status")) or is_skip_reingest_item_status(direct.get("status"))):
             return [
                 {
                     "item_id": direct["item_id"],
                     "title": direct["title"],
                     "status": "skipped",
-                    "reason": "already_ingested",
+                    "reason": "already_ingested" if is_ready_item_status(direct.get("status")) else "marked_unavailable",
                     "source_url": direct["source_url"],
                     "group_key": direct["group_key"],
                 }
@@ -166,6 +166,20 @@ class KnowledgeBaseApp:
         total = len(video_urls)
         for index, video_url in enumerate(video_urls, start=1):
             logger.info("bulk ingest progress %s/%s url=%s", index, total, video_url)
+            existing_items = self._existing_bilibili_items_for_url(video_url)
+            if existing_items:
+                results.extend(
+                    {
+                        "item_id": item["item_id"],
+                        "title": item["title"],
+                        "status": "skipped",
+                        "reason": "already_ingested" if is_ready_item_status(item.get("status")) else "marked_unavailable",
+                        "source_url": item["source_url"],
+                        "group_key": item["group_key"],
+                    }
+                    for item in existing_items
+                )
+                continue
             try:
                 batch_results = self.bilibili.add(video_url)
                 results.extend(batch_results)
@@ -228,7 +242,11 @@ class KnowledgeBaseApp:
     def list_up_videos(self, space_url: str) -> list[str]:
         return self.bilibili.list_creator_videos(space_url)
 
-    def normalize(self, target: str | None = None, *, use_batch: bool = False) -> list[dict[str, Any]]:
+    def normalize(self, target: str | None = None, *, use_batch: bool = False, collect_only: bool = False) -> list[dict[str, Any]]:
+        if collect_only:
+            if target is not None:
+                raise ValueError("normalize --collect-only does not support target; it only collects pending batch results")
+            return self.normalizer.collect_batch_updates()
         items = self._resolve_items(target)
         if not items and target is not None:
             logger.info("normalize target not ingested yet; adding first target=%s", target)
@@ -458,7 +476,7 @@ class KnowledgeBaseApp:
         return [
             item
             for item in items
-            if is_ready_item_status(item.get("status"))
+            if is_ready_item_status(item.get("status")) or is_skip_reingest_item_status(item.get("status"))
         ]
 
     @property

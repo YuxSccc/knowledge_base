@@ -53,7 +53,7 @@ class NormalizationService:
 
     def normalize_items(self, items: list[dict[str, Any]], *, use_batch: bool = False) -> list[dict[str, Any]]:
         self._validate_config()
-        results = self._collect_batch_updates()
+        results = self.collect_batch_updates()
         updated_final_item_ids = {
             str(row["item_id"])
             for row in results
@@ -258,6 +258,10 @@ class NormalizationService:
                     }
                 )
         return results
+
+    def collect_batch_updates(self) -> list[dict[str, Any]]:
+        self._validate_config()
+        return self._collect_batch_updates()
 
     def _normalize_item_sync(self, item: dict[str, Any]) -> dict[str, Any]:
         item_id = str(item["item_id"])

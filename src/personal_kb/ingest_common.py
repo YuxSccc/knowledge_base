@@ -8,10 +8,15 @@ from .storage import rel_path, sha256_file, stable_id
 from .utils import utc_now_iso
 
 READY_ITEM_STATUSES = frozenset({"downloaded", "extracted", "normalized", "transcribed"})
+SKIP_REINGEST_ITEM_STATUSES = frozenset({"unavailable", "ignored"})
 
 
 def is_ready_item_status(status: Any) -> bool:
     return str(status or "") in READY_ITEM_STATUSES
+
+
+def is_skip_reingest_item_status(status: Any) -> bool:
+    return str(status or "") in SKIP_REINGEST_ITEM_STATUSES
 
 
 def compact_metadata(value: Any) -> Any:

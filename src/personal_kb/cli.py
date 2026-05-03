@@ -54,6 +54,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Submit batch-file normalize requests instead of running synchronous chat completions",
     )
+    normalize_parser.add_argument(
+        "--collect-only",
+        action="store_true",
+        help="Only collect completed normalize batch results; do not submit new stage requests",
+    )
 
     classify_series_parser = subparsers.add_parser("classify-series", help="Classify normalized items into stable series metadata")
     classify_series_parser.add_argument("target", nargs="?", help="Item ID, URL, creator name, or omit for all items")
@@ -181,7 +186,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "normalize":
-        print(json.dumps(app.normalize(args.target, use_batch=args.batch), ensure_ascii=False, indent=2))
+        print(json.dumps(app.normalize(args.target, use_batch=args.batch, collect_only=args.collect_only), ensure_ascii=False, indent=2))
         return 0
 
     if args.command == "classify-series":
