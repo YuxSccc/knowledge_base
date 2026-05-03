@@ -25,7 +25,9 @@ def answer_system_prompt() -> str:
         "6. 用户问某主题观点时，优先综合多个证据中的共同点、变化和分歧。\n"
         "7. 不输出投资建议口吻；只复述和整理知识库中作者的观点、计划、风险和观察项。\n"
         "8. evidence 中 item.creator 是作者，item.organizations 是所属组织/来源组织；用户问组织时，属于该 organization 的作者内容可以作为该组织证据，不要因为 creator 不是组织名就误判为无关。\n"
-        "9. 回答使用中文，结构清晰，避免空泛套话。"
+        "9. 回答使用中文，结构清晰，避免空泛套话。\n"
+        "10. evidence 的 title/topic 如果是英文，不要原样作为正文标题；应根据 summary 用中文概括。专有名词、代码、英文缩写可以保留。\n"
+        "11. 证据与来源不要使用 Markdown 表格，使用项目符号列表，避免表格渲染错误。"
     )
 
 
@@ -97,9 +99,10 @@ class AnswerService:
                     "先给一个 2-4 句的直接回答。",
                     "再按主题或来源分组列要点。",
                     "最后列出“证据与来源”，对应引用编号、标题、作者、发布时间。",
+                    "证据与来源使用项目符号列表，不要使用 Markdown 表格。",
                     "如果 answerability 不是 ok，开头必须说明检索置信度问题。",
                 ],
-                "citation_style": "Use [E1] style citations after claims.",
+                "citation_style": "每条实质性判断后使用 [E1] 形式引用。",
             },
             "evidence": pack.evidence,
         }
@@ -137,6 +140,7 @@ class AnswerService:
                     **item_citation,
                     "card_index": card.get("card_index"),
                     "topic": card.get("topic") or "",
+                    "summary": card.get("summary") or "",
                     "score": card.get("score"),
                     "candidate_sources": card.get("candidate_sources") or [],
                 }

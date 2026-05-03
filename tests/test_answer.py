@@ -36,6 +36,8 @@ class AnswerServiceTests(unittest.TestCase):
         self.assertIn("[E1]", prompt)
         self.assertIn("弱相关证据", prompt)
         self.assertIn("item.organizations", prompt)
+        self.assertIn("不要原样作为正文标题", prompt)
+        self.assertIn("不要使用 Markdown 表格", prompt)
 
     def test_answer_uses_grouped_hits_as_evidence_pack(self) -> None:
         with tempfile.TemporaryDirectory() as tempdir:
@@ -97,10 +99,13 @@ class AnswerServiceTests(unittest.TestCase):
         self.assertEqual(result["answer_markdown"], "回答 [E1]")
         self.assertEqual(result["citations"][0]["id"], "E1")
         self.assertEqual(result["citations"][0]["topic"], "大豆")
+        self.assertEqual(result["citations"][0]["summary"], "大豆价格处于低位。")
         self.assertEqual(result["citations"][0]["organizations"], ["研究机构"])
         request_payload = post.call_args.kwargs["json"]
         user_payload = json.loads(request_payload["messages"][1]["content"])
         self.assertEqual(len(user_payload["evidence"]), 1)
+        self.assertTrue(any("不要使用 Markdown 表格" in row for row in user_payload["instructions"]["format"]))
+        self.assertEqual(user_payload["instructions"]["citation_style"], "每条实质性判断后使用 [E1] 形式引用。")
         self.assertEqual(user_payload["evidence"][0]["item"]["organizations"], ["研究机构"])
         self.assertEqual(user_payload["evidence"][0]["card"]["summary"], "大豆价格处于低位。")
         self.assertNotIn("不应进入 evidence", request_payload["messages"][1]["content"])

@@ -106,6 +106,7 @@ def build_stage2_prompt(
 - Details 是用户点开 evidence 后阅读的细节，可以比 Summary 详细，但必须可追溯到输入。
 - Tables 只放正规研报里也能成立的表格：同类项目、同单位或同一维度对比、通常 3 行以上。不要把零散事实硬塞进表格。
 - Types 字段只能从允许枚举中选择，不能新增自创标签；策略更新/调仓/组合计划应归入 overview、viewpoint、prediction、watch 或 risk。
+- 中文资料的 Canonical Title 和每个 Topic 必须用中文概括；英文只用于专有名词、代码、英文缩写、证券简称或原文固定栏目名。
 - Canonical Terms 必须是稳定、简洁的规范词，可以是中文、英文、缩写或原文常用表达。
 - 不要把两种语言合并成“中文（English）”或“English（中文）”这类括号项；如果两种表达都有检索价值，分别写成两个独立 term。
 - Canonical Terms / Surface Terms 只写高置信度、用户可能检索的词；不要写 ASR 错词、疑似实体、纠错说明或低置信度猜测。

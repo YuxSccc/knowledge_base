@@ -128,8 +128,9 @@ type Citation = {
   creator: string;
   published_at: string;
   source_url: string;
-  card_index: number;
+  card_index: number | null;
   topic: string;
+  summary?: string;
   score: number;
   candidate_sources: string[];
 };
@@ -396,7 +397,7 @@ function App() {
 
   function openCitation(citation: Citation) {
     setAskItemId(citation.item_id);
-    setAskCardIndex(Number(citation.card_index || 0));
+    setAskCardIndex(citation.card_index ? Number(citation.card_index) : null);
   }
 
   function loadHistoryEntry(entry: HistoryEntry) {
@@ -1408,8 +1409,10 @@ function EvidenceByItem({ citations, onOpenCitation }: { citations: Citation[]; 
       {groups.map((group) => (
         <article key={group.item.item_id} className="evidence-item">
           <header>
-            <strong>{group.item.title}</strong>
-            <span>{group.item.creator} · {formatDate(group.item.published_at)}</span>
+            <button className="evidence-item-open" onClick={() => onOpenCitation({ ...group.item, card_index: null })}>
+              <strong>{group.item.title}</strong>
+              <span>{group.item.creator} · {formatDate(group.item.published_at)}</span>
+            </button>
           </header>
           <div className="evidence-card-list">
             {group.cards.map((citation) => (
@@ -1417,6 +1420,7 @@ function EvidenceByItem({ citations, onOpenCitation }: { citations: Citation[]; 
                 <span className="evidence-id">{citation.id}</span>
                 <span className="card-label">Card {citation.card_index}</span>
                 <strong>{citation.topic}</strong>
+                {citation.summary && <span className="evidence-summary">{citation.summary}</span>}
                 <small>score {formatScore(citation.score)} · {(citation.candidate_sources || []).join(" + ")}</small>
               </button>
             ))}

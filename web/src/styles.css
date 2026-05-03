@@ -477,6 +477,18 @@ textarea::placeholder {
   background: rgba(255, 255, 255, .045);
 }
 .evidence-item header { display: grid; gap: 5px; margin-bottom: 10px; }
+.evidence-item-open {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  padding: 0;
+  text-align: left;
+  display: grid;
+  gap: 5px;
+  cursor: pointer;
+}
+.evidence-item-open:hover strong { color: var(--clay); }
 .evidence-item header strong { line-height: 1.35; }
 .evidence-item header span { color: var(--muted); font-size: 12px; }
 .evidence-card-list { display: grid; gap: 8px; }
@@ -493,6 +505,16 @@ textarea::placeholder {
   align-items: center;
 }
 .evidence-card strong { grid-column: 1 / -1; font-size: 13px; }
+.evidence-summary {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
 .evidence-card small { grid-column: 1 / -1; color: var(--muted); }
 .evidence-id { color: var(--clay); font-weight: 950; }
 .card-label {
