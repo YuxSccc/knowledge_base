@@ -1,3 +1,0 @@
-[submodule "vendors/xhs_replay_downloader"]
-	path = vendors/xhs_replay_downloader
-	url = git@github.com:YuxSccc/xhs_replay_downloader.git

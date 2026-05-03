@@ -10,9 +10,22 @@ https://www.xiaohongshu.com/fe/live-h5/page/live_replay/...
 
 ## 依赖
 
-- `node`
+- Node.js `>= 18`
 - `npm`
 - `ffmpeg`
+
+依赖版本由 `package-lock.json` 固定。首次使用前建议在项目根目录执行：
+
+```bash
+bash scripts/setup_xhs_downloader.sh
+```
+
+也可以在本目录手动执行：
+
+```bash
+npm ci
+npx playwright install chromium
+```
 
 ## 快速开始
 

@@ -17,6 +17,9 @@ dependencies = [
   "uvicorn>=0.30.0",
 ]
 
+[project.scripts]
+kb = "personal_kb.cli:main"
+
 [tool.setuptools]
 package-dir = {"" = "src"}
 

@@ -22,6 +22,9 @@ from .storage import item_paths
 from .tencent_meeting import is_tencent_meeting_curl_recipe
 
 
+LOGGER = logging.getLogger(__name__)
+
+
 class TargetRequest(BaseModel):
     target: str | None = None
 
@@ -336,6 +339,8 @@ def create_app(root: Path | None = None) -> FastAPI:
             if path and candidate.exists() and candidate.is_file():
                 return FileResponse(candidate)
             return FileResponse(static_dir / "index.html")
+    else:
+        LOGGER.warning("web/dist not found; API routes are available but the Web Console is not mounted")
 
     return app
 

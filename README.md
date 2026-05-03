@@ -32,7 +32,7 @@
 
 - `xiaohongshu_live_replay`
   - 支持小红书直播回放分享链接
-  - 使用 vendored downloader：[`vendors/xhs_replay_downloader`](/home/yux/github/personal_knowledge_base/vendors/xhs_replay_downloader)
+  - 使用 vendored downloader：[`vendors/xhs_replay_downloader`](vendors/xhs_replay_downloader)
 
 - `tencent_meeting_recording`
   - 支持 Chrome DevTools 复制的 `Copy as cURL (bash)`
@@ -49,17 +49,43 @@
 
 ## 安装
 
-要求：
+核心要求：
 
 - Python `>= 3.10`
 - `ffmpeg`
 - `ffprobe`
 - GPU 可选，但 ASR 建议使用 GPU
 
-安装：
+可选能力要求：
+
+- Web Console：Node.js `>= 18` 和 `npm`
+- 小红书直播回放：Node.js、npm、Playwright Chromium、`ffmpeg`
+- 视频视觉增强：`tesseract`
+- 检索：Elasticsearch 8，建议安装 `analysis-smartcn` 插件
+- LLM / embedding / rerank：配置对应云端 API key
+
+安装 Python 包：
 
 ```bash
 pip install -e .
+```
+
+安装后可使用仓库内 `./kb`，也可以直接使用 console script：
+
+```bash
+kb --help
+```
+
+检查本地环境：
+
+```bash
+python scripts/check_environment.py
+```
+
+准备小红书 downloader：
+
+```bash
+bash scripts/setup_xhs_downloader.sh
 ```
 
 ## 目录
@@ -500,7 +526,7 @@ export KB_ANSWER_TIMEOUT_SECONDS="180"
 
 ```bash
 cd web
-npm install
+npm ci
 npm run build
 cd ..
 ./kb web --host 127.0.0.1 --port 8000

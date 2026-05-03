@@ -6,6 +6,7 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 .coverage
+*.tsbuildinfo
 
 # Build / packaging
 build/
@@ -47,6 +48,8 @@ eval
 
 scripts/*
 !scripts/backfill_bilibili_raw_video.py
+!scripts/check_environment.py
+!scripts/setup_xhs_downloader.sh
 
 # Vendored downloader cache/install artifacts
 vendors/xhs_replay_downloader/.git/

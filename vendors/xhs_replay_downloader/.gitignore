@@ -1,5 +1,4 @@
 node_modules/
-package-lock.json
 
 .runtime-libs/
 .runtime-libs-cache/

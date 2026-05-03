@@ -21,7 +21,11 @@ fi
 ensure_npm_deps() {
   if [ ! -d "$ROOT_DIR/node_modules/playwright" ]; then
     echo "Installing npm dependencies..."
-    (cd "$ROOT_DIR" && "$NPM_BIN" install)
+    if [ -f "$ROOT_DIR/package-lock.json" ]; then
+      (cd "$ROOT_DIR" && "$NPM_BIN" ci)
+    else
+      (cd "$ROOT_DIR" && "$NPM_BIN" install)
+    fi
   fi
 }
 
