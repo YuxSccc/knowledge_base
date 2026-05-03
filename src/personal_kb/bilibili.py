@@ -195,6 +195,18 @@ class BilibiliIngestor:
         if completed.returncode != 0:
             raise RuntimeError(f"BBDown login failed with exit code {completed.returncode}")
 
+    def bbdown_binary_path(self) -> Path:
+        return self._bbdown_candidate_path()
+
+    def bbdown_cookie_path(self) -> Path:
+        return self._bbdown_candidate_path().parent / "BBDown.data"
+
+    def _bbdown_candidate_path(self) -> Path:
+        configured = self.settings.bbdown_path
+        if configured:
+            return configured
+        return self.paths.tool_cache_dir / "bbdown" / "BBDown"
+
     def _parse_bbdown_info(self, url: str, stdout: str) -> dict[str, Any]:
         aid = None
         title = None
@@ -646,14 +658,10 @@ class BilibiliIngestor:
         return base
 
     def _bbdown_binary(self) -> Path:
-        configured = self.settings.bbdown_path
-        if configured and configured.exists():
-            return configured
-        tool_dir = self.paths.tool_cache_dir / "bbdown"
-        binary_path = tool_dir / "BBDown"
+        binary_path = self._bbdown_candidate_path()
         if binary_path.exists():
             return binary_path
-        return self._bootstrap_bbdown(tool_dir)
+        return self._bootstrap_bbdown(binary_path.parent)
 
     def _bootstrap_bbdown(self, tool_dir: Path) -> Path:
         tool_dir.mkdir(parents=True, exist_ok=True)

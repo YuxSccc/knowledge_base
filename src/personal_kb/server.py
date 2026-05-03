@@ -16,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .app import KnowledgeBaseApp
+from .auth import BilibiliAuthService, BilibiliQrSession, ZsxqAuthService
 from .config import AppPaths
 from .series import list_series_definitions
 from .storage import item_paths
@@ -82,6 +83,7 @@ def create_app(root: Path | None = None) -> FastAPI:
     resolved_root = (root or Path(__file__).resolve().parents[2]).resolve()
     kb = KnowledgeBaseApp(resolved_root)
     add_jobs = AddJobManager(kb)
+    bilibili_qr_sessions: dict[str, BilibiliQrSession] = {}
     app = FastAPI(title="Personal Knowledge Base", version="0.1.0")
     app.add_middleware(
         CORSMiddleware,
@@ -193,6 +195,40 @@ def create_app(root: Path | None = None) -> FastAPI:
     @app.delete("/api/add-presets/{preset_id}")
     def delete_add_preset(preset_id: str) -> dict[str, Any]:
         return {"deleted": kb.db.delete_add_preset(preset_id)}
+
+    @app.get("/api/auth/bilibili/status")
+    def bilibili_auth_status(online: bool = True) -> dict[str, Any]:
+        return BilibiliAuthService(kb.bilibili).status(online=online)
+
+    @app.post("/api/auth/bilibili/qr-login")
+    def start_bilibili_qr_login() -> dict[str, Any]:
+        login_id = uuid4().hex
+        session, payload = BilibiliAuthService(kb.bilibili).generate_qr_session(login_id=login_id)
+        bilibili_qr_sessions[login_id] = session
+        return payload
+
+    @app.get("/api/auth/bilibili/qr-login/{login_id}")
+    def poll_bilibili_qr_login(login_id: str) -> dict[str, Any]:
+        session = bilibili_qr_sessions.get(login_id)
+        if session is None:
+            raise HTTPException(status_code=404, detail=f"bilibili login session not found: {login_id}")
+        if datetime.now(timezone.utc).timestamp() > session.expires_at:
+            bilibili_qr_sessions.pop(login_id, None)
+            return {"status": "expired", "code": 86038}
+        result = BilibiliAuthService(kb.bilibili).poll_qr_session(qrcode_key=session.qrcode_key)
+        if result.get("status") in {"succeeded", "expired"}:
+            bilibili_qr_sessions.pop(login_id, None)
+        return result
+
+    @app.delete("/api/auth/bilibili/qr-login/{login_id}")
+    def cancel_bilibili_qr_login(login_id: str) -> dict[str, Any]:
+        existed = login_id in bilibili_qr_sessions
+        bilibili_qr_sessions.pop(login_id, None)
+        return {"deleted": 1 if existed else 0}
+
+    @app.get("/api/auth/zsxq/status")
+    def zsxq_auth_status(group_id: str | None = None) -> dict[str, Any]:
+        return ZsxqAuthService(kb.zsxq).status(group_id=group_id)
 
     @app.get("/api/series")
     def list_series() -> dict[str, Any]:
@@ -572,8 +608,10 @@ SETTINGS_CATALOG: list[dict[str, Any]] = [
     {"key": "KB_RERANK_TOP_N", "label": "Rerank Top N", "group": "Rerank", "is_secret": False, "settings_attr": "rerank_top_n"},
     {"key": "KB_ES_URL", "label": "Elasticsearch URL", "group": "Elasticsearch", "is_secret": False, "settings_attr": "es_url"},
     {"key": "KB_ES_INDEX", "label": "Elasticsearch Index", "group": "Elasticsearch", "is_secret": False, "settings_attr": "es_index"},
+    {"key": "KB_ES_TEXT_ANALYZER", "label": "Elasticsearch Text Analyzer", "group": "Elasticsearch", "is_secret": False, "settings_attr": "es_text_analyzer"},
     {"key": "KB_ES_USERNAME", "label": "Elasticsearch Username", "group": "Elasticsearch", "is_secret": False, "settings_attr": "es_username"},
     {"key": "KB_ES_PASSWORD", "label": "Elasticsearch Password", "group": "Elasticsearch", "is_secret": True, "settings_attr": "es_password"},
+    {"key": "KB_BBDOWN_PATH", "label": "BBDown Path", "group": "Sources", "is_secret": False, "settings_attr": "bbdown_path"},
     {"key": "KB_ZSXQ_ACCESS_TOKEN", "label": "ZSXQ Access Token", "group": "Sources", "is_secret": True, "settings_attr": "zsxq_access_token"},
     {"key": "KB_ZSXQ_USER_AGENT", "label": "ZSXQ User Agent", "group": "Sources", "is_secret": False, "settings_attr": "zsxq_user_agent"},
     {"key": "KB_ASR_MODEL", "label": "ASR Model", "group": "ASR", "is_secret": False, "settings_attr": "asr_model"},

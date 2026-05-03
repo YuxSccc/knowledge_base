@@ -214,6 +214,44 @@ type AppSetting = {
   updated_at?: string;
 };
 
+type BilibiliAuthStatus = {
+  tool_available: boolean;
+  bbdown_path?: string | null;
+  cookie_file?: string | null;
+  cookie_present: boolean;
+  required_cookie_keys_present: boolean;
+  online_checked: boolean;
+  logged_in: boolean;
+  expires_at?: string;
+  uname?: string;
+  mid?: string;
+  error?: string;
+};
+
+type ZsxqAuthStatus = {
+  configured: boolean;
+  valid: boolean;
+  online_checked: boolean;
+  groups_count?: number;
+  visible_group?: boolean | null;
+  source?: string;
+  error?: string;
+};
+
+type BilibiliQrLogin = {
+  login_id: string;
+  qrcode_url: string;
+  qrcode_data_url: string;
+  expires_at: string;
+};
+
+type BilibiliQrPoll = {
+  status: "waiting_scan" | "waiting_confirm" | "expired" | "succeeded" | "unknown";
+  code: number;
+  message?: string;
+  logged_in?: boolean;
+};
+
 const api = {
   items(): Promise<{ items: ItemSummary[]; creators: string[]; source_types: string[] }> {
     return request("/api/items");
@@ -295,6 +333,21 @@ const api = {
   },
   deleteSetting(key: string): Promise<{ deleted: number }> {
     return request(`/api/settings/${encodeURIComponent(key)}`, { method: "DELETE" });
+  },
+  bilibiliAuthStatus(): Promise<BilibiliAuthStatus> {
+    return request("/api/auth/bilibili/status?online=true");
+  },
+  startBilibiliQrLogin(): Promise<BilibiliQrLogin> {
+    return request("/api/auth/bilibili/qr-login", { method: "POST" });
+  },
+  pollBilibiliQrLogin(loginId: string): Promise<BilibiliQrPoll> {
+    return request(`/api/auth/bilibili/qr-login/${encodeURIComponent(loginId)}`);
+  },
+  cancelBilibiliQrLogin(loginId: string): Promise<{ deleted: number }> {
+    return request(`/api/auth/bilibili/qr-login/${encodeURIComponent(loginId)}`, { method: "DELETE" });
+  },
+  zsxqAuthStatus(): Promise<ZsxqAuthStatus> {
+    return request("/api/auth/zsxq/status");
   }
 };
 
@@ -1221,12 +1274,43 @@ function SettingsPage() {
   const [settings, setSettings] = useState<AppSetting[]>([]);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [initialDrafts, setInitialDrafts] = useState<Record<string, string>>({});
+  const [bilibiliStatus, setBilibiliStatus] = useState<BilibiliAuthStatus | null>(null);
+  const [zsxqStatus, setZsxqStatus] = useState<ZsxqAuthStatus | null>(null);
+  const [qrLogin, setQrLogin] = useState<BilibiliQrLogin | null>(null);
+  const [qrStatus, setQrStatus] = useState("");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
 
   useEffect(() => {
     refreshSettings();
+    refreshAuthStatuses();
   }, []);
+
+  useEffect(() => {
+    if (!qrLogin) return;
+    let cancelled = false;
+    const timer = window.setInterval(async () => {
+      try {
+        const result = await api.pollBilibiliQrLogin(qrLogin.login_id);
+        if (cancelled) return;
+        setQrStatus(formatQrStatus(result.status));
+        if (result.status === "succeeded") {
+          setQrLogin(null);
+          setMessage("Bilibili 已登录。");
+          await refreshAuthStatuses();
+        } else if (result.status === "expired") {
+          setQrLogin(null);
+          setError("Bilibili 二维码已过期，请重新生成。");
+        }
+      } catch (err) {
+        if (!cancelled) setError(String(err));
+      }
+    }, 2500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [qrLogin]);
 
   async function refreshSettings() {
     try {
@@ -1239,6 +1323,31 @@ function SettingsPage() {
     } catch (err) {
       setError(String(err));
     }
+  }
+
+  async function refreshAuthStatuses() {
+    const [bilibili, zsxq] = await Promise.allSettled([api.bilibiliAuthStatus(), api.zsxqAuthStatus()]);
+    if (bilibili.status === "fulfilled") setBilibiliStatus(bilibili.value);
+    else setBilibiliStatus({ tool_available: false, cookie_present: false, required_cookie_keys_present: false, online_checked: false, logged_in: false, error: String(bilibili.reason) });
+    if (zsxq.status === "fulfilled") setZsxqStatus(zsxq.value);
+    else setZsxqStatus({ configured: false, valid: false, online_checked: false, error: String(zsxq.reason) });
+  }
+
+  async function startBilibiliLogin() {
+    try {
+      setError("");
+      setQrStatus("等待扫码");
+      const login = await api.startBilibiliQrLogin();
+      setQrLogin(login);
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  async function closeBilibiliLogin() {
+    if (qrLogin) await api.cancelBilibiliQrLogin(qrLogin.login_id).catch(() => undefined);
+    setQrLogin(null);
+    setQrStatus("");
   }
 
   async function saveGroup(group: string, rows: AppSetting[]) {
@@ -1279,8 +1388,14 @@ function SettingsPage() {
       <section className="panel settings-panel">
         <div className="panel-title">
           <span>Settings</span>
-          <button className="ghost" onClick={refreshSettings}>Refresh</button>
+          <button className="ghost" onClick={() => { refreshSettings(); refreshAuthStatuses(); }}>Refresh</button>
         </div>
+        <SourceAuthPanel
+          bilibili={bilibiliStatus}
+          zsxq={zsxqStatus}
+          onRefresh={refreshAuthStatuses}
+          onBilibiliLogin={startBilibiliLogin}
+        />
         <div className="settings-grid">
           {groups.map(([group, rows]) => (
           <section className="settings-card" key={group}>
@@ -1315,7 +1430,92 @@ function SettingsPage() {
         {message && <div className="notice">{message}</div>}
         {error && <div className="error">{error}</div>}
       </section>
+      {qrLogin && (
+        <BilibiliQrDialog
+          login={qrLogin}
+          status={qrStatus}
+          onClose={closeBilibiliLogin}
+        />
+      )}
     </section>
+  );
+}
+
+function SourceAuthPanel({
+  bilibili,
+  zsxq,
+  onRefresh,
+  onBilibiliLogin,
+}: {
+  bilibili: BilibiliAuthStatus | null;
+  zsxq: ZsxqAuthStatus | null;
+  onRefresh: () => void;
+  onBilibiliLogin: () => void;
+}) {
+  return (
+    <section className="auth-grid">
+      <article className="auth-card">
+        <header>
+          <div>
+            <h2>Bilibili</h2>
+            <p>{bilibili?.uname || bilibili?.mid || "BBDown cookie"}</p>
+          </div>
+          <StatusPill ok={Boolean(bilibili?.logged_in)} text={bilibili?.logged_in ? "已登录" : "需登录"} />
+        </header>
+        <dl>
+          <div><dt>Cookie</dt><dd>{bilibili?.cookie_present ? "已找到" : "缺失"}</dd></div>
+          <div><dt>过期时间</dt><dd>{bilibili?.expires_at ? formatDateTime(bilibili.expires_at) : "未知"}</dd></div>
+        </dl>
+        {bilibili?.error && <p className="auth-error">{bilibili.error}</p>}
+        <div className="auth-actions">
+          <button className="secondary" onClick={onRefresh}>检测</button>
+          <button className="primary compact" onClick={onBilibiliLogin}>扫码登录</button>
+        </div>
+      </article>
+      <article className="auth-card">
+        <header>
+          <div>
+            <h2>ZSXQ</h2>
+            <p>{zsxq?.configured ? "Access token" : "未配置 token"}</p>
+          </div>
+          <StatusPill ok={Boolean(zsxq?.valid)} text={zsxq?.valid ? "有效" : "无效"} />
+        </header>
+        <dl>
+          <div><dt>配置</dt><dd>{zsxq?.configured ? "已配置" : "未配置"}</dd></div>
+          <div><dt>可见星球</dt><dd>{zsxq?.groups_count ?? "未知"}</dd></div>
+        </dl>
+        {zsxq?.error && <p className="auth-error">{zsxq.error}</p>}
+        <div className="auth-actions">
+          <button className="secondary" onClick={onRefresh}>检测</button>
+        </div>
+      </article>
+    </section>
+  );
+}
+
+function StatusPill({ ok, text }: { ok: boolean; text: string }) {
+  return <span className={`status-pill ${ok ? "ok" : "warn"}`}>{text}</span>;
+}
+
+function BilibiliQrDialog({ login, status, onClose }: { login: BilibiliQrLogin; status: string; onClose: () => void }) {
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-card qr-modal" onClick={(event) => event.stopPropagation()}>
+        <div className="panel-title">
+          <span>Bilibili 登录</span>
+          <button className="mini-danger" onClick={onClose}>×</button>
+        </div>
+        <div className="qr-login-body">
+          {login.qrcode_data_url ? (
+            <img src={login.qrcode_data_url} alt="Bilibili login QR code" />
+          ) : (
+            <a href={login.qrcode_url} target="_blank" rel="noreferrer">打开登录链接</a>
+          )}
+          <strong>{status || "等待扫码"}</strong>
+          <span>使用 Bilibili 手机端扫码并确认登录。</span>
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -1841,6 +2041,17 @@ function formatDate(value: string) {
 function formatDateTime(value: string) {
   if (!value) return "no time";
   return value.replace("T", " ").slice(0, 16);
+}
+
+function formatQrStatus(value: string) {
+  const labels: Record<string, string> = {
+    waiting_scan: "等待扫码",
+    waiting_confirm: "等待确认",
+    succeeded: "登录成功",
+    expired: "二维码已过期",
+    unknown: "未知状态",
+  };
+  return labels[value] || value;
 }
 
 function formatScore(value: unknown) {
