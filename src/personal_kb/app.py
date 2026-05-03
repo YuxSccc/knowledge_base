@@ -74,12 +74,13 @@ class KnowledgeBaseApp:
         return self.settings
 
     def _load_settings(self) -> Settings:
+        values = dict(os.environ)
         for row in self.db.list_app_settings():
             key = str(row.get("key") or "").strip()
             value = str(row.get("value") or "")
             if key:
-                os.environ[key] = value
-        return Settings.from_env(self.root)
+                values[key] = value
+        return Settings.from_mapping(self.root, values)
 
     def add(self, target: str) -> list[dict[str, object]]:
         if is_tencent_meeting_curl_recipe(target):

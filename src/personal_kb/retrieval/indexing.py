@@ -29,7 +29,10 @@ class ElasticsearchIndexService:
             if not documents:
                 results.append({"item_id": item_id, "status": "skipped", "reason": "missing_supported_normalized_note"})
                 continue
-            if not recreate and self._item_documents_are_current(client, item_id=item_id, documents=documents):
+            existing_hits = [] if recreate else client.get_item_documents(item_id)
+            if not isinstance(existing_hits, list):
+                existing_hits = []
+            if not recreate and self._item_documents_are_current(existing_hits=existing_hits, documents=documents):
                 results.append(
                     {
                         "item_id": item_id,
@@ -51,31 +54,30 @@ class ElasticsearchIndexService:
                         embedding_text=document.embedding_text,
                     )
                 )
-            delete_result = client.delete_items([item_id])
             indexed = 0
             for document in embedded_documents:
                 client.index_document(document)
                 indexed += 1
+            new_ids = {document.id for document in embedded_documents}
+            existing_ids = {str(hit.get("_id") or "") for hit in existing_hits}
+            stale_ids = sorted(existing_ids - new_ids)
+            delete_result = client.delete_documents(stale_ids) if stale_ids else {"deleted": 0}
             results.append(
                 {
                     "item_id": item_id,
                     "status": "indexed",
                     "documents": indexed,
-                    "deleted_old_documents": delete_result.get("deleted", 0),
+                    "deleted_stale_documents": delete_result.get("deleted", 0),
                 }
             )
         return results
 
     def _item_documents_are_current(
         self,
-        client: ElasticsearchClient,
         *,
-        item_id: str,
+        existing_hits: list[dict[str, Any]],
         documents: list[ElasticsearchTopicCardDocument],
     ) -> bool:
-        existing_hits = client.get_item_documents(item_id)
-        if not isinstance(existing_hits, list):
-            existing_hits = []
         if len(existing_hits) != len(documents):
             return False
         existing_by_id = {str(hit.get("_id") or ""): (hit.get("_source") or {}) for hit in existing_hits}

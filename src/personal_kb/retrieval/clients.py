@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -179,6 +180,25 @@ class ElasticsearchClient:
             return {"deleted": 0, "reason": "missing_index"}
         response.raise_for_status()
         return response.json()
+
+    def delete_documents(self, document_ids: list[str]) -> dict[str, Any]:
+        deleted = 0
+        for document_id in document_ids:
+            if not document_id:
+                continue
+            response = httpx.delete(
+                f"{self.base_url}/{self.index}/_doc/{quote(document_id, safe='')}",
+                headers=self.headers,
+                auth=self.auth,
+                timeout=self.timeout,
+            )
+            if response.status_code == 404:
+                continue
+            response.raise_for_status()
+            payload = response.json()
+            if payload.get("result") in {"deleted", "not_found"}:
+                deleted += 1 if payload.get("result") == "deleted" else 0
+        return {"deleted": deleted}
 
     def search(self, body: dict[str, Any]) -> dict[str, Any]:
         response = httpx.post(

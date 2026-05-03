@@ -213,7 +213,8 @@ class ElasticsearchTests(unittest.TestCase):
                     result = ElasticsearchIndexService(paths=paths, settings=settings, db=db).index_items([item])
                     self.assertEqual(result[0]["status"], "indexed")
                     client.ensure_index.assert_called_once()
-                    client.delete_items.assert_called_once_with(["item_a"])
+                    client.delete_items.assert_not_called()
+                    client.delete_documents.assert_not_called()
                     self.assertEqual(client.index_document.call_count, 2)
                     first_doc = client.index_document.call_args_list[0].args[0]
                     self.assertEqual(len(first_doc.payload["embedding"]), 1024)
@@ -268,8 +269,64 @@ class ElasticsearchTests(unittest.TestCase):
                     result = ElasticsearchIndexService(paths=paths, settings=settings, db=db).index_items([item])
                     self.assertEqual(result[0]["status"], "indexed")
                     embedding_cls.return_value.embed_texts.assert_called_once()
-                    client.delete_items.assert_called_once_with(["item_a"])
+                    client.delete_items.assert_not_called()
                     self.assertEqual(client.index_document.call_count, 2)
+            finally:
+                db.close()
+
+    def test_index_deletes_only_stale_docs_after_successful_writes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = AppPaths.from_root(root)
+            paths.ensure()
+            db = Database(paths.meta_db)
+            try:
+                item = _seed(db, paths)
+                settings = _settings(root)
+                current_docs = ElasticsearchDocumentBuilder(db=db).build(item)
+                stale_doc = {"_id": "item_a::card::3", "_source": {"item_id": "item_a", "card_index": 3}}
+                with patch("personal_kb.retrieval.indexing.ElasticsearchClient") as client_cls, patch(
+                    "personal_kb.retrieval.indexing.DashScopeEmbeddingClient"
+                ) as embedding_cls:
+                    client = client_cls.return_value
+                    client.get_item_documents.return_value = [
+                        {"_id": document.id, "_source": dict(document.payload)} for document in current_docs
+                    ] + [stale_doc]
+                    embedding_cls.return_value.embed_texts.return_value = [[0.1] * 1024, [0.2] * 1024]
+                    result = ElasticsearchIndexService(paths=paths, settings=settings, db=db).index_items([item])
+
+                    self.assertEqual(result[0]["status"], "indexed")
+                    self.assertEqual(client.index_document.call_count, 2)
+                    client.delete_documents.assert_called_once_with(["item_a::card::3"])
+                    client.delete_items.assert_not_called()
+            finally:
+                db.close()
+
+    def test_index_failure_keeps_existing_docs_until_retry(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = AppPaths.from_root(root)
+            paths.ensure()
+            db = Database(paths.meta_db)
+            try:
+                item = _seed(db, paths)
+                settings = _settings(root)
+                existing_docs = ElasticsearchDocumentBuilder(db=db).build(item)
+                with patch("personal_kb.retrieval.indexing.ElasticsearchClient") as client_cls, patch(
+                    "personal_kb.retrieval.indexing.DashScopeEmbeddingClient"
+                ) as embedding_cls:
+                    client = client_cls.return_value
+                    client.get_item_documents.return_value = [
+                        {"_id": document.id, "_source": dict(document.payload)} for document in existing_docs
+                    ] + [{"_id": "item_a::card::3", "_source": {"item_id": "item_a", "card_index": 3}}]
+                    client.index_document.side_effect = RuntimeError("es write failed")
+                    embedding_cls.return_value.embed_texts.return_value = [[0.1] * 1024, [0.2] * 1024]
+
+                    with self.assertRaises(RuntimeError):
+                        ElasticsearchIndexService(paths=paths, settings=settings, db=db).index_items([item])
+
+                    client.delete_documents.assert_not_called()
+                    client.delete_items.assert_not_called()
             finally:
                 db.close()
 

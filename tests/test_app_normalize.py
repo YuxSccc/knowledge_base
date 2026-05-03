@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -82,6 +83,28 @@ class AppNormalizeTests(unittest.TestCase):
         collect_mock.assert_called_once_with()
         normalize_mock.assert_not_called()
         self.assertEqual(result, [{"status": "stage_completed"}])
+
+    def test_db_settings_override_without_mutating_environment_and_delete_falls_back(self) -> None:
+        now = "2026-05-03T00:00:00+00:00"
+        with patch.dict(os.environ, {"KB_LLM_MODEL": "env-model"}, clear=True):
+            self.app.db.upsert_app_setting(
+                {
+                    "key": "KB_LLM_MODEL",
+                    "value": "db-model",
+                    "is_secret": 0,
+                    "updated_at": now,
+                }
+            )
+            self.app.reload_settings()
+
+            self.assertEqual(self.app.settings.llm_model, "db-model")
+            self.assertEqual(os.environ["KB_LLM_MODEL"], "env-model")
+
+            self.app.db.delete_app_setting("KB_LLM_MODEL")
+            self.app.reload_settings()
+
+            self.assertEqual(self.app.settings.llm_model, "env-model")
+            self.assertEqual(os.environ["KB_LLM_MODEL"], "env-model")
 
 
 if __name__ == "__main__":

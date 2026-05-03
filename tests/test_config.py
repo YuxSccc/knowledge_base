@@ -90,6 +90,14 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(settings.answer_max_items, 4)
         self.assertEqual(settings.answer_max_cards_per_item, 2)
 
+    def test_settings_can_load_from_mapping_without_environment_mutation(self) -> None:
+        with TemporaryDirectory() as tempdir:
+            with patch.dict(os.environ, {"KB_LLM_MODEL": "env-model"}, clear=True):
+                settings = Settings.from_mapping(Path(tempdir), {"KB_LLM_MODEL": "mapped-model"})
+
+                self.assertEqual(settings.llm_model, "mapped-model")
+                self.assertEqual(os.environ["KB_LLM_MODEL"], "env-model")
+
 
 if __name__ == "__main__":
     unittest.main()
