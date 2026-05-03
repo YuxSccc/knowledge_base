@@ -11,7 +11,6 @@ from .config import AppPaths, Settings
 from .db import Database
 from .note_adapter import canonicalize_model_note, is_v3_structured_note
 from .normalization import (
-    BATCH_TOOL_DIR,
     OpenAICompatibleLLMClient,
     PROMPT_PLACEHOLDER,
     STAGE1_TEXT,
@@ -32,6 +31,7 @@ from .normalization.artifacts import (
     write_ready_stage1_manifests,
     write_stage1_manifest,
 )
+from .normalization.batch_store import NormalizeBatchStore
 from .storage import item_paths, stable_id, write_json
 from .utils import utc_now_iso
 from .visual_extraction import VideoVisualExtractionService, VISUAL_RECOGNIZE_STAGE, VISUAL_SELECT_STAGE
@@ -50,6 +50,7 @@ class NormalizationService:
         self.db = db
         self.visual = VideoVisualExtractionService(root=root, paths=paths, settings=settings, db=db)
         self.llm_client = OpenAICompatibleLLMClient(settings=settings)
+        self.batch_store = NormalizeBatchStore(paths)
 
     def normalize_items(self, items: list[dict[str, Any]], *, use_batch: bool = False) -> list[dict[str, Any]]:
         self._validate_config()
@@ -416,7 +417,6 @@ class NormalizationService:
 
     def _submit_batch_requests(self, *, requests: list[dict[str, Any]], stage: str, model: str) -> tuple[str, Path]:
         batch_root = self._batch_root()
-        batch_root.mkdir(parents=True, exist_ok=True)
         submitted_at = utc_now_iso()
         batch_request_id = stable_id("batchreq", f"{submitted_at}:{stage}:{len(requests)}", length=24)
         request_file = batch_root / f"{batch_request_id}.jsonl"
@@ -451,66 +451,71 @@ class NormalizationService:
             request_file.unlink(missing_ok=True)
             raise
 
-        input_file_id = self._upload_batch_file(request_file)
-        batch_payload = self._create_batch(input_file_id)
-        batch_id = str(batch_payload["id"])
-        manifest = {
-            "schema_version": 3,
-            "stage": stage,
-            "batch_id": batch_id,
-            "request_file": str(request_file),
-            "input_file_id": input_file_id,
-            "submitted_at": submitted_at,
-            "model": model,
-            "status": str(batch_payload.get("status") or "submitted"),
-            "items": [
-                {
-                    "custom_id": str(request["custom_id"]),
-                    "item_id": str(request["item_id"]),
-                    "title": str(request.get("title") or ""),
-                    "chunk_index": request.get("chunk_index"),
-                    "chunk_count": request.get("chunk_count"),
-                    "input_hash": str(request["input_hash"]),
-                    "output_path": str(request["output_path"]),
-                    "prompt_meta": request.get("prompt_meta") or {},
-                }
-                for request in requests
-            ],
-        }
-        write_json(manifest_file, manifest)
-        item_ids = sorted({str(request["item_id"]) for request in requests})
-        for item_id in item_ids:
-            self.db.upsert_normalized_note(
-                {
-                    "note_id": stable_id("note", item_id),
-                    "item_id": item_id,
-                    "provider": "dashscope_batch_file",
-                    "model_name": model,
-                    "status": "submitted",
-                    "note_json": {"stage": stage, "batch_id": batch_id},
-                    "generated_at": submitted_at,
-                    "updated_at": submitted_at,
-                    "error_text": None,
-                }
-            )
-        for request in requests:
-            self._upsert_stage_run(
-                item_id=str(request["item_id"]),
-                stage=stage,
-                status="submitted",
-                model=model,
-                batch_id=batch_id,
-                input_hash=str(request["input_hash"]),
-                output_path=Path(str(request["output_path"])),
-                usage_json={},
-                metadata_json=request.get("prompt_meta") or {},
-            )
-        return batch_id, manifest_file
+        try:
+            input_file_id = self._upload_batch_file(request_file)
+            batch_payload = self._create_batch(input_file_id)
+            batch_id = str(batch_payload["id"])
+            manifest = {
+                "schema_version": 3,
+                "stage": stage,
+                "batch_id": batch_id,
+                "request_file": str(request_file),
+                "input_file_id": input_file_id,
+                "submitted_at": submitted_at,
+                "model": model,
+                "status": str(batch_payload.get("status") or "submitted"),
+                "items": [
+                    {
+                        "custom_id": str(request["custom_id"]),
+                        "item_id": str(request["item_id"]),
+                        "title": str(request.get("title") or ""),
+                        "chunk_index": request.get("chunk_index"),
+                        "chunk_count": request.get("chunk_count"),
+                        "input_hash": str(request["input_hash"]),
+                        "output_path": str(request["output_path"]),
+                        "prompt_meta": request.get("prompt_meta") or {},
+                    }
+                    for request in requests
+                ],
+            }
+            self.batch_store.write_manifest(manifest_file, manifest)
+            item_ids = sorted({str(request["item_id"]) for request in requests})
+            for item_id in item_ids:
+                self.db.upsert_normalized_note(
+                    {
+                        "note_id": stable_id("note", item_id),
+                        "item_id": item_id,
+                        "provider": "dashscope_batch_file",
+                        "model_name": model,
+                        "status": "submitted",
+                        "note_json": {"stage": stage, "batch_id": batch_id},
+                        "generated_at": submitted_at,
+                        "updated_at": submitted_at,
+                        "error_text": None,
+                    }
+                )
+            for request in requests:
+                self._upsert_stage_run(
+                    item_id=str(request["item_id"]),
+                    stage=stage,
+                    status="submitted",
+                    model=model,
+                    batch_id=batch_id,
+                    input_hash=str(request["input_hash"]),
+                    output_path=Path(str(request["output_path"])),
+                    usage_json={},
+                    metadata_json=request.get("prompt_meta") or {},
+                )
+            return batch_id, manifest_file
+        except Exception:
+            if not manifest_file.exists():
+                request_file.unlink(missing_ok=True)
+            raise
 
     def _collect_batch_updates(self) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
-        for manifest_path in sorted(self._batch_root().glob("*.json")):
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        for manifest_path in self.batch_store.pending_manifest_paths():
+            manifest = self.batch_store.read_manifest(manifest_path)
             batch_id = str(manifest["batch_id"])
             batch_payload = self._get_batch(batch_id)
             self._log_batch_payload("collect", batch_id, batch_payload)
@@ -518,7 +523,7 @@ class NormalizationService:
             if status in {"validating", "in_progress", "finalizing"}:
                 updated = dict(manifest)
                 updated["status"] = status
-                write_json(manifest_path, updated)
+                self.batch_store.write_manifest(manifest_path, updated)
                 continue
             if status == "completed":
                 results.extend(self._process_completed_batch(manifest_path, manifest, batch_payload))
@@ -545,7 +550,7 @@ class NormalizationService:
             results = self._process_completed_stage2_batch(manifest, batch_payload)
         else:
             results = self._process_failed_manifest_items(manifest, f"unknown normalize batch stage: {stage}")
-        manifest_path.rename(self._completed_manifest_path(manifest_path.name))
+        self.batch_store.move_to_completed(manifest_path)
         return results
 
     def _process_completed_stage1_batch(self, manifest: dict[str, Any], batch_payload: dict[str, Any]) -> list[dict[str, Any]]:
@@ -785,7 +790,7 @@ class NormalizationService:
     def _process_failed_batch(self, manifest_path: Path, manifest: dict[str, Any], batch_payload: dict[str, Any]) -> list[dict[str, Any]]:
         error_text = json.dumps(batch_payload, ensure_ascii=False)
         results = self._process_failed_manifest_items(manifest, error_text)
-        manifest_path.rename(self._completed_manifest_path(manifest_path.name))
+        self.batch_store.move_to_completed(manifest_path)
         return results
 
     def _process_failed_manifest_items(self, manifest: dict[str, Any], error_text: str) -> list[dict[str, Any]]:
@@ -805,20 +810,7 @@ class NormalizationService:
         return results
 
     def _pending_item_stages(self) -> dict[str, dict[str, dict[str, Any]]]:
-        mapping: dict[str, dict[str, dict[str, Any]]] = {}
-        for manifest_path in sorted(self._batch_root().glob("*.json")):
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            batch_id = str(manifest["batch_id"])
-            stage = str(manifest.get("stage") or STAGE2_MERGE)
-            for item in manifest.get("items", []):
-                item_id = str(item["item_id"])
-                mapping.setdefault(item_id, {})[stage] = {
-                    "stage": stage,
-                    "batch_id": batch_id,
-                    "manifest_path": str(manifest_path),
-                    "items": manifest.get("items", []),
-                }
-        return mapping
+        return self.batch_store.pending_item_stages()
 
     def _pending_item_batches(self) -> dict[str, dict[str, Any]]:
         """Compatibility helper for older tests and maintenance scripts.
@@ -833,17 +825,7 @@ class NormalizationService:
         return mapping
 
     def _remove_items_from_pending_manifests(self, item_ids: list[str]) -> None:
-        drop_ids = {str(item_id) for item_id in item_ids}
-        for manifest_path in sorted(self._batch_root().glob("*.json")):
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            kept_items = [item for item in manifest.get("items", []) if str(item["item_id"]) not in drop_ids]
-            if len(kept_items) == len(manifest.get("items", [])):
-                continue
-            if not kept_items:
-                manifest_path.unlink(missing_ok=True)
-                continue
-            manifest["items"] = kept_items
-            write_json(manifest_path, manifest)
+        self.batch_store.remove_items(item_ids)
 
     def _mark_item_failed(self, item_id: str, error_text: str, *, provider: str) -> None:
         generated_at = utc_now_iso()
@@ -1253,15 +1235,10 @@ class NormalizationService:
         return self.llm_client.api_base_url()
 
     def _batch_root(self) -> Path:
-        root = self.paths.tool_cache_dir / BATCH_TOOL_DIR / "pending"
-        root.mkdir(parents=True, exist_ok=True)
-        (root.parent / "completed").mkdir(parents=True, exist_ok=True)
-        return root
+        return self.batch_store.pending_dir()
 
     def _completed_manifest_path(self, name: str) -> Path:
-        completed_dir = self.paths.tool_cache_dir / BATCH_TOOL_DIR / "completed"
-        completed_dir.mkdir(parents=True, exist_ok=True)
-        return completed_dir / name
+        return self.batch_store.completed_manifest_path(name)
 
     def _validate_config(self) -> None:
         if not self.settings.llm_base_url:

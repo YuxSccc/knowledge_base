@@ -338,6 +338,47 @@ class NormalizeBatchTests(unittest.TestCase):
         note = self.db.get_normalized_note("item_batch_submit")
         self.assertEqual(note["status"], "submitted")
 
+    def test_batch_submit_upload_failure_leaves_no_pending_state(self) -> None:
+        item = self._create_item("item_batch_upload_failure")
+        requests = self.service._build_stage1_batch_requests(item)
+
+        with (
+            patch.object(self.service, "_upload_batch_file", side_effect=RuntimeError("upload failed")),
+            patch.object(self.service, "_create_batch") as create_mock,
+            self.assertRaises(RuntimeError),
+        ):
+            self.service._submit_batch_requests(
+                requests=requests,
+                stage=STAGE1_TEXT,
+                model=self.settings.llm_model,
+            )
+
+        create_mock.assert_not_called()
+        self.assertEqual(list(self.service._batch_root().glob("*.json")), [])
+        self.assertEqual(list(self.service._batch_root().glob("*.jsonl")), [])
+        self.assertIsNone(self.db.get_normalized_note("item_batch_upload_failure"))
+        self.assertEqual(self.db.list_normalize_stage_runs("item_batch_upload_failure"), [])
+
+    def test_batch_submit_create_failure_leaves_no_pending_state(self) -> None:
+        item = self._create_item("item_batch_create_failure")
+        requests = self.service._build_stage1_batch_requests(item)
+
+        with (
+            patch.object(self.service, "_upload_batch_file", return_value="file_batch_input"),
+            patch.object(self.service, "_create_batch", side_effect=RuntimeError("create failed")),
+            self.assertRaises(RuntimeError),
+        ):
+            self.service._submit_batch_requests(
+                requests=requests,
+                stage=STAGE1_TEXT,
+                model=self.settings.llm_model,
+            )
+
+        self.assertEqual(list(self.service._batch_root().glob("*.json")), [])
+        self.assertEqual(list(self.service._batch_root().glob("*.jsonl")), [])
+        self.assertIsNone(self.db.get_normalized_note("item_batch_create_failure"))
+        self.assertEqual(self.db.list_normalize_stage_runs("item_batch_create_failure"), [])
+
     def test_completed_stage1_batch_writes_ready_chunk_manifest(self) -> None:
         item = self._create_item("item_stage1_completed")
         requests = self.service._build_stage1_batch_requests(item)
