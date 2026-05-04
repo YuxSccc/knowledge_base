@@ -1381,12 +1381,14 @@ function SettingsPage() {
   const groups = useMemo(() => {
     const map = new Map<string, AppSetting[]>();
     for (const setting of settings) {
+      if (setting.group === "Sources") continue;
       const rows = map.get(setting.group) || [];
       rows.push(setting);
       map.set(setting.group, rows);
     }
     return Array.from(map.entries());
   }, [settings]);
+  const sourceSettings = useMemo(() => settings.filter((setting) => setting.group === "Sources"), [settings]);
 
   return (
     <section className="settings-workspace">
@@ -1398,8 +1400,13 @@ function SettingsPage() {
         <SourceAuthPanel
           bilibili={bilibiliStatus}
           zsxq={zsxqStatus}
+          sourceSettings={sourceSettings}
+          drafts={drafts}
+          setDrafts={setDrafts}
           onRefresh={refreshAuthStatuses}
           onBilibiliLogin={startBilibiliLogin}
+          onSaveBilibili={() => saveGroup("Bilibili", sourceSettings.filter((setting) => setting.key === "KB_BBDOWN_PATH"))}
+          onSaveZsxq={() => saveGroup("知识星球", sourceSettings.filter((setting) => setting.key.startsWith("KB_ZSXQ_")))}
         />
         <div className="settings-grid">
           {groups.map(([group, rows]) => (
@@ -1410,25 +1417,7 @@ function SettingsPage() {
               </div>
               <button className="primary compact" onClick={() => saveGroup(group, rows)}>Save {group}</button>
             </header>
-            {rows.map((setting) => (
-              <label className="setting-field" key={setting.key}>
-                <span className="setting-label">
-                  <strong>{setting.label}</strong>
-                </span>
-                {setting.is_secret && setting.has_value && (
-                  <span className="masked-secret" aria-label={`${setting.label} is configured`}>
-                    {formatMaskedSecret(setting.masked_value)}
-                  </span>
-                )}
-                <input
-                  className="input"
-                  type={setting.is_secret ? "password" : "text"}
-                  value={drafts[setting.key] || ""}
-                  placeholder={setting.is_secret ? (setting.has_value ? "输入新值以更新" : "未配置") : ""}
-                  onChange={(event) => setDrafts({ ...drafts, [setting.key]: event.target.value })}
-                />
-              </label>
-            ))}
+            <SettingsFields rows={rows} drafts={drafts} setDrafts={setDrafts} />
           </section>
         ))}
         </div>
@@ -1449,14 +1438,26 @@ function SettingsPage() {
 function SourceAuthPanel({
   bilibili,
   zsxq,
+  sourceSettings,
+  drafts,
+  setDrafts,
   onRefresh,
   onBilibiliLogin,
+  onSaveBilibili,
+  onSaveZsxq,
 }: {
   bilibili: BilibiliAuthStatus | null;
   zsxq: ZsxqAuthStatus | null;
+  sourceSettings: AppSetting[];
+  drafts: Record<string, string>;
+  setDrafts: (drafts: Record<string, string>) => void;
   onRefresh: () => void;
   onBilibiliLogin: () => void;
+  onSaveBilibili: () => void;
+  onSaveZsxq: () => void;
 }) {
+  const bilibiliRows = sourceSettings.filter((setting) => setting.key === "KB_BBDOWN_PATH");
+  const zsxqRows = sourceSettings.filter((setting) => setting.key.startsWith("KB_ZSXQ_"));
   return (
     <section className="auth-grid">
       <article className="auth-card">
@@ -1471,16 +1472,18 @@ function SourceAuthPanel({
           <div><dt>Cookie</dt><dd>{bilibili?.cookie_present ? "已找到" : "缺失"}</dd></div>
           <div><dt>过期时间</dt><dd>{bilibili?.expires_at ? formatDateTime(bilibili.expires_at) : "未知"}</dd></div>
         </dl>
+        <SettingsFields rows={bilibiliRows} drafts={drafts} setDrafts={setDrafts} compact />
         {bilibili?.error && <p className="auth-error">{bilibili.error}</p>}
         <div className="auth-actions">
           <button className="secondary" onClick={onRefresh}>检测</button>
           <button className="primary compact" onClick={onBilibiliLogin}>扫码登录</button>
+          <button className="primary compact" onClick={onSaveBilibili}>保存配置</button>
         </div>
       </article>
       <article className="auth-card">
         <header>
           <div>
-            <h2>ZSXQ</h2>
+            <h2>知识星球</h2>
             <p>{zsxq?.configured ? "Access token" : "未配置 token"}</p>
           </div>
           <StatusPill ok={Boolean(zsxq?.valid)} text={zsxq?.valid ? "有效" : "无效"} />
@@ -1489,12 +1492,50 @@ function SourceAuthPanel({
           <div><dt>配置</dt><dd>{zsxq?.configured ? "已配置" : "未配置"}</dd></div>
           <div><dt>可见星球</dt><dd>{zsxq?.groups_count ?? "未知"}</dd></div>
         </dl>
+        <SettingsFields rows={zsxqRows} drafts={drafts} setDrafts={setDrafts} compact />
         {zsxq?.error && <p className="auth-error">{zsxq.error}</p>}
         <div className="auth-actions">
           <button className="secondary" onClick={onRefresh}>检测</button>
+          <button className="primary compact" onClick={onSaveZsxq}>保存配置</button>
         </div>
       </article>
     </section>
+  );
+}
+
+function SettingsFields({
+  rows,
+  drafts,
+  setDrafts,
+  compact = false,
+}: {
+  rows: AppSetting[];
+  drafts: Record<string, string>;
+  setDrafts: (drafts: Record<string, string>) => void;
+  compact?: boolean;
+}) {
+  return (
+    <div className={compact ? "settings-fields compact" : "settings-fields"}>
+      {rows.map((setting) => (
+        <label className="setting-field" key={setting.key}>
+          <span className="setting-label">
+            <strong>{setting.label}</strong>
+          </span>
+          {setting.is_secret && setting.has_value && (
+            <span className="masked-secret" aria-label={`${setting.label} is configured`}>
+              {formatMaskedSecret(setting.masked_value)}
+            </span>
+          )}
+          <input
+            className="input"
+            type={setting.is_secret ? "password" : "text"}
+            value={drafts[setting.key] || ""}
+            placeholder={setting.is_secret ? (setting.has_value ? "输入新值以更新" : "未配置") : ""}
+            onChange={(event) => setDrafts({ ...drafts, [setting.key]: event.target.value })}
+          />
+        </label>
+      ))}
+    </div>
   );
 }
 

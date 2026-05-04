@@ -1073,6 +1073,7 @@ textarea::placeholder {
 .auth-actions {
   display: flex;
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: var(--space-2);
 }
 .auth-error {
@@ -1190,6 +1191,17 @@ textarea::placeholder {
   grid-template-columns: minmax(150px, .36fr) minmax(0, 1fr);
   gap: var(--space-3);
   align-items: center;
+}
+.settings-fields {
+  display: grid;
+  gap: var(--space-4);
+}
+.settings-fields.compact {
+  border-top: 1px solid rgba(52, 43, 31, .08);
+  padding-top: var(--space-3);
+}
+:root[data-theme="dark"] .settings-fields.compact {
+  border-top-color: rgba(232, 222, 203, .1);
 }
 .setting-label {
   display: grid;
