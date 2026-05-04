@@ -353,9 +353,14 @@ const api = {
 
 async function request<T>(input: string, init?: RequestInit): Promise<T> {
   const response = await fetch(input, init);
+  const contentType = response.headers.get("content-type") || "";
   if (!response.ok) {
     const text = await response.text();
     throw new Error(`${response.status} ${response.statusText}: ${text}`);
+  }
+  if (!contentType.includes("application/json")) {
+    const text = await response.text();
+    throw new Error(`Expected JSON from ${input}, got ${contentType || "unknown content type"}: ${text.slice(0, 120)}`);
   }
   return response.json() as Promise<T>;
 }

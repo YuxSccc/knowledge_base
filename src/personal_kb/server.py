@@ -371,6 +371,8 @@ def create_app(root: Path | None = None) -> FastAPI:
 
         @app.get("/{path:path}")
         def spa(path: str) -> FileResponse:
+            if path == "api" or path.startswith("api/"):
+                raise HTTPException(status_code=404, detail=f"API route not found: /{path}")
             candidate = static_dir / path
             if path and candidate.exists() and candidate.is_file():
                 return FileResponse(candidate)
