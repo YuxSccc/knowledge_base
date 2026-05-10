@@ -1,457 +1,70 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import ReactMarkdown from "react-markdown";
-import { toPng } from "html-to-image";
+import { api } from "./api";
+import { exportElementAsPdf, exportElementAsPng } from "./exporting";
+import type {
+  AddJob,
+  AddPreset,
+  AddTargetMetadata,
+  AppSetting,
+  AskResult,
+  BilibiliAuthStatus,
+  BilibiliQrLogin,
+  Citation,
+  HistoryEntry,
+  ItemDetail,
+  ItemSummary,
+  NormalizeStageRun,
+  Page,
+  SeriesDefinition,
+  TokenUsage,
+  TopicCard,
+  VisualEnhancedCost,
+  ZsxqAuthStatus,
+} from "./types";
 import "./styles.css";
 
-type Page = "ask" | "library" | "add" | "series" | "settings";
+const SETTING_SUGGESTIONS: Record<string, string[]> = {
+  KB_LLM_BASE_URL: [
+    "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "https://api.openai.com/v1",
+  ],
+  KB_LLM_MODEL: ["qwen3.5-plus", "qwen3.5-flash", "gpt-5.5", "gpt-5.4"],
+  KB_LLM_TEMPERATURE: ["0", "0.1", "0.2"],
+  KB_LLM_TIMEOUT_SECONDS: ["600", "900", "1200"],
+  KB_EMBEDDING_BASE_URL: [
+    "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "https://api.openai.com/v1",
+  ],
+  KB_EMBEDDING_MODEL: ["text-embedding-v4", "text-embedding-3-large", "text-embedding-3-small"],
+  KB_EMBEDDING_DIMENSION: ["1024", "1536", "2048"],
+  KB_RERANK_MODEL: ["qwen3-rerank"],
+  KB_RERANK_TOP_N: ["20", "30", "50"],
+  KB_ES_URL: ["http://127.0.0.1:9200"],
+  KB_ES_INDEX: ["personal_kb_topic_cards"],
+  KB_ES_TEXT_ANALYZER: ["smartcn", "standard"],
+  KB_ASR_MODEL: ["turbo", "large-v3", "large-v3-turbo"],
+  KB_ASR_DEVICE: ["cuda", "cpu"],
+  KB_ASR_COMPUTE_TYPE: ["float16", "int8_float16", "int8", "float32"],
+  KB_VISUAL_MAX_FRAMES_PER_HOUR: ["150", "180", "200"],
+  KB_VISUAL_MAX_FRAMES_PER_MINUTE: ["5", "6", "7"],
+  KB_VISUAL_FRAME_SELECTION_MODEL: ["qwen3.5-flash"],
+  KB_VISUAL_VISION_MODEL: ["qwen3.5-flash"],
+};
 
-type ItemSummary = {
-  item_id: string;
+type ConfirmRequest = {
   title: string;
-  creator: string;
-  source_type: string;
-  source_type_label: string;
-  source_url: string;
-  published_at: string;
-  status: string;
-  series: Array<{ id?: string; name?: string; organization_name?: string }>;
-  organizations: string[];
-  normalized_status: string;
-  normalized_error: string;
-  health_status: "ok" | "warn" | "error";
-  health_label: string;
-  health_reason: string;
-  can_resume: boolean;
-  schema_version?: number;
-  topic_card_count: number;
-  source_shape: string;
-  coverage_density: string;
-  doc_summary: string;
-  primary_topics: string[];
+  body?: string;
+  confirmLabel?: string;
+  tone?: "default" | "danger";
+  resolve: (confirmed: boolean) => void;
 };
-
-type TopicCard = {
-  topic: string;
-  types: string[];
-  summary: string;
-  details: string[];
-  tables?: Array<{
-    title?: string;
-    columns?: string[];
-    rows?: string[][];
-    notes?: string;
-  }>;
-  canonical_terms: string[];
-  surface_terms: string[];
-  instruments: string[];
-  entities: string[];
-  time_horizon: string;
-  evidence_refs: string[];
-  quality_flags?: string[];
-};
-
-type NormalizedNote = {
-  status: string;
-  note_json: {
-    schema_version?: number;
-    canonical_title?: string;
-    source_shape?: string;
-    coverage_density?: string;
-    time_sensitivity?: string;
-    doc_description?: string;
-    doc_summary?: string;
-    primary_topics?: string[];
-    secondary_topics?: string[];
-    canonical_terms?: string[];
-    surface_terms?: string[];
-    topic_cards?: TopicCard[];
-    series?: Array<{ id?: string; name?: string; organization_name?: string }>;
-    organizations?: string[];
-  };
-};
-
-type ItemDetail = {
-  item: ItemSummary;
-  raw_item: Record<string, unknown>;
-  assets: Array<Record<string, unknown>>;
-  normalized: NormalizedNote | null;
-  normalize_stage_runs: NormalizeStageRun[];
-  model_note: string | null;
-  visual_enhanced_report: string | null;
-  visual_source_notes: string | null;
-  visual_enhanced_cost: VisualEnhancedCost | null;
-  extracted_files: Array<{ name: string; rel_path: string; size_bytes: number }>;
-  raw_files: Array<{ name: string; rel_path: string; size_bytes: number }>;
-};
-
-type TokenUsage = {
-  prompt_tokens?: number;
-  completion_tokens?: number;
-  total_tokens?: number;
-};
-
-type NormalizeStageRun = {
-  stage: string;
-  status: string;
-  model: string;
-  usage_json?: TokenUsage;
-  updated_at?: string;
-  error_text?: string | null;
-};
-
-type VisualEnhancedCost = {
-  generated_at?: string;
-  frame_selection?: {
-    model?: string;
-    usage?: TokenUsage;
-  };
-  vision?: {
-    model?: string;
-    usage?: TokenUsage;
-  };
-  stages?: Array<{
-    stage: string;
-    model: string;
-    usage?: TokenUsage;
-    estimated_cny?: number;
-    metadata_file?: string;
-    artifact_files?: Record<string, unknown>;
-  }>;
-  total?: {
-    prompt_tokens?: number;
-    completion_tokens?: number;
-    total_tokens?: number;
-    estimated_cny?: number;
-  };
-  pricing?: Record<string, unknown>;
-};
-
-type Citation = {
-  id: string;
-  item_id: string;
-  title: string;
-  creator: string;
-  published_at: string;
-  source_url: string;
-  card_index: number | null;
-  topic: string;
-  summary?: string;
-  score: number;
-  candidate_sources: string[];
-};
-
-type AskResult = {
-  query: string;
-  schema: Record<string, unknown>;
-  answerability: { status: string; reasons: string[] };
-  answer_markdown: string;
-  citations: Citation[];
-  retrieval: {
-    grouped_hits: Array<Record<string, any>>;
-    hits: Array<Record<string, any>>;
-    bm25_hits: Array<Record<string, any>>;
-    vector_hits: Array<Record<string, any>>;
-    retrieval_plan: Record<string, unknown>;
-    answerability: Record<string, unknown>;
-  };
-};
-
-type HistoryEntry = {
-  history_id: string;
-  query: string;
-  limit_items?: number;
-  created_at: string;
-  answer_markdown: string;
-  result: AskResult;
-};
-
-type AddPreset = {
-  preset_id: string;
-  label: string;
-  target: string;
-  created_at: string;
-  updated_at: string;
-};
-
-type AddJob = {
-  job_id: string;
-  status: string;
-  targets: string[];
-  current_target_index: number;
-  current_target: string;
-  steps: Array<Record<string, any>>;
-  results: Array<Record<string, any>>;
-  errors: Array<Record<string, any>>;
-  logs: string[];
-  created_at: string;
-  updated_at: string;
-  finished_at?: string | null;
-};
-
-type AddTargetMetadata = {
-  display_title?: string;
-  organization_name?: string;
-  author_name?: string;
-};
-
-type SeriesDefinition = {
-  id?: string;
-  series_id?: string;
-  name: string;
-  description?: string;
-  query_description?: string;
-  classifier_description?: string;
-  organization_name?: string;
-  creators: string[];
-  source_types: string[];
-  enabled?: boolean;
-};
-
-type AppSetting = {
-  key: string;
-  label: string;
-  group: string;
-  is_secret: boolean;
-  value: string;
-  has_value: boolean;
-  masked_value: string;
-  source: string;
-  updated_at?: string;
-};
-
-type BilibiliAuthStatus = {
-  tool_available: boolean;
-  bbdown_path?: string | null;
-  cookie_file?: string | null;
-  cookie_present: boolean;
-  required_cookie_keys_present: boolean;
-  online_checked: boolean;
-  logged_in: boolean;
-  expires_at?: string;
-  uname?: string;
-  mid?: string;
-  error?: string;
-};
-
-type ZsxqAuthStatus = {
-  configured: boolean;
-  valid: boolean;
-  online_checked: boolean;
-  groups_count?: number;
-  visible_group?: boolean | null;
-  source?: string;
-  error?: string;
-};
-
-type BilibiliQrLogin = {
-  login_id: string;
-  qrcode_url: string;
-  qrcode_data_url: string;
-  expires_at: string;
-};
-
-type BilibiliQrPoll = {
-  status: "waiting_scan" | "waiting_confirm" | "expired" | "succeeded" | "unknown";
-  code: number;
-  message?: string;
-  logged_in?: boolean;
-};
-
-const api = {
-  items(): Promise<{ items: ItemSummary[]; creators: string[]; source_types: string[] }> {
-    return request("/api/items");
-  },
-  item(itemId: string): Promise<ItemDetail> {
-    return request(`/api/items/${encodeURIComponent(itemId)}`);
-  },
-  ask(query: string, limit: number): Promise<AskResult> {
-    return request("/api/ask", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ query, limit })
-    });
-  },
-  add(target: string): Promise<{ results: Array<Record<string, unknown>> }> {
-    return request("/api/add", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ target })
-    });
-  },
-  createAddJob(targets: string[], metadataByTarget: Record<string, AddTargetMetadata> = {}): Promise<AddJob> {
-    return request("/api/add-jobs", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ targets, metadata_by_target: metadataByTarget, normalize: true, classify_series: true, index: true })
-    });
-  },
-  addJobs(): Promise<{ jobs: AddJob[] }> {
-    return request("/api/add-jobs");
-  },
-  addPresets(): Promise<{ presets: AddPreset[] }> {
-    return request("/api/add-presets");
-  },
-  createPreset(label: string, target: string): Promise<AddPreset> {
-    return request("/api/add-presets", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ label, target })
-    });
-  },
-  deletePreset(presetId: string): Promise<{ deleted: number }> {
-    return request(`/api/add-presets/${encodeURIComponent(presetId)}`, { method: "DELETE" });
-  },
-  history(): Promise<{ history: HistoryEntry[] }> {
-    return request("/api/ask-history");
-  },
-  deleteHistory(historyId: string): Promise<{ deleted: number }> {
-    return request(`/api/ask-history/${encodeURIComponent(historyId)}`, { method: "DELETE" });
-  },
-  deleteItem(itemId: string): Promise<Record<string, unknown>> {
-    return request(`/api/items/${encodeURIComponent(itemId)}`, { method: "DELETE" });
-  },
-  resumeItem(itemId: string): Promise<AddJob> {
-    return request(`/api/items/${encodeURIComponent(itemId)}/resume`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ extract: true, normalize: true, classify_series: true, index: true })
-    });
-  },
-  series(): Promise<{ series: SeriesDefinition[] }> {
-    return request("/api/series");
-  },
-  saveSeries(series: SeriesDefinition): Promise<Record<string, unknown>> {
-    return request("/api/series", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(series)
-    });
-  },
-  deleteSeries(seriesId: string): Promise<{ deleted: number }> {
-    return request(`/api/series/${encodeURIComponent(seriesId)}`, { method: "DELETE" });
-  },
-  classifyAllSeries(): Promise<{ results: Array<Record<string, unknown>> }> {
-    return request("/api/series/classify", { method: "POST" });
-  },
-  settings(): Promise<{ settings: AppSetting[] }> {
-    return request("/api/settings");
-  },
-  saveSetting(key: string, value: string, isSecret: boolean): Promise<Record<string, unknown>> {
-    return request("/api/settings", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ key, value, is_secret: isSecret })
-    });
-  },
-  deleteSetting(key: string): Promise<{ deleted: number }> {
-    return request(`/api/settings/${encodeURIComponent(key)}`, { method: "DELETE" });
-  },
-  bilibiliAuthStatus(): Promise<BilibiliAuthStatus> {
-    return request("/api/auth/bilibili/status?online=true");
-  },
-  startBilibiliQrLogin(): Promise<BilibiliQrLogin> {
-    return request("/api/auth/bilibili/qr-login", { method: "POST" });
-  },
-  pollBilibiliQrLogin(loginId: string): Promise<BilibiliQrPoll> {
-    return request(`/api/auth/bilibili/qr-login/${encodeURIComponent(loginId)}`);
-  },
-  cancelBilibiliQrLogin(loginId: string): Promise<{ deleted: number }> {
-    return request(`/api/auth/bilibili/qr-login/${encodeURIComponent(loginId)}`, { method: "DELETE" });
-  },
-  zsxqAuthStatus(): Promise<ZsxqAuthStatus> {
-    return request("/api/auth/zsxq/status");
-  }
-};
-
-async function request<T>(input: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(input, init);
-  const contentType = response.headers.get("content-type") || "";
-  if (!response.ok) {
-    const text = await response.text();
-    throw new Error(`${response.status} ${response.statusText}: ${text}`);
-  }
-  if (!contentType.includes("application/json")) {
-    const text = await response.text();
-    throw new Error(`Expected JSON from ${input}, got ${contentType || "unknown content type"}: ${text.slice(0, 120)}`);
-  }
-  return response.json() as Promise<T>;
-}
-
-async function exportElementAsPng(element: HTMLElement | null, filename: string) {
-  if (!element) return;
-  const dataUrl = await toPng(element, {
-    cacheBust: true,
-    pixelRatio: 2,
-    backgroundColor: getComputedStyle(document.body).backgroundColor || "#f4f1ea",
-    filter: (node) => !(node instanceof HTMLElement && node.classList.contains("no-export")),
-  });
-  const link = document.createElement("a");
-  link.download = `${safeFilename(filename)}.png`;
-  link.href = dataUrl;
-  link.click();
-}
-
-function exportElementAsPdf(element: HTMLElement | null, title: string) {
-  if (!element) return;
-  const printWindow = window.open("", "_blank", "width=1200,height=900");
-  if (!printWindow) return;
-  const html = element.outerHTML;
-  printWindow.document.write(`<!doctype html>
-<html data-theme="${document.documentElement.dataset.theme || "light"}">
-<head>
-  <meta charset="utf-8" />
-  <title>${escapeHtml(title)}</title>
-  <style>${collectPageStyles()}</style>
-  <style>
-    @page { margin: 16mm; }
-    html, body { min-width: 0 !important; background: #f7f3eb !important; }
-    body { padding: 0 !important; }
-    .export-surface { box-shadow: none !important; border-radius: 18px !important; }
-    .no-export { display: none !important; }
-  </style>
-</head>
-<body>
-  ${html}
-  <script>window.addEventListener("load", () => setTimeout(() => { window.print(); }, 250));</script>
-</body>
-</html>`);
-  printWindow.document.close();
-}
-
-function collectPageStyles() {
-  const chunks: string[] = [];
-  for (const sheet of Array.from(document.styleSheets)) {
-    try {
-      chunks.push(Array.from(sheet.cssRules).map((rule) => rule.cssText).join("\n"));
-    } catch {
-      if (sheet.href) chunks.push(`@import url("${sheet.href}");`);
-    }
-  }
-  return chunks.join("\n");
-}
-
-function safeFilename(value: string) {
-  return (value || "export")
-    .replace(/[\\/:*?"<>|]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 90) || "export";
-}
-
-function escapeHtml(value: string) {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
 
 function App() {
   const [page, setPage] = useState<Page>(() => pageFromHash());
   const [theme, setTheme] = useState<"light" | "dark">(() => loadTheme());
   const [items, setItems] = useState<ItemSummary[]>([]);
-  const [creators, setCreators] = useState<string[]>([]);
   const [itemsError, setItemsError] = useState("");
   const [askItemId, setAskItemId] = useState<string | null>(null);
   const [askCardIndex, setAskCardIndex] = useState<number | null>(null);
@@ -465,6 +78,7 @@ function App() {
   const [loadingAsk, setLoadingAsk] = useState(false);
   const [debugTab, setDebugTab] = useState<"evidence" | "stages" | "schema">("evidence");
   const [history, setHistory] = useState<HistoryEntry[]>([]);
+  const [confirmRequest, setConfirmRequest] = useState<ConfirmRequest | null>(null);
 
   useEffect(() => {
     refreshItems();
@@ -505,7 +119,6 @@ function App() {
     try {
       const payload = await api.items();
       setItems(payload.items);
-      setCreators(payload.creators);
       setItemsError("");
     } catch (error) {
       setItemsError(String(error));
@@ -552,13 +165,31 @@ function App() {
   }
 
   async function deleteLibraryItem(itemId: string) {
-    if (!window.confirm(`删除 item ${itemId}？这会删除本地 item、normalized note 和 ES 索引。`)) return;
+    const confirmed = await confirmAction({
+      title: "Delete item?",
+      body: "这会删除本地 item、normalized note 和 ES 索引。",
+      confirmLabel: "Delete",
+      tone: "danger",
+    });
+    if (!confirmed) return;
     await api.deleteItem(itemId);
     if (libraryItemId === itemId) {
       setLibraryItemId(null);
       setLibraryItem(null);
     }
     await refreshItems();
+  }
+
+  function confirmAction(options: Omit<ConfirmRequest, "resolve">) {
+    return new Promise<boolean>((resolve) => {
+      setConfirmRequest({ ...options, resolve });
+    });
+  }
+
+  function closeConfirm(confirmed: boolean) {
+    if (!confirmRequest) return;
+    confirmRequest.resolve(confirmed);
+    setConfirmRequest(null);
   }
 
   async function resumeLibraryItem(itemId: string) {
@@ -575,10 +206,10 @@ function App() {
     <main className="shell">
       <header className="topbar">
         <div className="brand-lockup" aria-label="Personal KB">
-          <div className="brand-mark" aria-hidden="true">KB</div>
+          <img className="brand-mark" src="/logo.svg" alt="" aria-hidden="true" />
           <div>
-            <h1>Personal KB</h1>
-            <p className="eyebrow">Research workspace</p>
+            <h1>Knowledge Base</h1>
+            <p className="eyebrow">Research Console</p>
           </div>
         </div>
         <div className="top-chrome">
@@ -628,7 +259,6 @@ function App() {
       {page === "library" && (
         <LibraryPage
           items={items}
-          creators={creators}
           error={itemsError}
           refreshItems={refreshItems}
           selectedItemId={libraryItemId}
@@ -640,9 +270,10 @@ function App() {
         />
       )}
 
-      {page === "add" && <AddPage refreshItems={refreshItems} />}
-      {page === "series" && <SeriesPage refreshItems={refreshItems} />}
+      {page === "add" && <AddPage refreshItems={refreshItems} confirmAction={confirmAction} />}
+      {page === "series" && <SeriesPage refreshItems={refreshItems} items={items} confirmAction={confirmAction} />}
       {page === "settings" && <SettingsPage />}
+      {confirmRequest && <ConfirmDialog request={confirmRequest} onClose={closeConfirm} />}
     </main>
   );
 }
@@ -734,7 +365,6 @@ function AskPage(props: {
 
 function LibraryPage(props: {
   items: ItemSummary[];
-  creators: string[];
   error: string;
   refreshItems: () => void;
   selectedItemId: string | null;
@@ -868,7 +498,13 @@ function LibraryPage(props: {
   );
 }
 
-function AddPage({ refreshItems }: { refreshItems: () => void }) {
+function AddPage({
+  refreshItems,
+  confirmAction,
+}: {
+  refreshItems: () => void;
+  confirmAction: (options: Omit<ConfirmRequest, "resolve">) => Promise<boolean>;
+}) {
   const [targets, setTargets] = useState<string[]>([""]);
   const [targetCount, setTargetCount] = useState(1);
   const [presetLabel, setPresetLabel] = useState("");
@@ -884,7 +520,6 @@ function AddPage({ refreshItems }: { refreshItems: () => void }) {
   } | null>(null);
   const [error, setError] = useState("");
   const [presetError, setPresetError] = useState("");
-  const activeJob = jobs.find((job) => ["queued", "running"].includes(job.status)) || null;
 
   useEffect(() => {
     refreshPresets();
@@ -960,7 +595,13 @@ function AddPage({ refreshItems }: { refreshItems: () => void }) {
   }
 
   async function deletePreset(presetId: string) {
-    if (!window.confirm("删除这个 add 预设？")) return;
+    const confirmed = await confirmAction({
+      title: "Delete preset?",
+      body: "删除后不会影响已经导入的 item。",
+      confirmLabel: "Delete",
+      tone: "danger",
+    });
+    if (!confirmed) return;
     try {
       await api.deletePreset(presetId);
       await refreshPresets();
@@ -969,13 +610,23 @@ function AddPage({ refreshItems }: { refreshItems: () => void }) {
     }
   }
 
-  function runPreset(preset: AddPreset) {
-    if (activeJob) {
-      setError("已有 add pipeline 正在运行，完成后再执行新的预设。");
-      return;
-    }
-    if (!window.confirm(`执行预设「${preset.label}」？会自动完成 add、normalize、series 分类和 index。`)) return;
+  async function runPreset(preset: AddPreset) {
+    const confirmed = await confirmAction({
+      title: `Run ${preset.label}?`,
+      body: "该来源会进入 Add pipeline，后台按队列执行。",
+      confirmLabel: "Run",
+    });
+    if (!confirmed) return;
     submit([preset.target]);
+  }
+
+  async function cancelJob(jobId: string) {
+    try {
+      await api.cancelAddJob(jobId);
+      await refreshJobs();
+    } catch (err) {
+      setError(String(err));
+    }
   }
 
   function saveCurrentMetadata(meta: AddTargetMetadata) {
@@ -1037,8 +688,8 @@ function AddPage({ refreshItems }: { refreshItems: () => void }) {
             ))}
           </div>
           <div className="ask-actions">
-            <button className="primary" disabled={Boolean(activeJob) || !targets.some((value) => value.trim())} onClick={() => submit()}>
-              {activeJob ? "Adding..." : "Add"}
+            <button className="primary" disabled={!targets.some((value) => value.trim())} onClick={() => submit()}>
+              Add
             </button>
           </div>
           {error && <div className="error">{error}</div>}
@@ -1077,7 +728,7 @@ function AddPage({ refreshItems }: { refreshItems: () => void }) {
 
         <section className="panel job-panel">
           <div className="panel-title"><span>Pipeline Status</span><button className="ghost" onClick={refreshJobs}>Refresh</button></div>
-          <AddJobsView jobs={jobs} />
+          <AddJobsView jobs={jobs} onCancel={cancelJob} />
         </section>
 
         {presetDialogOpen && (
@@ -1174,7 +825,44 @@ function TencentMeetingMetaDialog(props: {
   );
 }
 
-function SeriesPage({ refreshItems }: { refreshItems: () => void }) {
+function ConfirmDialog({
+  request,
+  onClose,
+}: {
+  request: ConfirmRequest;
+  onClose: (confirmed: boolean) => void;
+}) {
+  return (
+    <div className="modal-backdrop" onClick={() => onClose(false)}>
+      <div className="modal-card confirm-modal" onClick={(event) => event.stopPropagation()}>
+        <div className="panel-title">
+          <span>{request.title}</span>
+          <button className="mini-danger" onClick={() => onClose(false)}>×</button>
+        </div>
+        {request.body && <p className="confirm-body">{request.body}</p>}
+        <div className="modal-actions padded">
+          <button className="ghost" onClick={() => onClose(false)}>Cancel</button>
+          <button
+            className={request.tone === "danger" ? "danger" : "primary"}
+            onClick={() => onClose(true)}
+          >
+            {request.confirmLabel || "Confirm"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SeriesPage({
+  refreshItems,
+  items,
+  confirmAction,
+}: {
+  refreshItems: () => void;
+  items: ItemSummary[];
+  confirmAction: (options: Omit<ConfirmRequest, "resolve">) => Promise<boolean>;
+}) {
   const emptySeries: SeriesDefinition = {
     series_id: "",
     name: "",
@@ -1193,6 +881,18 @@ function SeriesPage({ refreshItems }: { refreshItems: () => void }) {
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const selected = series.find((row) => seriesId(row) === selectedId);
+  const creatorCandidates = useMemo(
+    () => uniqueSorted(items.map((item) => item.creator)),
+    [items]
+  );
+  const sourceTypeCandidates = useMemo(
+    () => uniqueSorted(items.map((item) => item.source_type)),
+    [items]
+  );
+  const organizationCandidates = useMemo(
+    () => uniqueSorted(items.flatMap((item) => item.organizations || [])),
+    [items]
+  );
 
   useEffect(() => {
     refreshSeries();
@@ -1243,7 +943,14 @@ function SeriesPage({ refreshItems }: { refreshItems: () => void }) {
 
   async function deleteSeries() {
     const id = String(draft.series_id || draft.id || "").trim();
-    if (!id || !window.confirm(`删除 series ${id}？已写入 note 的旧 tag 不会自动清掉，需要重扫。`)) return;
+    if (!id) return;
+    const confirmed = await confirmAction({
+      title: `Delete ${id}?`,
+      body: "已写入 note 的旧 tag 不会自动清掉，需要重扫。",
+      confirmLabel: "Delete",
+      tone: "danger",
+    });
+    if (!confirmed) return;
     await api.deleteSeries(id);
     newSeries();
     await refreshSeries();
@@ -1292,7 +999,16 @@ function SeriesPage({ refreshItems }: { refreshItems: () => void }) {
             <input className="input" value={draft.name || ""} onChange={(event) => setDraft({ ...draft, name: event.target.value })} placeholder="WEEKLY WRAP" />
           </label>
           <label>Organization
-            <input className="input" value={draft.organization_name || ""} onChange={(event) => setDraft({ ...draft, organization_name: event.target.value })} placeholder="可选组织名" />
+            <input
+              className="input"
+              list="series-organization-options"
+              value={draft.organization_name || ""}
+              onChange={(event) => setDraft({ ...draft, organization_name: event.target.value })}
+              placeholder="可选组织名"
+            />
+            <datalist id="series-organization-options">
+              {organizationCandidates.map((value) => <option value={value} key={value} />)}
+            </datalist>
           </label>
           <label>Enabled
             <select className="input" value={draft.enabled === false ? "0" : "1"} onChange={(event) => setDraft({ ...draft, enabled: event.target.value === "1" })}>
@@ -1306,12 +1022,22 @@ function SeriesPage({ refreshItems }: { refreshItems: () => void }) {
           <label className="wide">Classification clues
             <textarea className="modal-textarea" value={draft.classifier_description || ""} onChange={(event) => setDraft({ ...draft, classifier_description: event.target.value })} />
           </label>
-          <label>Creators, one per line
-            <textarea className="small-textarea" value={(draft.creators || []).join("\n")} onChange={(event) => setDraft({ ...draft, creators: splitLines(event.target.value) })} />
-          </label>
-          <label>Source types, one per line
-            <textarea className="small-textarea" value={(draft.source_types || []).join("\n")} onChange={(event) => setDraft({ ...draft, source_types: splitLines(event.target.value) })} />
-          </label>
+          <TokenPicker
+            label="Creators"
+            values={draft.creators || []}
+            candidates={creatorCandidates}
+            onChange={(values) => setDraft({ ...draft, creators: values })}
+            placeholder="输入或选择 creator"
+            listId="series-creators"
+          />
+          <TokenPicker
+            label="Source types"
+            values={draft.source_types || []}
+            candidates={sourceTypeCandidates}
+            onChange={(values) => setDraft({ ...draft, source_types: values })}
+            placeholder="输入或选择 source type"
+            listId="series-source-types"
+          />
         </div>
         <div className="management-actions">
           <button className="primary" disabled={!selected || !String(draft.series_id || draft.id || "").trim() || !draft.name.trim()} onClick={() => saveSeries()}>Save</button>
@@ -1330,6 +1056,9 @@ function SeriesPage({ refreshItems }: { refreshItems: () => void }) {
             await saveSeries(newDraft);
             setNewDialogOpen(false);
           }}
+          creatorCandidates={creatorCandidates}
+          sourceTypeCandidates={sourceTypeCandidates}
+          organizationCandidates={organizationCandidates}
         />
       )}
     </section>
@@ -1342,6 +1071,9 @@ function SeriesDialog(props: {
   setDraft: (draft: SeriesDefinition) => void;
   onClose: () => void;
   onSave: () => void;
+  creatorCandidates: string[];
+  sourceTypeCandidates: string[];
+  organizationCandidates: string[];
 }) {
   const draft = props.draft;
   return (
@@ -1359,7 +1091,16 @@ function SeriesDialog(props: {
             <input className="input" value={draft.name || ""} onChange={(event) => props.setDraft({ ...draft, name: event.target.value })} placeholder="Weekly Report" />
           </label>
           <label>Organization
-            <input className="input" value={draft.organization_name || ""} onChange={(event) => props.setDraft({ ...draft, organization_name: event.target.value })} placeholder="可选组织名" />
+            <input
+              className="input"
+              list="new-series-organization-options"
+              value={draft.organization_name || ""}
+              onChange={(event) => props.setDraft({ ...draft, organization_name: event.target.value })}
+              placeholder="可选组织名"
+            />
+            <datalist id="new-series-organization-options">
+              {props.organizationCandidates.map((value) => <option value={value} key={value} />)}
+            </datalist>
           </label>
           <label>Enabled
             <select className="input" value={draft.enabled === false ? "0" : "1"} onChange={(event) => props.setDraft({ ...draft, enabled: event.target.value === "1" })}>
@@ -1373,17 +1114,94 @@ function SeriesDialog(props: {
           <label className="wide">Classification clues
             <textarea className="modal-textarea" value={draft.classifier_description || ""} onChange={(event) => props.setDraft({ ...draft, classifier_description: event.target.value })} />
           </label>
-          <label>Creators, one per line
-            <textarea className="small-textarea" value={(draft.creators || []).join("\n")} onChange={(event) => props.setDraft({ ...draft, creators: splitLines(event.target.value) })} />
-          </label>
-          <label>Source types, one per line
-            <textarea className="small-textarea" value={(draft.source_types || []).join("\n")} onChange={(event) => props.setDraft({ ...draft, source_types: splitLines(event.target.value) })} />
-          </label>
+          <TokenPicker
+            label="Creators"
+            values={draft.creators || []}
+            candidates={props.creatorCandidates}
+            onChange={(values) => props.setDraft({ ...draft, creators: values })}
+            placeholder="输入或选择 creator"
+            listId="new-series-creators"
+          />
+          <TokenPicker
+            label="Source types"
+            values={draft.source_types || []}
+            candidates={props.sourceTypeCandidates}
+            onChange={(values) => props.setDraft({ ...draft, source_types: values })}
+            placeholder="输入或选择 source type"
+            listId="new-series-source-types"
+          />
         </div>
         <div className="modal-actions padded">
           <button className="ghost" onClick={props.onClose}>Cancel</button>
           <button className="primary" disabled={!String(draft.series_id || draft.id || "").trim() || !draft.name.trim()} onClick={props.onSave}>Create</button>
         </div>
+      </div>
+    </div>
+  );
+}
+
+function TokenPicker({
+  label,
+  values,
+  candidates,
+  onChange,
+  placeholder,
+  listId,
+}: {
+  label: string;
+  values: string[];
+  candidates: string[];
+  onChange: (values: string[]) => void;
+  placeholder: string;
+  listId: string;
+}) {
+  const [draft, setDraft] = useState("");
+  function addTokens(raw: string) {
+    const next = raw
+      .split(/[\n,，]/)
+      .map((part) => part.trim())
+      .filter(Boolean);
+    if (!next.length) return;
+    onChange(uniqueSorted([...values, ...next]));
+    setDraft("");
+  }
+  return (
+    <div className="token-picker-field">
+      <span>{label}</span>
+      <div className="token-picker">
+        <div className="token-list">
+          {values.map((value) => (
+            <button
+              className="token-chip"
+              key={value}
+              onClick={() => onChange(values.filter((item) => item !== value))}
+              title="移除"
+            >
+              {value}<span>×</span>
+            </button>
+          ))}
+          {!values.length && <span className="token-empty">Any</span>}
+        </div>
+        <div className="token-entry">
+          <input
+            className="input"
+            list={listId}
+            value={draft}
+            placeholder={placeholder}
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                addTokens(draft);
+              }
+            }}
+            onBlur={() => addTokens(draft)}
+          />
+          <button className="ghost compact" onClick={() => addTokens(draft)}>Add</button>
+        </div>
+        <datalist id={listId}>
+          {candidates.map((value) => <option value={value} key={value} />)}
+        </datalist>
       </div>
     </div>
   );
@@ -1519,7 +1337,6 @@ function SettingsPage() {
           setDrafts={setDrafts}
           onRefresh={refreshAuthStatuses}
           onBilibiliLogin={startBilibiliLogin}
-          onSaveBilibili={() => saveGroup("Bilibili", sourceSettings.filter((setting) => setting.key === "KB_BBDOWN_PATH"))}
           onSaveZsxq={() => saveGroup("知识星球", sourceSettings.filter((setting) => setting.key.startsWith("KB_ZSXQ_")))}
         />
         <div className="settings-grid">
@@ -1557,7 +1374,6 @@ function SourceAuthPanel({
   setDrafts,
   onRefresh,
   onBilibiliLogin,
-  onSaveBilibili,
   onSaveZsxq,
 }: {
   bilibili: BilibiliAuthStatus | null;
@@ -1567,18 +1383,16 @@ function SourceAuthPanel({
   setDrafts: (drafts: Record<string, string>) => void;
   onRefresh: () => void;
   onBilibiliLogin: () => void;
-  onSaveBilibili: () => void;
   onSaveZsxq: () => void;
 }) {
-  const bilibiliRows = sourceSettings.filter((setting) => setting.key === "KB_BBDOWN_PATH");
-  const zsxqRows = sourceSettings.filter((setting) => setting.key.startsWith("KB_ZSXQ_"));
+  const zsxqRows = sourceSettings.filter((setting) => setting.key === "KB_ZSXQ_ACCESS_TOKEN");
   return (
     <section className="auth-grid">
       <article className="auth-card">
         <header>
           <div>
             <h2>Bilibili</h2>
-            <p>{bilibili?.uname || bilibili?.mid || "BBDown cookie"}</p>
+            <p>{bilibili?.uname || bilibili?.mid || "Bilibili cookie"}</p>
           </div>
           <StatusPill ok={Boolean(bilibili?.logged_in)} text={bilibili?.logged_in ? "已登录" : "需登录"} />
         </header>
@@ -1586,12 +1400,10 @@ function SourceAuthPanel({
           <div><dt>Cookie</dt><dd>{bilibili?.cookie_present ? "已找到" : "缺失"}</dd></div>
           <div><dt>过期时间</dt><dd>{bilibili?.expires_at ? formatDateTime(bilibili.expires_at) : "未知"}</dd></div>
         </dl>
-        <SettingsFields rows={bilibiliRows} drafts={drafts} setDrafts={setDrafts} compact />
         {bilibili?.error && <p className="auth-error">{bilibili.error}</p>}
         <div className="auth-actions">
           <button className="secondary" onClick={onRefresh}>检测</button>
           <button className="primary compact" onClick={onBilibiliLogin}>扫码登录</button>
-          <button className="primary compact" onClick={onSaveBilibili}>保存配置</button>
         </div>
       </article>
       <article className="auth-card">
@@ -1630,25 +1442,35 @@ function SettingsFields({
 }) {
   return (
     <div className={compact ? "settings-fields compact" : "settings-fields"}>
-      {rows.map((setting) => (
-        <label className="setting-field" key={setting.key}>
-          <span className="setting-label">
-            <strong>{setting.label}</strong>
-          </span>
-          {setting.is_secret && setting.has_value && (
-            <span className="masked-secret" aria-label={`${setting.label} is configured`}>
-              {formatMaskedSecret(setting.masked_value)}
+      {rows.map((setting) => {
+        const suggestions = SETTING_SUGGESTIONS[setting.key] || [];
+        const listId = suggestions.length ? `setting-options-${setting.key}` : undefined;
+        return (
+          <label className="setting-field" key={setting.key}>
+            <span className="setting-label">
+              <strong>{setting.label}</strong>
             </span>
-          )}
-          <input
-            className="input"
-            type={setting.is_secret ? "password" : "text"}
-            value={drafts[setting.key] || ""}
-            placeholder={setting.is_secret ? (setting.has_value ? "输入新值以更新" : "未配置") : ""}
-            onChange={(event) => setDrafts({ ...drafts, [setting.key]: event.target.value })}
-          />
-        </label>
-      ))}
+            {setting.is_secret && setting.has_value && (
+              <span className="masked-secret" aria-label={`${setting.label} is configured`}>
+                {formatMaskedSecret(setting.masked_value)}
+              </span>
+            )}
+            <input
+              className="input"
+              list={listId}
+              type={setting.is_secret ? "password" : "text"}
+              value={drafts[setting.key] || ""}
+              placeholder={setting.is_secret ? (setting.has_value ? "输入新值以更新" : "未配置") : ""}
+              onChange={(event) => setDrafts({ ...drafts, [setting.key]: event.target.value })}
+            />
+            {listId && (
+              <datalist id={listId}>
+                {suggestions.map((value) => <option value={value} key={value} />)}
+              </datalist>
+            )}
+          </label>
+        );
+      })}
     </div>
   );
 }
@@ -1684,7 +1506,7 @@ function formatMaskedSecret(maskedValue: string) {
   return suffix ? `••••••••••••••••••••${suffix}` : "••••••••";
 }
 
-function AddJobsView({ jobs }: { jobs: AddJob[] }) {
+function AddJobsView({ jobs, onCancel }: { jobs: AddJob[]; onCancel: (jobId: string) => void }) {
   if (!jobs.length) {
     return <EmptyState text="暂无任务" />;
   }
@@ -1697,14 +1519,17 @@ function AddJobsView({ jobs }: { jobs: AddJob[] }) {
               <strong>{job.status}</strong>
               <span>{job.current_target_index || 0}/{job.targets.length} · {formatDate(job.created_at)}</span>
             </div>
-            <small>{job.job_id.slice(0, 8)}</small>
+            <div className="job-card-actions">
+              {["queued", "pending"].includes(job.status) && (
+                <button className="ghost compact" onClick={() => onCancel(job.job_id)}>Cancel</button>
+              )}
+              <small>{job.job_id.slice(0, 8)}</small>
+            </div>
           </header>
-          <p>{job.current_target || job.targets[0]}</p>
-          <div className="step-row">
-            {(job.steps || []).slice(-8).map((step, index) => (
-              <span key={`${step.name}-${index}`} className={`step-pill ${step.status}`}>{step.name}</span>
-            ))}
-          </div>
+          <p className="job-target" title={job.current_target || job.targets[0]}>
+            {formatJobTarget(job.current_target || job.targets[0])}
+          </p>
+          <PipelineTimeline job={job} />
           {!!job.errors?.length && <div className="error">{job.errors.map((error) => `${error.target}: ${error.error}`).join("\n")}</div>}
           <details className="job-logs">
             <summary>Logs</summary>
@@ -1720,6 +1545,70 @@ function AddJobsView({ jobs }: { jobs: AddJob[] }) {
       ))}
     </div>
   );
+}
+
+type PipelineStageState = "pending" | "running" | "succeeded" | "failed";
+
+function PipelineTimeline({ job }: { job: AddJob }) {
+  const stages = buildPipelineStages(job);
+  return (
+    <div className="pipeline-timeline" aria-label="Pipeline progress">
+      {stages.map((stage, index) => (
+        <div className={`pipeline-stage ${stage.status}`} key={stage.name}>
+          <span className="pipeline-node">{stage.status === "succeeded" ? "✓" : stage.status === "failed" ? "!" : index + 1}</span>
+          <span className="pipeline-label">{stage.label}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function buildPipelineStages(job: AddJob): Array<{ name: string; label: string; status: PipelineStageState }> {
+  const options = job.options || {};
+  const expected = job.mode === "resume_item"
+    ? [
+        ["retry_download", "Download", true],
+        ["extract", "Extract", options.extract !== false],
+        ["normalize", "Normalize", options.normalize !== false],
+        ["classify_series", "Series", options.classify_series !== false],
+        ["index", "Index", options.index !== false],
+      ]
+    : [
+        ["add", "Add", true],
+        ["normalize", "Normalize", options.normalize !== false],
+        ["classify_series", "Series", options.classify_series !== false],
+        ["index", "Index", options.index !== false],
+      ];
+  const steps = (job.steps || []) as Array<{ name?: string; status?: string }>;
+  return expected
+    .filter(([, , enabled]) => Boolean(enabled))
+    .map(([name, label]) => ({
+      name: String(name),
+      label: String(label),
+      status: pipelineStageStatus(String(name), steps, job),
+    }));
+}
+
+function pipelineStageStatus(name: string, steps: Array<{ name?: string; status?: string }>, job: AddJob): PipelineStageState {
+  const matching = steps.filter((step) => step.name === name);
+  if (matching.some((step) => step.status === "failed")) return "failed";
+  if (matching.some((step) => step.status === "running")) return "running";
+  if (matching.some((step) => step.status === "succeeded")) return "succeeded";
+  if (job.status === "failed" || job.status === "completed_with_errors") {
+    const failedIndex = steps.findIndex((step) => step.status === "failed");
+    const thisIndex = steps.findIndex((step) => step.name === name);
+    if (thisIndex >= 0 && failedIndex >= 0 && thisIndex >= failedIndex) return "failed";
+  }
+  return "pending";
+}
+
+function formatJobTarget(value: string | undefined) {
+  const target = String(value || "").trim();
+  if (!target) return "waiting";
+  const itemMatch = target.match(/^(item_)([a-f0-9]{8,})$/);
+  if (itemMatch) return `item · ${itemMatch[2].slice(0, 6)}…${itemMatch[2].slice(-4)}`;
+  if (target.length <= 72) return target;
+  return `${target.slice(0, 42)}…${target.slice(-18)}`;
 }
 
 function Badge({ children, tone }: { children: React.ReactNode; tone?: "good" | "warn" | "danger" }) {
@@ -1805,6 +1694,7 @@ function DebugView({ result, tab, onOpenCitation }: { result: AskResult; tab: st
   if (tab === "stages") {
     return (
       <div className="stage-stack">
+        <RetrievalUsagePanel result={result} />
         <Stage title="Grouped hits" hits={result.retrieval.grouped_hits} />
         <Stage title="Reranked cards" hits={result.retrieval.hits} />
         <Stage title="BM25 hits" hits={result.retrieval.bm25_hits} />
@@ -1813,6 +1703,34 @@ function DebugView({ result, tab, onOpenCitation }: { result: AskResult; tab: st
     );
   }
   return <EvidenceByItem citations={result.citations} onOpenCitation={onOpenCitation} />;
+}
+
+function RetrievalUsagePanel({ result }: { result: AskResult }) {
+  const embeddingUsage = result.retrieval?.retrieval_plan?.embedding_usage as TokenUsage | undefined;
+  const rerankUsage = (result.rerank_raw_response?.usage || result.retrieval?.rerank_raw_response?.usage) as TokenUsage | undefined;
+  const usages = [embeddingUsage, rerankUsage].filter(Boolean) as TokenUsage[];
+  if (!usages.length) return null;
+  return (
+    <details open className="stage">
+      <summary>Token usage <span>{formatNumber(sumUsages(usages).total_tokens)}</span></summary>
+      <div className="cost-stage-grid compact">
+        {embeddingUsage && (
+          <div className="cost-stage">
+            <strong>Embedding</strong>
+            <span>{String(result.retrieval.retrieval_plan?.embedding_model || "")}</span>
+            <small>{formatNumber(embeddingUsage.prompt_tokens)} in · {formatNumber(embeddingUsage.completion_tokens)} out</small>
+          </div>
+        )}
+        {rerankUsage && (
+          <div className="cost-stage">
+            <strong>Rerank</strong>
+            <span>{String(result.retrieval.retrieval_plan?.rerank_request?.model || "")}</span>
+            <small>{formatNumber(rerankUsage.prompt_tokens)} in · {formatNumber(rerankUsage.completion_tokens)} out</small>
+          </div>
+        )}
+      </div>
+    </details>
+  );
 }
 
 function EvidenceByItem({ citations, onOpenCitation }: { citations: Citation[]; onOpenCitation: (citation: Citation) => void }) {
@@ -1960,9 +1878,10 @@ function ItemDetailView({ detail, selectedCardIndex }: { detail: ItemDetail; sel
           cost={detail.visual_enhanced_cost}
         />
       )}
-      {(detail.normalize_stage_runs?.length || detail.visual_enhanced_cost) && (
+      {(detail.normalize_stage_runs?.length || detail.llm_usage_events?.length || detail.visual_enhanced_cost) && (
         <NormalizeDiagnosticsPanel
           stageRuns={detail.normalize_stage_runs || []}
+          usageEvents={detail.llm_usage_events || []}
           visualCost={detail.visual_enhanced_cost}
         />
       )}
@@ -1992,15 +1911,18 @@ function VisualEnhancedPanel({ report, cost }: { report: string; cost: VisualEnh
 
 function NormalizeDiagnosticsPanel({
   stageRuns,
+  usageEvents,
   visualCost,
 }: {
   stageRuns: NormalizeStageRun[];
+  usageEvents: Array<{ operation: string; model?: string; usage_json?: TokenUsage; created_at?: string }>;
   visualCost: VisualEnhancedCost | null;
 }) {
   return (
     <details className="visual-source-notes visual-diagnostics-panel">
       <summary>Token usage</summary>
       {!!stageRuns.length && <NormalizeStageRunSummary runs={stageRuns} />}
+      {!!usageEvents.length && <UsageEventSummary events={usageEvents} />}
       {visualCost && <VisualCostSummary cost={visualCost} />}
     </details>
   );
@@ -2161,12 +2083,38 @@ function NormalizeStageRunSummary({ runs }: { runs: NormalizeStageRun[] }) {
       <div className="cost-stage-grid">
         {runs.slice(0, 12).map((run) => (
           <div className={`cost-stage ${run.status}`} key={`${run.stage}-${run.updated_at || ""}`}>
-            <strong>{formatStageName(run.stage)}</strong>
+            <strong>{formatStageName(run.stage, run.metadata_json)}</strong>
             <span>{run.model} · {run.status}</span>
             <small>
               {formatNumber(run.usage_json?.prompt_tokens)} in · {formatNumber(run.usage_json?.completion_tokens)} out
             </small>
             {run.error_text && <small>{run.error_text}</small>}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function UsageEventSummary({ events }: { events: Array<{ operation: string; model?: string; usage_json?: TokenUsage; created_at?: string }> }) {
+  const total = sumUsages(events.map((event) => event.usage_json || {}));
+  return (
+    <div className="visual-cost-card">
+      <div className="cost-total">
+        <span>Embedding tokens</span>
+        <strong>{formatNumber(total.total_tokens)}</strong>
+        <small>
+          input {formatNumber(total.prompt_tokens)} · output {formatNumber(total.completion_tokens)}
+        </small>
+      </div>
+      <div className="cost-stage-grid">
+        {events.slice(0, 8).map((event, index) => (
+          <div className="cost-stage" key={`${event.operation}-${event.created_at || index}`}>
+            <strong>{formatOperationName(event.operation)}</strong>
+            <span>{event.model || "-"}</span>
+            <small>
+              {formatNumber(event.usage_json?.prompt_tokens)} in · {formatNumber(event.usage_json?.completion_tokens)} out
+            </small>
           </div>
         ))}
       </div>
@@ -2260,10 +2208,6 @@ function navigatePage(page: Page) {
   }
 }
 
-function plainText(markdown: string) {
-  return markdown.replace(/[#*_`>|[\]()]/g, " ").replace(/\s+/g, " ").trim();
-}
-
 function formatDate(value: string) {
   if (!value) return "no date";
   return value.slice(0, 10);
@@ -2306,8 +2250,8 @@ function sumUsages(usages: TokenUsage[]) {
   );
 }
 
-function formatStageName(value: string) {
-  return value
+function formatStageName(value: string, metadata?: Record<string, unknown>) {
+  const label = value
     .replace("stage1_text", "Text extraction")
     .replace("stage2_merge", "Second-pass merge")
     .replace("visual_frame_selection", "Frame selection")
@@ -2316,6 +2260,21 @@ function formatStageName(value: string) {
     .replace("visual_recognize", "Vision extraction")
     .replace("visual_frame_recognition", "Vision extraction")
     .replace("visual_enhanced_merge", "Second-pass merge");
+  if (value === "stage1_text") {
+    const chunkIndex = Number(metadata?.chunk_index);
+    const chunkCount = Number(metadata?.chunk_count);
+    if (Number.isFinite(chunkIndex) && Number.isFinite(chunkCount) && chunkCount > 1) {
+      return `${label} ${chunkIndex}/${chunkCount}`;
+    }
+  }
+  return label;
+}
+
+function formatOperationName(value: string) {
+  return value
+    .replace("embedding_index", "Embedding index")
+    .replace("embedding_query", "Embedding query")
+    .replace(/_/g, " ");
 }
 
 function buildVisualCostStages(cost: VisualEnhancedCost) {
@@ -2356,11 +2315,9 @@ function normalizeSeriesDraft(row: SeriesDefinition): SeriesDefinition {
   };
 }
 
-function splitLines(value: string) {
-  return value
-    .split(/\r?\n/)
-    .map((part) => part.trim())
-    .filter(Boolean);
+function uniqueSorted(values: string[]) {
+  return Array.from(new Set(values.map((value) => value.trim()).filter(Boolean)))
+    .sort((a, b) => a.localeCompare(b, "zh-CN"));
 }
 
 function isTencentMeetingCurl(value: string) {
@@ -2375,15 +2332,6 @@ function hasTencentMeetingMetadata(metadata: AddTargetMetadata | undefined) {
 function extractTencentMeetingFilename(value: string) {
   const match = value.match(/TM-\d{14}-\d+-recording-\d+(?:_[A-Za-z0-9_-]+)?\.mp4/i);
   return match ? match[0] : "";
-}
-
-function loadLibrarySplitPercent() {
-  const raw = window.localStorage.getItem("pkb.librarySplitPercent");
-  const value = Number(raw);
-  if (Number.isFinite(value) && value >= 30 && value <= 78) {
-    return value;
-  }
-  return 67;
 }
 
 function loadTheme(): "light" | "dark" {

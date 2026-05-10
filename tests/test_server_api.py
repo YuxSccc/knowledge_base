@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+import time
 
 from fastapi.testclient import TestClient
 
-from personal_kb.server import create_app
+from personal_kb.server import AddJobManager, create_app
 
 
 def test_unknown_api_route_does_not_return_spa_html(tmp_path: Path) -> None:
@@ -18,3 +19,35 @@ def test_unknown_api_route_does_not_return_spa_html(tmp_path: Path) -> None:
     assert response.status_code == 404
     assert response.headers["content-type"].startswith("application/json")
     assert "API route not found" in response.text
+
+
+def test_add_job_waiting_for_lock_is_pending_and_cancelable() -> None:
+    class FakeKb:
+        def add(self, target: str) -> list[dict[str, str]]:
+            raise AssertionError(f"canceled job should not run add: {target}")
+
+    manager = AddJobManager(FakeKb())  # type: ignore[arg-type]
+    manager._execution_lock.acquire()  # noqa: SLF001 - keeps the worker in pending state.
+    try:
+        job = manager.create(
+            targets=["https://example.com/video"],
+            metadata_by_target={},
+            normalize=True,
+            classify_series=True,
+            index=True,
+        )
+        for _ in range(50):
+            current = manager.get(job["job_id"])
+            if current and current["status"] == "pending":
+                break
+            time.sleep(0.02)
+        current = manager.get(job["job_id"])
+        assert current is not None
+        assert current["status"] == "pending"
+
+        canceled = manager.cancel(job["job_id"])
+        assert canceled is not None
+        assert canceled["status"] == "canceled"
+        assert canceled["finished_at"]
+    finally:
+        manager._execution_lock.release()  # noqa: SLF001

@@ -18,6 +18,7 @@ from pydantic import BaseModel
 from .app import KnowledgeBaseApp
 from .auth import BilibiliAuthService, BilibiliQrSession, ZsxqAuthService
 from .config import AppPaths
+from .item_status import item_health
 from .series import list_series_definitions
 from .storage import item_paths
 from .tencent_meeting import is_tencent_meeting_curl_recipe
@@ -107,7 +108,8 @@ def create_app(root: Path | None = None) -> FastAPI:
     @app.get("/api/items")
     def list_items() -> dict[str, Any]:
         notes = {note["item_id"]: note for note in kb.db.list_normalized_notes()}
-        rows = [_item_summary(item, notes.get(item["item_id"])) for item in kb.db.list_items()]
+        index_statuses = {status["item_id"]: status for status in kb.db.list_item_index_statuses()}
+        rows = [_item_summary(item, notes.get(item["item_id"]), index_statuses.get(item["item_id"])) for item in kb.db.list_items()]
         creators = sorted({row["creator"] for row in rows if row.get("creator")})
         source_types = sorted({row["source_type"] for row in rows if row.get("source_type")})
         return {"items": rows, "creators": creators, "source_types": source_types}
@@ -118,13 +120,15 @@ def create_app(root: Path | None = None) -> FastAPI:
         if not item:
             raise HTTPException(status_code=404, detail=f"item not found: {item_id}")
         note = kb.db.get_normalized_note(item_id)
+        index_status = kb.db.get_item_index_status(item_id)
         paths = item_paths(AppPaths.from_root(resolved_root), item_id)
         return {
-            "item": _item_summary(item, note),
+            "item": _item_summary(item, note, index_status),
             "raw_item": item,
             "assets": kb.db.get_assets(item_id),
             "normalized": note,
             "normalize_stage_runs": kb.db.list_normalize_stage_runs(item_id),
+            "llm_usage_events": kb.db.list_llm_usage_events(scope_type="item", scope_id=item_id, limit=50),
             "model_note": _read_optional_text(paths.normalized_dir / "model_note.md"),
             "visual_enhanced_report": _read_optional_text(paths.normalized_dir / "visual_enhanced_report.md"),
             "visual_source_notes": _read_optional_text(paths.normalized_dir / "visual_source_notes.md")
@@ -186,6 +190,13 @@ def create_app(root: Path | None = None) -> FastAPI:
     @app.get("/api/add-jobs/{job_id}")
     def get_add_job(job_id: str) -> dict[str, Any]:
         job = add_jobs.get(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail=f"add job not found: {job_id}")
+        return job
+
+    @app.post("/api/add-jobs/{job_id}/cancel")
+    def cancel_add_job(job_id: str) -> dict[str, Any]:
+        job = add_jobs.cancel(job_id)
         if not job:
             raise HTTPException(status_code=404, detail=f"add job not found: {job_id}")
         return job
@@ -510,6 +521,27 @@ class AddJobManager:
             job = self._jobs.get(job_id)
             return _clone_jsonable(job) if job else None
 
+    def cancel(self, job_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if not job:
+                return None
+            if job.get("status") in {"queued", "pending"}:
+                job["status"] = "canceled"
+                job["cancel_requested"] = True
+                job["finished_at"] = _now_iso()
+                job["updated_at"] = _now_iso()
+                logs = list(job.get("logs") or [])
+                logs.append("canceled before execution")
+                job["logs"] = logs[-300:]
+            elif job.get("status") == "running":
+                job["cancel_requested"] = True
+                job["updated_at"] = _now_iso()
+                logs = list(job.get("logs") or [])
+                logs.append("cancel requested; running step will not be interrupted")
+                job["logs"] = logs[-300:]
+            return _clone_jsonable(job)
+
     def append_log(self, job_id: str, line: str) -> None:
         with self._lock:
             job = self._jobs.get(job_id)
@@ -525,8 +557,12 @@ class AddJobManager:
         handler = AddJobLogHandler(self, job_id, thread_id)
         logging.getLogger().addHandler(handler)
         try:
-            self._mark(job_id, status="running", message="waiting for add pipeline lock")
+            if self._is_canceled(job_id):
+                return
+            self._mark(job_id, status="pending", message="waiting for add pipeline lock")
             with self._execution_lock:
+                if self._is_canceled(job_id):
+                    return
                 self._run_locked(job_id)
         finally:
             logging.getLogger().removeHandler(handler)
@@ -544,6 +580,8 @@ class AddJobManager:
         had_error = False
         self._mark(job_id, status="running", message="started")
         for target_index, target in enumerate(targets, start=1):
+            if self._is_canceled(job_id):
+                break
             self._update(job_id, current_target_index=target_index, current_target=target)
             target_result: dict[str, Any] = {"target": target, "steps": []}
             try:
@@ -568,6 +606,8 @@ class AddJobManager:
                 self._append_error(job_id, {"target": target, "error": str(exc)})
             self._append_result(job_id, target_result)
         status = "completed_with_errors" if had_error else "succeeded"
+        if self._is_canceled(job_id):
+            status = "canceled"
         self._mark(job_id, status=status, message="finished", finished=True)
 
     def _run_resume_locked(self, job_id: str, job: dict[str, Any]) -> None:
@@ -576,6 +616,8 @@ class AddJobManager:
         had_error = False
         self._mark(job_id, status="running", message="started")
         for target_index, item_id in enumerate(targets, start=1):
+            if self._is_canceled(job_id):
+                break
             self._update(job_id, current_target_index=target_index, current_target=item_id)
             target_result: dict[str, Any] = {"target": item_id, "item_id": item_id, "steps": []}
             try:
@@ -600,6 +642,8 @@ class AddJobManager:
                 self._append_error(job_id, {"target": item_id, "error": str(exc)})
             self._append_result(job_id, target_result)
         status = "completed_with_errors" if had_error else "succeeded"
+        if self._is_canceled(job_id):
+            status = "canceled"
         self._mark(job_id, status=status, message="finished", finished=True)
 
     def _run_step(self, job_id: str, target_result: dict[str, Any], name: str, func: Any) -> Any:
@@ -650,6 +694,11 @@ class AddJobManager:
                 return
             job.update(updates)
             job["updated_at"] = _now_iso()
+
+    def _is_canceled(self, job_id: str) -> bool:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            return bool(job and job.get("cancel_requested"))
 
     def _append_step(self, job_id: str, step: dict[str, Any]) -> None:
         with self._lock:
@@ -713,12 +762,14 @@ SETTINGS_CATALOG: list[dict[str, Any]] = [
     {"key": "KB_ES_TEXT_ANALYZER", "label": "Elasticsearch Text Analyzer", "group": "Elasticsearch", "is_secret": False, "settings_attr": "es_text_analyzer"},
     {"key": "KB_ES_USERNAME", "label": "Elasticsearch Username", "group": "Elasticsearch", "is_secret": False, "settings_attr": "es_username"},
     {"key": "KB_ES_PASSWORD", "label": "Elasticsearch Password", "group": "Elasticsearch", "is_secret": True, "settings_attr": "es_password"},
-    {"key": "KB_BBDOWN_PATH", "label": "BBDown Path", "group": "Sources", "is_secret": False, "settings_attr": "bbdown_path"},
     {"key": "KB_ZSXQ_ACCESS_TOKEN", "label": "知识星球 Access Token", "group": "Sources", "is_secret": True, "settings_attr": "zsxq_access_token"},
-    {"key": "KB_ZSXQ_USER_AGENT", "label": "知识星球 User Agent", "group": "Sources", "is_secret": False, "settings_attr": "zsxq_user_agent"},
     {"key": "KB_ASR_MODEL", "label": "ASR Model", "group": "ASR", "is_secret": False, "settings_attr": "asr_model"},
     {"key": "KB_ASR_DEVICE", "label": "ASR Device", "group": "ASR", "is_secret": False, "settings_attr": "asr_device"},
     {"key": "KB_ASR_COMPUTE_TYPE", "label": "ASR Compute Type", "group": "ASR", "is_secret": False, "settings_attr": "asr_compute_type"},
+    {"key": "KB_VISUAL_MAX_FRAMES_PER_HOUR", "label": "Visual Frames Per Hour", "group": "Visual", "is_secret": False, "settings_attr": "visual_max_frames_per_hour"},
+    {"key": "KB_VISUAL_MAX_FRAMES_PER_MINUTE", "label": "Visual Frames Per Minute", "group": "Visual", "is_secret": False, "settings_attr": "visual_max_frames_per_minute"},
+    {"key": "KB_VISUAL_FRAME_SELECTION_MODEL", "label": "Frame Selection Model", "group": "Visual", "is_secret": False, "settings_attr": "visual_frame_selection_model"},
+    {"key": "KB_VISUAL_VISION_MODEL", "label": "Vision Model", "group": "Visual", "is_secret": False, "settings_attr": "visual_vision_model"},
 ]
 
 
@@ -737,9 +788,13 @@ def _clean_string_list(values: list[str]) -> list[str]:
     return result
 
 
-def _item_summary(item: dict[str, Any], note: dict[str, Any] | None) -> dict[str, Any]:
+def _item_summary(
+    item: dict[str, Any],
+    note: dict[str, Any] | None,
+    index_status: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     note_json = (note or {}).get("note_json") or {}
-    health = _item_health(item, note)
+    health = item_health(item, note, index_status)
     return {
         "item_id": item.get("item_id"),
         "title": item.get("title") or "",
@@ -754,6 +809,8 @@ def _item_summary(item: dict[str, Any], note: dict[str, Any] | None) -> dict[str
         "organizations": note_json.get("organizations") or [],
         "normalized_status": (note or {}).get("status") or "missing",
         "normalized_error": (note or {}).get("error_text") or "",
+        "index_status": (index_status or {}).get("status") or "missing",
+        "index_error": (index_status or {}).get("error_text") or "",
         "health_status": health["status"],
         "health_label": health["label"],
         "health_reason": health["reason"],
@@ -765,30 +822,6 @@ def _item_summary(item: dict[str, Any], note: dict[str, Any] | None) -> dict[str
         "doc_summary": note_json.get("doc_summary") or "",
         "primary_topics": note_json.get("primary_topics") or [],
     }
-
-
-def _item_health(item: dict[str, Any], note: dict[str, Any] | None) -> dict[str, Any]:
-    item_status = str(item.get("status") or "")
-    normalized_status = str((note or {}).get("status") or "missing")
-    error = str((note or {}).get("error_text") or "")
-    if normalized_status == "succeeded":
-        return {"status": "ok", "label": "Ready", "reason": "", "can_resume": False}
-    if item_status in {"unavailable", "ignored"}:
-        return {
-            "status": "error",
-            "label": "Source unavailable",
-            "reason": error or "source was marked unavailable; retry may require permission or a valid login",
-            "can_resume": True,
-        }
-    if item_status == "failed":
-        return {"status": "error", "label": "Ingest failed", "reason": error or "ingest failed", "can_resume": True}
-    if normalized_status == "failed":
-        return {"status": "error", "label": "Normalize failed", "reason": error or "normalize failed", "can_resume": True}
-    if item_status == "downloaded":
-        return {"status": "warn", "label": "Needs extract", "reason": "raw file exists but extracted text is not complete", "can_resume": True}
-    if normalized_status == "missing":
-        return {"status": "warn", "label": "Needs normalize", "reason": "normalized note is missing", "can_resume": True}
-    return {"status": "warn", "label": "Incomplete", "reason": f"item={item_status}, normalize={normalized_status}", "can_resume": True}
 
 
 def _history_summary(row: dict[str, Any]) -> dict[str, Any]:

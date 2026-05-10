@@ -1,0 +1,131 @@
+import type {
+  AddJob,
+  AddPreset,
+  AddTargetMetadata,
+  AppSetting,
+  AskResult,
+  BilibiliAuthStatus,
+  BilibiliQrLogin,
+  BilibiliQrPoll,
+  HistoryEntry,
+  ItemDetail,
+  ItemSummary,
+  SeriesDefinition,
+  ZsxqAuthStatus,
+} from "./types";
+
+export const api = {
+  items(): Promise<{ items: ItemSummary[] }> {
+    return request("/api/items");
+  },
+  item(itemId: string): Promise<ItemDetail> {
+    return request(`/api/items/${encodeURIComponent(itemId)}`);
+  },
+  ask(query: string, limit: number): Promise<AskResult> {
+    return request("/api/ask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query, limit })
+    });
+  },
+  createAddJob(targets: string[], metadataByTarget: Record<string, AddTargetMetadata> = {}): Promise<AddJob> {
+    return request("/api/add-jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ targets, metadata_by_target: metadataByTarget, normalize: true, classify_series: true, index: true })
+    });
+  },
+  addJobs(): Promise<{ jobs: AddJob[] }> {
+    return request("/api/add-jobs");
+  },
+  cancelAddJob(jobId: string): Promise<AddJob> {
+    return request(`/api/add-jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" });
+  },
+  addPresets(): Promise<{ presets: AddPreset[] }> {
+    return request("/api/add-presets");
+  },
+  createPreset(label: string, target: string): Promise<AddPreset> {
+    return request("/api/add-presets", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ label, target })
+    });
+  },
+  deletePreset(presetId: string): Promise<{ deleted: number }> {
+    return request(`/api/add-presets/${encodeURIComponent(presetId)}`, { method: "DELETE" });
+  },
+  history(): Promise<{ history: HistoryEntry[] }> {
+    return request("/api/ask-history");
+  },
+  deleteHistory(historyId: string): Promise<{ deleted: number }> {
+    return request(`/api/ask-history/${encodeURIComponent(historyId)}`, { method: "DELETE" });
+  },
+  deleteItem(itemId: string): Promise<Record<string, unknown>> {
+    return request(`/api/items/${encodeURIComponent(itemId)}`, { method: "DELETE" });
+  },
+  resumeItem(itemId: string): Promise<AddJob> {
+    return request(`/api/items/${encodeURIComponent(itemId)}/resume`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ extract: true, normalize: true, classify_series: true, index: true })
+    });
+  },
+  series(): Promise<{ series: SeriesDefinition[] }> {
+    return request("/api/series");
+  },
+  saveSeries(series: SeriesDefinition): Promise<Record<string, unknown>> {
+    return request("/api/series", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(series)
+    });
+  },
+  deleteSeries(seriesId: string): Promise<{ deleted: number }> {
+    return request(`/api/series/${encodeURIComponent(seriesId)}`, { method: "DELETE" });
+  },
+  classifyAllSeries(): Promise<{ results: Array<Record<string, unknown>> }> {
+    return request("/api/series/classify", { method: "POST" });
+  },
+  settings(): Promise<{ settings: AppSetting[] }> {
+    return request("/api/settings");
+  },
+  saveSetting(key: string, value: string, isSecret: boolean): Promise<Record<string, unknown>> {
+    return request("/api/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ key, value, is_secret: isSecret })
+    });
+  },
+  deleteSetting(key: string): Promise<{ deleted: number }> {
+    return request(`/api/settings/${encodeURIComponent(key)}`, { method: "DELETE" });
+  },
+  bilibiliAuthStatus(): Promise<BilibiliAuthStatus> {
+    return request("/api/auth/bilibili/status?online=true");
+  },
+  startBilibiliQrLogin(): Promise<BilibiliQrLogin> {
+    return request("/api/auth/bilibili/qr-login", { method: "POST" });
+  },
+  pollBilibiliQrLogin(loginId: string): Promise<BilibiliQrPoll> {
+    return request(`/api/auth/bilibili/qr-login/${encodeURIComponent(loginId)}`);
+  },
+  cancelBilibiliQrLogin(loginId: string): Promise<{ deleted: number }> {
+    return request(`/api/auth/bilibili/qr-login/${encodeURIComponent(loginId)}`, { method: "DELETE" });
+  },
+  zsxqAuthStatus(): Promise<ZsxqAuthStatus> {
+    return request("/api/auth/zsxq/status");
+  }
+};
+
+async function request<T>(input: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(input, init);
+  const contentType = response.headers.get("content-type") || "";
+  if (!response.ok) {
+    const text = await response.text();
+    throw new Error(`${response.status} ${response.statusText}: ${text}`);
+  }
+  if (!contentType.includes("application/json")) {
+    const text = await response.text();
+    throw new Error(`Expected JSON from ${input}, got ${contentType || "unknown content type"}: ${text.slice(0, 120)}`);
+  }
+  return response.json() as Promise<T>;
+}
