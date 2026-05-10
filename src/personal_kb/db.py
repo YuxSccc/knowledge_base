@@ -156,6 +156,36 @@ class Database:
             CREATE INDEX IF NOT EXISTS idx_normalize_stage_runs_item_stage
                 ON normalize_stage_runs(item_id, stage, status);
 
+            CREATE TABLE IF NOT EXISTS llm_usage_events (
+                event_id TEXT PRIMARY KEY,
+                scope_type TEXT NOT NULL,
+                scope_id TEXT NOT NULL,
+                operation TEXT NOT NULL,
+                provider TEXT NOT NULL DEFAULT '',
+                model TEXT,
+                usage_json TEXT NOT NULL DEFAULT '{}',
+                metadata_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_llm_usage_events_scope
+                ON llm_usage_events(scope_type, scope_id, created_at);
+
+            CREATE INDEX IF NOT EXISTS idx_llm_usage_events_operation
+                ON llm_usage_events(operation, created_at);
+
+            CREATE TABLE IF NOT EXISTS item_index_status (
+                item_id TEXT PRIMARY KEY,
+                backend TEXT NOT NULL DEFAULT 'elasticsearch',
+                status TEXT NOT NULL,
+                indexed_at TEXT,
+                note_updated_at TEXT,
+                document_count INTEGER NOT NULL DEFAULT 0,
+                error_text TEXT,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (item_id) REFERENCES items(item_id) ON DELETE CASCADE
+            );
+
             CREATE TABLE IF NOT EXISTS sync_states (
                 source_type TEXT NOT NULL,
                 source_key TEXT NOT NULL,
@@ -674,6 +704,60 @@ class Database:
 
     def delete_normalized_note(self, item_id: str) -> None:
         self.conn.execute("DELETE FROM normalized_notes WHERE item_id = ?", (item_id,))
+        self.conn.execute("DELETE FROM item_index_status WHERE item_id = ?", (item_id,))
+        self.conn.commit()
+
+    def upsert_item_index_status(self, row: dict[str, Any]) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO item_index_status (
+                item_id, backend, status, indexed_at, note_updated_at,
+                document_count, error_text, updated_at
+            ) VALUES (
+                :item_id, :backend, :status, :indexed_at, :note_updated_at,
+                :document_count, :error_text, :updated_at
+            )
+            ON CONFLICT(item_id) DO UPDATE SET
+                backend = excluded.backend,
+                status = excluded.status,
+                indexed_at = excluded.indexed_at,
+                note_updated_at = excluded.note_updated_at,
+                document_count = excluded.document_count,
+                error_text = excluded.error_text,
+                updated_at = excluded.updated_at
+            """,
+            {
+                "backend": "elasticsearch",
+                "indexed_at": None,
+                "note_updated_at": None,
+                "document_count": 0,
+                "error_text": None,
+                **row,
+            },
+        )
+        self.conn.commit()
+
+    def get_item_index_status(self, item_id: str) -> dict[str, Any] | None:
+        row = self.conn.execute(
+            """
+            SELECT *
+            FROM item_index_status
+            WHERE item_id = ?
+            """,
+            (item_id,),
+        ).fetchone()
+        return dict(row) if row is not None else None
+
+    def list_item_index_statuses(self) -> list[dict[str, Any]]:
+        rows = self.conn.execute("SELECT * FROM item_index_status").fetchall()
+        return [dict(row) for row in rows]
+
+    def delete_item_index_status(self, item_id: str) -> None:
+        self.conn.execute("DELETE FROM item_index_status WHERE item_id = ?", (item_id,))
+        self.conn.commit()
+
+    def clear_item_index_statuses(self) -> None:
+        self.conn.execute("DELETE FROM item_index_status")
         self.conn.commit()
 
     def upsert_normalize_stage_run(self, row: dict[str, Any]) -> None:
@@ -730,6 +814,51 @@ class Database:
     def delete_normalize_stage_runs(self, item_id: str) -> None:
         self.conn.execute("DELETE FROM normalize_stage_runs WHERE item_id = ?", (item_id,))
         self.conn.commit()
+
+    def insert_llm_usage_event(self, row: dict[str, Any]) -> None:
+        self.conn.execute(
+            """
+            INSERT INTO llm_usage_events (
+                event_id, scope_type, scope_id, operation, provider, model,
+                usage_json, metadata_json, created_at
+            ) VALUES (
+                :event_id, :scope_type, :scope_id, :operation, :provider, :model,
+                :usage_json, :metadata_json, :created_at
+            )
+            """,
+            {
+                **row,
+                "usage_json": _json_text(row.get("usage_json") or {}),
+                "metadata_json": _json_text(row.get("metadata_json") or {}),
+            },
+        )
+        self.conn.commit()
+
+    def list_llm_usage_events(
+        self,
+        *,
+        scope_type: str | None = None,
+        scope_id: str | None = None,
+        operation: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if scope_type is not None:
+            clauses.append("scope_type = ?")
+            params.append(scope_type)
+        if scope_id is not None:
+            clauses.append("scope_id = ?")
+            params.append(scope_id)
+        if operation is not None:
+            clauses.append("operation = ?")
+            params.append(operation)
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        rows = self.conn.execute(
+            f"SELECT * FROM llm_usage_events{where} ORDER BY created_at DESC LIMIT ?",
+            [*params, max(1, int(limit))],
+        ).fetchall()
+        return [_decode_json_fields(row, ("usage_json", "metadata_json")) for row in rows]
 
     def delete_items(self, item_ids: Iterable[str]) -> int:
         item_ids = [str(item_id) for item_id in item_ids]

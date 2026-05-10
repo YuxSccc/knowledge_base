@@ -4,7 +4,7 @@ import json
 from typing import Any
 
 from ..query_schema import CanonicalQuery
-from .utils import GENERIC_QUERY_TOPICS, _join_search_text, _string_list
+from .utils import _join_search_text, _string_list
 
 
 def normalize_hits(*, raw: dict[str, Any], canonical: CanonicalQuery, retrieval_source: str) -> list[dict[str, Any]]:
@@ -132,8 +132,7 @@ def group_by_item(hits: list[dict[str, Any]], *, canonical: CanonicalQuery, limi
         if len(group["cards"]) < 3:
             group["cards"].append(hit)
     ordered = list(grouped.values())
-    specific = specific_topics(canonical.primary_topics or canonical.topics)
-    chronological_mode = _prefers_chronological_item_order(canonical=canonical, specific_topics=specific)
+    chronological_mode = _prefers_chronological_item_order(canonical=canonical)
     if chronological_mode:
         ordered.sort(
             key=lambda row: (int(row.get("published_at_ts") or 0), float(row.get("score") or 0)),
@@ -147,9 +146,7 @@ def group_by_item(hits: list[dict[str, Any]], *, canonical: CanonicalQuery, limi
     return ordered[:limit]
 
 
-def _prefers_chronological_item_order(*, canonical: CanonicalQuery, specific_topics: list[str]) -> bool:
-    if specific_topics:
-        return False
+def _prefers_chronological_item_order(*, canonical: CanonicalQuery) -> bool:
     if canonical.sort and canonical.sort[0].field == "published_at":
         return True
     return canonical.mode in {"discover_recent", "series_slice_summary"}
@@ -165,25 +162,11 @@ def assess_answerability(
     total = ((raw.get("hits") or {}).get("total") or {}) if isinstance(raw, dict) else {}
     total_hits = total.get("value", 0) if isinstance(total, dict) else 0
     matched_topic_hits = sum(1 for hit in hits[:10] if hit.get("matched_terms"))
-    specific = specific_topics(canonical.primary_topics or canonical.topics)
-    primary_specific_topic = specific[0] if specific else None
-    matched_specific_topic_hits = sum(
-        1 for hit in hits[:10] if any(term in (hit.get("matched_terms") or []) for term in specific)
-    )
-    matched_primary_specific_topic_hits = sum(
-        1 for hit in hits[:10] if primary_specific_topic and primary_specific_topic in (hit.get("matched_terms") or [])
-    )
     reasons: list[str] = []
     status = "ok"
     if not hits or not grouped:
         status = "no_results"
         reasons.append("elasticsearch_returned_no_hits")
-    elif primary_specific_topic and matched_primary_specific_topic_hits == 0:
-        status = "low_confidence"
-        reasons.append("top_hits_do_not_contain_primary_specific_topic")
-    elif specific and matched_specific_topic_hits == 0:
-        status = "low_confidence"
-        reasons.append("top_hits_do_not_contain_specific_parser_topics")
     return {
         "status": status,
         "reasons": reasons,
@@ -191,19 +174,8 @@ def assess_answerability(
         "returned_hits": len(hits),
         "grouped_items": len(grouped),
         "matched_topic_hits_in_top10": matched_topic_hits,
-        "specific_topics": specific,
-        "matched_specific_topic_hits_in_top10": matched_specific_topic_hits,
-        "primary_specific_topic": primary_specific_topic,
-        "matched_primary_specific_topic_hits_in_top10": matched_primary_specific_topic_hits,
+        "specific_topics": [],
+        "matched_specific_topic_hits_in_top10": 0,
+        "primary_specific_topic": None,
+        "matched_primary_specific_topic_hits_in_top10": 0,
     }
-
-
-def specific_topics(topics: list[str]) -> list[str]:
-    result: list[str] = []
-    for topic in topics:
-        text = str(topic or "").strip()
-        if not text or text in GENERIC_QUERY_TOPICS:
-            continue
-        if text not in result:
-            result.append(text)
-    return result

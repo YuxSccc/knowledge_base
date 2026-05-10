@@ -6,6 +6,8 @@ from ..config import AppPaths, Settings
 from ..db import Database
 from ..query_parser_llm import RemoteOneShotQuerySchemaParser
 from ..query_schema import CanonicalQuery
+from ..storage import stable_id
+from ..utils import utc_now_iso
 from .clients import DashScopeEmbeddingClient, DashScopeRerankClient, ElasticsearchClient
 from .query_builder import (
     apply_time_decay,
@@ -26,7 +28,6 @@ from .ranking import (
     merge_candidates,
     normalize_hits,
     rerank_text,
-    specific_topics,
 )
 
 
@@ -56,6 +57,22 @@ class ElasticsearchRetrievalService:
         bm25_hits = self._normalize_hits(raw=bm25_raw, canonical=canonical, retrieval_source="bm25")
 
         query_vector = self.embedding_client.embed_query(query)
+        embedding_usage = getattr(self.embedding_client, "last_usage", {}) or {}
+        if not isinstance(embedding_usage, dict):
+            embedding_usage = {}
+        embedding_usage_events = getattr(self.embedding_client, "last_usage_events", []) or []
+        if not isinstance(embedding_usage_events, list):
+            embedding_usage_events = []
+        if embedding_usage:
+            self._record_embedding_usage(
+                query=query,
+                usage=embedding_usage,
+                metadata={
+                    "batches": embedding_usage_events,
+                    "embedding_dimension": self.settings.embedding_dimension,
+                    "schema": canonical.to_dict(),
+                },
+            )
         vector_request = self._build_vector_search_request(
             canonical=canonical,
             catalog=catalog,
@@ -99,6 +116,8 @@ class ElasticsearchRetrievalService:
                     "top_n": self.settings.rerank_top_n,
                     "candidate_doc_ids": [hit.get("doc_id") for hit in candidates],
                 },
+                "embedding_usage": embedding_usage,
+                "embedding_model": self.settings.embedding_model,
             },
             "es_raw_response": {"bm25": bm25_raw, "vector": vector_raw},
             "rerank_raw_response": rerank_raw,
@@ -189,5 +208,18 @@ class ElasticsearchRetrievalService:
     ) -> dict[str, Any]:
         return assess_answerability(raw=raw, hits=hits, grouped=grouped, canonical=canonical)
 
-    def _specific_topics(self, topics: list[str]) -> list[str]:
-        return specific_topics(topics)
+    def _record_embedding_usage(self, *, query: str, usage: dict[str, Any], metadata: dict[str, Any]) -> None:
+        created_at = utc_now_iso()
+        self.db.insert_llm_usage_event(
+            {
+                "event_id": stable_id("usage", f"embedding_query:{query}:{created_at}", length=32),
+                "scope_type": "query",
+                "scope_id": stable_id("query", query, length=24),
+                "operation": "embedding_query",
+                "provider": "openai_compatible_embedding",
+                "model": self.settings.embedding_model,
+                "usage_json": usage,
+                "metadata_json": metadata,
+                "created_at": created_at,
+            }
+        )

@@ -12,12 +12,16 @@ from .documents import ElasticsearchTopicCardDocument
 class DashScopeEmbeddingClient:
     def __init__(self, *, settings: Settings) -> None:
         self.settings = settings
+        self.last_usage: dict[str, int] = {}
+        self.last_usage_events: list[dict[str, Any]] = []
 
     def embed_texts(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
         if not self.settings.embedding_api_key:
             raise RuntimeError("KB_EMBEDDING_API_KEY or KB_LLM_API_KEY is required for hybrid retrieval indexing")
+        self.last_usage = {}
+        self.last_usage_events = []
         vectors: list[list[float]] = []
         url = f"{self.settings.embedding_base_url.rstrip('/')}/embeddings"
         headers = {
@@ -40,14 +44,57 @@ class DashScopeEmbeddingClient:
             )
             response.raise_for_status()
             payload = response.json()
+            usage = _normalize_embedding_usage(payload.get("usage") or {})
+            if usage:
+                self.last_usage_events.append(
+                    {
+                        "batch_start": start,
+                        "batch_size": len(batch),
+                        "usage": usage,
+                        "raw_usage": payload.get("usage") or {},
+                    }
+                )
             rows = sorted(payload.get("data") or [], key=lambda row: int(row.get("index", 0)))
             vectors.extend([row["embedding"] for row in rows])
+        self.last_usage = _sum_usages([event["usage"] for event in self.last_usage_events])
         if len(vectors) != len(texts):
             raise RuntimeError(f"embedding response count mismatch: expected={len(texts)} actual={len(vectors)}")
         return vectors
 
     def embed_query(self, query: str) -> list[float]:
         return self.embed_texts([query])[0]
+
+
+def _normalize_embedding_usage(raw: dict[str, Any]) -> dict[str, int]:
+    if not isinstance(raw, dict) or not raw:
+        return {}
+    prompt_tokens = _int_token(raw.get("prompt_tokens"))
+    if prompt_tokens == 0:
+        prompt_tokens = _int_token(raw.get("input_tokens"))
+    total_tokens = _int_token(raw.get("total_tokens"))
+    if total_tokens == 0:
+        total_tokens = prompt_tokens
+    completion_tokens = _int_token(raw.get("completion_tokens"))
+    return {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": total_tokens,
+    }
+
+
+def _sum_usages(usages: list[dict[str, Any]]) -> dict[str, int]:
+    total = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    for usage in usages:
+        for key in total:
+            total[key] += _int_token(usage.get(key))
+    return total
+
+
+def _int_token(value: Any) -> int:
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
 
 
 class DashScopeRerankClient:

@@ -6,7 +6,6 @@ from .indexing import ElasticsearchIndexService
 from .search import ElasticsearchRetrievalService
 from .utils import (
     DEFAULT_DECAY_SCALE,
-    GENERIC_QUERY_TOPICS,
     RECENT_DECAY_SCALE,
     RECENT_HARD_FILTER_DAYS,
     _dict_list,
@@ -19,7 +18,6 @@ from .utils import (
 
 __all__ = [
     "DEFAULT_DECAY_SCALE",
-    "GENERIC_QUERY_TOPICS",
     "RECENT_DECAY_SCALE",
     "RECENT_HARD_FILTER_DAYS",
     "DashScopeEmbeddingClient",

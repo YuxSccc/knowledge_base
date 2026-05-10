@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from .retrieval import (
     DEFAULT_DECAY_SCALE,
-    GENERIC_QUERY_TOPICS,
     RECENT_DECAY_SCALE,
     RECENT_HARD_FILTER_DAYS,
     DashScopeEmbeddingClient,
@@ -23,7 +22,6 @@ from .retrieval import (
 
 __all__ = [
     "DEFAULT_DECAY_SCALE",
-    "GENERIC_QUERY_TOPICS",
     "RECENT_DECAY_SCALE",
     "RECENT_HARD_FILTER_DAYS",
     "DashScopeEmbeddingClient",

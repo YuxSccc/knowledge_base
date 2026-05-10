@@ -90,30 +90,6 @@ def _document_ranking_text(payload: dict[str, Any]) -> str:
     )[:4000]
 
 
-GENERIC_QUERY_TOPICS = {
-    "价格",
-    "观点",
-    "看法",
-    "判断",
-    "计划",
-    "配置",
-    "资产配置",
-    "个股观点",
-    "投资",
-    "投资机会",
-    "机会",
-    "风险",
-    "市场",
-    "宏观",
-    "股票",
-    "农产品",
-    "农业",
-    "大宗商品",
-    "总结",
-    "内容",
-    "回顾",
-}
-
 RECENT_HARD_FILTER_DAYS = 45
 RECENT_DECAY_SCALE = "15d"
 DEFAULT_DECAY_SCALE = "90d"

@@ -21,6 +21,7 @@ from .normalize import NormalizationService
 from .series import SeriesClassifier
 from .storage import item_paths
 from .tencent_meeting import MeetingUserMeta, TencentMeetingRecordingIngestor, is_tencent_meeting_curl_recipe
+from .utils import utc_now_iso
 from .xiaohongshu import XiaohongshuReplayIngestor, is_xiaohongshu_replay_url
 from .zsxq import ZsxqIngestor, extract_zsxq_group_id, is_zsxq_group_url
 
@@ -317,10 +318,42 @@ class KnowledgeBaseApp:
         return SeriesClassifier(root=self.root, db=self.db).classify_items(items)
 
     def index(self, target: str | None = None, *, recreate: bool = False) -> list[dict[str, Any]]:
+        if recreate and target is not None:
+            return [{"status": "rejected", "reason": "recreate_requires_full_index", "target": target}]
         items = self._resolve_items(target)
         if not items:
             return []
-        return self.es_index_service.index_items(items, recreate=recreate)
+        attempt_started_at = utc_now_iso()
+        try:
+            return self.es_index_service.index_items(items, recreate=recreate)
+        except Exception as exc:
+            self._mark_unattempted_index_failures(items, attempt_started_at=attempt_started_at, error_text=str(exc))
+            raise
+
+    def _mark_unattempted_index_failures(self, items: list[dict[str, Any]], *, attempt_started_at: str, error_text: str) -> None:
+        now = utc_now_iso()
+        for item in items:
+            item_id = str(item.get("item_id") or "")
+            if not item_id:
+                continue
+            note = self.db.get_normalized_note(item_id)
+            if not note or note.get("status") != "succeeded":
+                continue
+            current = self.db.get_item_index_status(item_id)
+            if current and str(current.get("updated_at") or "") >= attempt_started_at:
+                continue
+            self.db.upsert_item_index_status(
+                {
+                    "item_id": item_id,
+                    "backend": "elasticsearch",
+                    "status": "failed",
+                    "indexed_at": None,
+                    "note_updated_at": note.get("updated_at"),
+                    "document_count": 0,
+                    "error_text": error_text,
+                    "updated_at": now,
+                }
+            )
 
     def index_delete(self, target: str | None = None, *, delete_all: bool = False) -> dict[str, Any]:
         if delete_all:

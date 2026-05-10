@@ -106,6 +106,50 @@ class AppNormalizeTests(unittest.TestCase):
             self.assertEqual(self.app.settings.llm_model, "env-model")
             self.assertEqual(os.environ["KB_LLM_MODEL"], "env-model")
 
+    def test_index_recreate_is_rejected_for_single_target(self) -> None:
+        self._upsert_item("item_ready", status="extracted")
+
+        with patch.object(self.app.es_index_service, "index_items", return_value=[]) as index_mock:
+            result = self.app.index("item_ready", recreate=True)
+
+        index_mock.assert_not_called()
+        self.assertEqual(
+            result,
+            [
+                {
+                    "status": "rejected",
+                    "reason": "recreate_requires_full_index",
+                    "target": "item_ready",
+                }
+            ],
+        )
+
+    def test_index_failure_marks_normalized_items_as_failed(self) -> None:
+        now = "2026-05-03T00:00:00+00:00"
+        self._upsert_item("item_ready", status="extracted")
+        self.app.db.upsert_normalized_note(
+            {
+                "note_id": "note:item_ready",
+                "item_id": "item_ready",
+                "provider": "test",
+                "model_name": "test",
+                "status": "succeeded",
+                "note_json": {"schema_version": 3, "topic_cards": [{"topic": "A", "summary": "B"}]},
+                "generated_at": now,
+                "updated_at": now,
+                "error_text": None,
+            }
+        )
+
+        with patch.object(self.app.es_index_service, "index_items", side_effect=RuntimeError("es unavailable")):
+            with self.assertRaises(RuntimeError):
+                self.app.index("item_ready")
+
+        index_status = self.app.db.get_item_index_status("item_ready")
+        self.assertEqual(index_status["status"], "failed")
+        self.assertEqual(index_status["note_updated_at"], now)
+        self.assertEqual(index_status["error_text"], "es unavailable")
+
 
 if __name__ == "__main__":
     unittest.main()

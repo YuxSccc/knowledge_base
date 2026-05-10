@@ -14,7 +14,13 @@ if str(SRC) not in sys.path:
 
 from personal_kb.config import AppPaths, Settings
 from personal_kb.db import Database
-from personal_kb.elasticsearch import ElasticsearchDocumentBuilder, ElasticsearchIndexService, ElasticsearchRetrievalService, _index_body
+from personal_kb.elasticsearch import (
+    DashScopeEmbeddingClient,
+    ElasticsearchDocumentBuilder,
+    ElasticsearchIndexService,
+    ElasticsearchRetrievalService,
+    _index_body,
+)
 from personal_kb.query_schema import CanonicalQuery
 from personal_kb.retrieval.ranking import group_by_item
 from personal_kb.storage import item_paths, write_json
@@ -163,6 +169,33 @@ class ElasticsearchTests(unittest.TestCase):
         self.assertEqual(properties["details"]["analyzer"], "smartcn")
         self.assertEqual(properties["embedding"], {"type": "dense_vector", "dims": 1024, "index": True, "similarity": "cosine"})
 
+    def test_embedding_client_keeps_usage_from_provider_response(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            settings = _settings(root).__class__(
+                **{
+                    **_settings(root).__dict__,
+                    "embedding_api_key": "embedding-key",
+                    "embedding_batch_size": 2,
+                }
+            )
+            response = MagicMock()
+            response.raise_for_status.return_value = None
+            response.json.return_value = {
+                "data": [{"index": 0, "embedding": [0.1] * 1024}],
+                "usage": {"input_tokens": 7, "total_tokens": 7},
+            }
+            with patch("personal_kb.retrieval.clients.httpx.post", return_value=response):
+                vectors = DashScopeEmbeddingClient(settings=settings).embed_texts(["大豆观点"])
+
+        self.assertEqual(len(vectors), 1)
+        client = DashScopeEmbeddingClient(settings=settings)
+        with patch("personal_kb.retrieval.clients.httpx.post", return_value=response):
+            client.embed_texts(["大豆观点"])
+        self.assertEqual(client.last_usage["prompt_tokens"], 7)
+        self.assertEqual(client.last_usage["completion_tokens"], 0)
+        self.assertEqual(client.last_usage["total_tokens"], 7)
+
     def test_document_builder_emits_one_doc_per_topic_card_without_raw_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -210,8 +243,19 @@ class ElasticsearchTests(unittest.TestCase):
                 ) as embedding_cls:
                     client = client_cls.return_value
                     embedding_cls.return_value.embed_texts.return_value = [[0.1] * 1024, [0.2] * 1024]
+                    embedding_cls.return_value.last_usage = {"prompt_tokens": 12, "completion_tokens": 0, "total_tokens": 12}
+                    embedding_cls.return_value.last_usage_events = [{"usage": {"prompt_tokens": 12, "total_tokens": 12}}]
                     result = ElasticsearchIndexService(paths=paths, settings=settings, db=db).index_items([item])
                     self.assertEqual(result[0]["status"], "indexed")
+                    self.assertEqual(result[0]["embedding_usage"]["total_tokens"], 12)
+                    index_status = db.get_item_index_status("item_a")
+                    self.assertEqual(index_status["status"], "succeeded")
+                    self.assertEqual(index_status["document_count"], 2)
+                    self.assertEqual(index_status["note_updated_at"], _now())
+                    events = db.list_llm_usage_events(scope_type="item", scope_id="item_a", operation="embedding_index")
+                    self.assertEqual(len(events), 1)
+                    self.assertEqual(events[0]["model"], settings.embedding_model)
+                    self.assertEqual(events[0]["usage_json"]["total_tokens"], 12)
                     client.ensure_index.assert_called_once()
                     client.delete_items.assert_not_called()
                     client.delete_documents.assert_not_called()
@@ -240,6 +284,7 @@ class ElasticsearchTests(unittest.TestCase):
                     ]
                     result = ElasticsearchIndexService(paths=paths, settings=settings, db=db).index_items([item])
                     self.assertEqual(result[0], {"item_id": "item_a", "status": "skipped", "reason": "already_indexed", "documents": 2})
+                    self.assertEqual(db.get_item_index_status("item_a")["status"], "succeeded")
                     client.ensure_index.assert_called_once()
                     client.get_item_documents.assert_called_once_with("item_a")
                     embedding_cls.return_value.embed_texts.assert_not_called()
@@ -389,6 +434,8 @@ class ElasticsearchTests(unittest.TestCase):
                 ) as rerank_cls:
                     parser_cls.return_value.parse.return_value = artifact
                     embedding_cls.return_value.embed_query.return_value = [0.1] * 1024
+                    embedding_cls.return_value.last_usage = {"prompt_tokens": 3, "completion_tokens": 0, "total_tokens": 3}
+                    embedding_cls.return_value.last_usage_events = [{"usage": {"prompt_tokens": 3, "total_tokens": 3}}]
                     rerank_cls.return_value.rerank.return_value = {"output": {"results": [{"index": 0, "relevance_score": 0.9}]}}
                     client_cls.return_value.search = MagicMock(side_effect=[raw, raw])
                     result = ElasticsearchRetrievalService(root=root, paths=paths, settings=settings, db=db).retrieve("地平线石油")
@@ -414,6 +461,10 @@ class ElasticsearchTests(unittest.TestCase):
                     self.assertEqual(result["grouped_hits"][0]["cards"][0]["topic"], "石油")
                     self.assertEqual(result["answerability"]["status"], "ok")
                     self.assertEqual(result["retrieval_plan"]["engine"], "elasticsearch_hybrid")
+                    self.assertEqual(result["retrieval_plan"]["embedding_usage"]["total_tokens"], 3)
+                    events = db.list_llm_usage_events(operation="embedding_query")
+                    self.assertEqual(len(events), 1)
+                    self.assertEqual(events[0]["usage_json"]["total_tokens"], 3)
                     self.assertEqual(result["rerank_raw_response"]["output"]["results"][0]["relevance_score"], 0.9)
             finally:
                 db.close()
@@ -623,7 +674,7 @@ class ElasticsearchTests(unittest.TestCase):
             finally:
                 db.close()
 
-    def test_retrieve_marks_low_confidence_when_topics_are_absent_from_hits(self) -> None:
+    def test_retrieve_does_not_use_topic_keyword_lists_for_answerability(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             paths = AppPaths.from_root(root)
@@ -685,8 +736,9 @@ class ElasticsearchTests(unittest.TestCase):
                     rerank_cls.return_value.rerank.return_value = {"output": {"results": [{"index": 0, "relevance_score": 0.7}]}}
                     client_cls.return_value.search = MagicMock(side_effect=[raw, raw])
                     result = ElasticsearchRetrievalService(root=root, paths=paths, settings=settings, db=db).retrieve("有没有可可咖啡观点")
-                    self.assertEqual(result["answerability"]["status"], "low_confidence")
-                    self.assertIn("top_hits_do_not_contain_primary_specific_topic", result["answerability"]["reasons"])
+                    self.assertEqual(result["answerability"]["status"], "ok")
+                    self.assertEqual(result["answerability"]["reasons"], [])
+                    self.assertEqual(result["answerability"]["specific_topics"], [])
             finally:
                 db.close()
 
