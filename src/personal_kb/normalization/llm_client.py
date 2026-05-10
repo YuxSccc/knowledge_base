@@ -7,6 +7,7 @@ from pathlib import Path
 import httpx
 
 from ..config import Settings
+from ..llm_payloads import build_chat_completion_payload
 
 logger = logging.getLogger(__name__)
 
@@ -24,12 +25,11 @@ class OpenAICompatibleLLMClient:
                 "Authorization": f"Bearer {self.settings.llm_api_key}",
                 "Content-Type": "application/json",
             },
-            json={
-                "model": model,
-                "messages": [{"role": "user", "content": prompt_text}],
-                "temperature": self.settings.llm_temperature,
-                "enable_thinking": False,
-            },
+            json=build_chat_completion_payload(
+                model=model,
+                messages=[{"role": "user", "content": prompt_text}],
+                temperature=self.settings.llm_temperature,
+            ),
             timeout=self.settings.llm_timeout_seconds,
         )
         response.raise_for_status()

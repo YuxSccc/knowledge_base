@@ -10,6 +10,7 @@ import httpx
 from .config import AppPaths, Settings
 from .db import Database
 from .elasticsearch import ElasticsearchRetrievalService
+from .llm_payloads import build_chat_completion_payload
 from .query_parser_llm import normalize_llm_base_url
 
 
@@ -106,15 +107,14 @@ class AnswerService:
             },
             "evidence": pack.evidence,
         }
-        return {
-            "model": self.settings.answer_model,
-            "messages": [
+        return build_chat_completion_payload(
+            model=self.settings.answer_model,
+            messages=[
                 {"role": "system", "content": answer_system_prompt()},
                 {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False, indent=2)},
             ],
-            "temperature": self.settings.answer_temperature,
-            "enable_thinking": False,
-        }
+            temperature=self.settings.answer_temperature,
+        )
 
     def _build_evidence_pack(self, retrieval_artifact: dict[str, Any]) -> EvidencePack:
         grouped = retrieval_artifact.get("grouped_hits") or []
@@ -166,9 +166,11 @@ class AnswerService:
         return EvidencePack(evidence=evidence, citations=citations)
 
     def _redact_request_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
-        return {
+        redacted = {
             "model": payload.get("model"),
             "temperature": payload.get("temperature"),
-            "enable_thinking": payload.get("enable_thinking"),
             "messages": payload.get("messages"),
         }
+        if "enable_thinking" in payload:
+            redacted["enable_thinking"] = payload.get("enable_thinking")
+        return redacted

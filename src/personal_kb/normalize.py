@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 
 from .config import AppPaths, Settings
 from .db import Database
+from .llm_payloads import build_chat_completion_payload
 from .note_adapter import canonicalize_model_note, is_v3_structured_note
 from .normalization import (
     OpenAICompatibleLLMClient,
@@ -429,12 +430,11 @@ class NormalizationService:
                     body = request.get("body")
                     if not isinstance(body, dict):
                         prompt_text = str(request["prompt_text"])
-                        body = {
-                            "model": model,
-                            "messages": [{"role": "user", "content": prompt_text}],
-                            "temperature": self.settings.llm_temperature,
-                            "enable_thinking": False,
-                        }
+                        body = build_chat_completion_payload(
+                            model=model,
+                            messages=[{"role": "user", "content": prompt_text}],
+                            temperature=self.settings.llm_temperature,
+                        )
                     handle.write(
                         json.dumps(
                             {
@@ -606,6 +606,7 @@ class NormalizationService:
                 item_id = str(request["item_id"])
                 self._mark_stage_failed(item_id, STAGE1_TEXT, error_text, request=request, manifest=manifest, payload=payload)
                 results.append({"item_id": item_id, "status": "failed", "stage": STAGE1_TEXT, "error": error_text, "batch_id": manifest["batch_id"]})
+        results.extend(self._mark_missing_batch_outputs(manifest=manifest, stage=STAGE1_TEXT, request_by_id=request_by_id, processed=processed))
         self._write_ready_stage1_manifests(manifest)
         return results
 
@@ -785,6 +786,26 @@ class NormalizationService:
                 error_text = json.dumps(payload.get("error"), ensure_ascii=False)
                 self._mark_stage_failed(item_id, STAGE2_MERGE, error_text, request=request, manifest=manifest, payload=payload)
                 results.append({"item_id": item_id, "status": "failed", "stage": STAGE2_MERGE, "error": error_text, "batch_id": manifest["batch_id"]})
+        results.extend(self._mark_missing_batch_outputs(manifest=manifest, stage=STAGE2_MERGE, request_by_id=request_by_id, processed=processed))
+        return results
+
+    def _mark_missing_batch_outputs(
+        self,
+        *,
+        manifest: dict[str, Any],
+        stage: str,
+        request_by_id: dict[str, dict[str, Any]],
+        processed: set[str],
+    ) -> list[dict[str, Any]]:
+        results: list[dict[str, Any]] = []
+        batch_id = str(manifest.get("batch_id") or "")
+        for custom_id, request in request_by_id.items():
+            if custom_id in processed:
+                continue
+            item_id = str(request["item_id"])
+            error_text = f"completed batch {batch_id} did not return output or error for {custom_id}"
+            self._mark_stage_failed(item_id, stage, error_text, request=request, manifest=manifest, payload={})
+            results.append({"item_id": item_id, "status": "failed", "stage": stage, "error": error_text, "batch_id": batch_id})
         return results
 
     def _process_failed_batch(self, manifest_path: Path, manifest: dict[str, Any], batch_payload: dict[str, Any]) -> list[dict[str, Any]]:

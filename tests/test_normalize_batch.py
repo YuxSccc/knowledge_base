@@ -416,6 +416,29 @@ class NormalizeBatchTests(unittest.TestCase):
         self.assertEqual(stage1_manifest["status"], "ready")
         self.assertIn("第一阶段完成", self.service._stage1_chunk_path("item_stage1_completed", 1).read_text(encoding="utf-8"))
 
+    def test_completed_stage1_batch_marks_missing_output_failed(self) -> None:
+        item = self._create_item("item_stage1_missing_output")
+        requests = self.service._build_stage1_batch_requests(item)
+        manifest = {
+            "schema_version": 3,
+            "stage": STAGE1_TEXT,
+            "batch_id": "batch_stage1_missing_output",
+            "model": self.settings.llm_model,
+            "items": requests,
+        }
+
+        results = self.service._process_completed_stage1_batch(
+            manifest,
+            {"id": "batch_stage1_missing_output", "output_file_id": None, "error_file_id": None},
+        )
+
+        self.assertEqual(results[0]["status"], "failed")
+        self.assertEqual(results[0]["stage"], STAGE1_TEXT)
+        self.assertIn("did not return output or error", results[0]["error"])
+        self.assertFalse(self.service._stage1_state(item)["ready"])
+        note = self.db.get_normalized_note("item_stage1_missing_output")
+        self.assertEqual(note["status"], "failed")
+
     def test_batch_stage2_submits_only_after_stage1_ready_and_visual_skipped(self) -> None:
         item = self._create_item("item_stage2_ready")
         self._write_ready_stage1("item_stage2_ready", content="# Stage1 Chunk Note\n\n## Chunk Summary\n可用于第二阶段。\n")
@@ -651,6 +674,32 @@ class NormalizeBatchTests(unittest.TestCase):
         self.assertTrue((paths.normalized_dir / "model_note.md").exists())
         self.assertFalse(manifest_path.exists())
         self.assertTrue(self.service._completed_manifest_path(manifest_path.name).exists())
+
+    def test_completed_stage2_batch_marks_missing_output_failed(self) -> None:
+        item_done = self._create_item("item_stage2_done")
+        item_missing = self._create_item("item_stage2_missing")
+        manifest_path = self._write_pending_manifest("batch_stage2_partial", [item_done, item_missing])
+        batch_payload = {"id": "batch_stage2_partial", "status": "completed", "output_file_id": "file_output_1", "error_file_id": None}
+        output_text = json.dumps(
+            {
+                "custom_id": f"{item_done['item_id']}::{STAGE2_MERGE}",
+                "response": {"body": {"choices": [{"message": {"content": MODEL_MARKDOWN}}]}},
+            },
+            ensure_ascii=False,
+        )
+
+        with (
+            patch.object(self.service, "_get_batch", return_value=batch_payload),
+            patch.object(self.service, "_download_file_text", return_value=output_text),
+        ):
+            results = self.service._collect_batch_updates()
+
+        by_item = {row["item_id"]: row for row in results}
+        self.assertEqual(by_item["item_stage2_done"]["status"], "normalized")
+        self.assertEqual(by_item["item_stage2_missing"]["status"], "failed")
+        self.assertIn("did not return output or error", by_item["item_stage2_missing"]["error"])
+        self.assertEqual(self.db.get_normalized_note("item_stage2_missing")["status"], "failed")
+        self.assertFalse(manifest_path.exists())
 
     def test_batch_rerun_returns_pending_batch_without_resubmitting(self) -> None:
         item = self._create_item("item_pending_rerun")

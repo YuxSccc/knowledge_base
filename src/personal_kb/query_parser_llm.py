@@ -11,6 +11,7 @@ import httpx
 
 from .config import AppPaths, Settings
 from .db import Database
+from .llm_payloads import build_chat_completion_payload
 from .query_catalog import build_query_parser_catalog
 from .query_schema import CanonicalQuery
 from .query_schema_prompt import one_shot_parser_prompt, parser_system_prompt
@@ -116,15 +117,15 @@ class RemoteOneShotQuerySchemaParser:
         catalog_payload, manifest = self.export_catalog()
         system_prompt = parser_system_prompt()
         user_prompt = one_shot_parser_prompt(query=query_text, catalog_payload=catalog_payload)
-        request_payload = {
-            "model": self.parser_config.model,
-            "messages": [
+        request_payload = build_chat_completion_payload(
+            model=self.parser_config.model,
+            messages=[
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
             ],
-            "temperature": self.parser_config.temperature,
-            "enable_thinking": self.parser_config.enable_thinking,
-        }
+            temperature=self.parser_config.temperature,
+            enable_thinking=self.parser_config.enable_thinking,
+        )
         response = httpx.post(
             f"{normalize_llm_base_url(self.settings.llm_base_url)}/chat/completions",
             headers={
