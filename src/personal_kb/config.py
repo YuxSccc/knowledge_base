@@ -82,7 +82,8 @@ class Settings:
     normalize_chunk_chars: int = 48000
     visual_enabled: bool = True
     visual_scene_thresholds: tuple[float, ...] = (0.08, 0.12, 0.18)
-    visual_max_frames_per_hour: int = 400
+    visual_max_frames_per_hour: int = 180
+    visual_max_frames_per_minute: int = 6
     visual_ocr_workers: int = 2
     visual_frame_selection_model: str = "qwen3.5-flash"
     visual_vision_model: str = "qwen3.5-flash"
@@ -161,7 +162,8 @@ class Settings:
             normalize_chunk_chars=int(values.get("KB_NORMALIZE_CHUNK_CHARS", "48000")),
             visual_enabled=values.get("KB_VISUAL_ENABLED", "1").lower() not in {"0", "false", "no"},
             visual_scene_thresholds=_parse_float_tuple(values.get("KB_VISUAL_SCENE_THRESHOLDS", "0.08,0.12,0.18")),
-            visual_max_frames_per_hour=int(values.get("KB_VISUAL_MAX_FRAMES_PER_HOUR", "400")),
+            visual_max_frames_per_hour=int(values.get("KB_VISUAL_MAX_FRAMES_PER_HOUR", "180")),
+            visual_max_frames_per_minute=int(values.get("KB_VISUAL_MAX_FRAMES_PER_MINUTE", "6")),
             visual_ocr_workers=_default_visual_ocr_workers(values.get("KB_VISUAL_OCR_WORKERS")),
             visual_frame_selection_model=values.get("KB_VISUAL_FRAME_SELECTION_MODEL", "qwen3.5-flash").strip(),
             visual_vision_model=values.get("KB_VISUAL_VISION_MODEL", "qwen3.5-flash").strip(),

@@ -38,8 +38,11 @@ Batch mode uses Batch File only.
 ## Visual Extraction Defaults
 
 - Scene thresholds: `0.08 -> 0.12 -> 0.18`
-- Candidate frame cap: `400` frames per hour
-- If still over cap, frames are deterministically downsampled by time buckets.
+- Candidate frame cap: `180` frames per hour
+- Per-minute burst cap: `6` frames per minute
+- If still over cap, frames are deterministically downsampled by timestamp.
+- Moving-screen videos are allowed to degrade to sparse visual sampling; visual
+  extraction is not intended to preserve every continuous screen transition.
 - OCR workers: `KB_VISUAL_OCR_WORKERS`, default `min(4, cpu_count // 2)`
 - OCR text is sharded around `100k` prompt tokens for frame selection.
 - Each `100k` shard can select up to `15` frames, with a minimum of `2` for small shards.

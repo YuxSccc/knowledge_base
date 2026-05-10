@@ -9,7 +9,6 @@ import re
 import shutil
 import subprocess
 import tempfile
-from collections import Counter
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
@@ -18,6 +17,7 @@ import httpx
 
 from .config import AppPaths, Settings
 from .db import Database
+from .llm_payloads import build_chat_completion_payload
 from .storage import item_paths, sha256_file, write_json
 from .utils import format_hms, utc_now_iso
 
@@ -27,45 +27,6 @@ VISUAL_RECOGNIZE_STAGE = "visual_recognize"
 SHOWINFO_TIME_RE = re.compile(r"pts_time:(?P<time>[0-9.]+)")
 COUNTABLE_RE = re.compile(r"[\u4e00-\u9fffA-Za-z0-9]")
 NUMBER_RE = re.compile(r"(?:\d+(?:\.\d+)?%?|\d+(?:,\d{3})+(?:\.\d+)?)")
-FINANCE_UNITS = [
-    "亿元",
-    "亿",
-    "万元",
-    "万吨",
-    "元/吨",
-    "元/斤",
-    "美元",
-    "成本",
-    "订单",
-    "收入",
-    "利润",
-    "毛利",
-    "现金流",
-    "同比",
-    "环比",
-    "市值",
-    "股息率",
-    "估值",
-    "产能",
-    "产量",
-    "价格",
-    "EPS",
-    "PE",
-    "PB",
-    "ROE",
-    "BUY",
-    "SELL",
-]
-UI_NOISE_PATTERNS = [
-    re.compile(pattern, re.I)
-    for pattern in [
-        r"^\s*(WPS|PowerPoint|Microsoft|Windows)\b",
-        r"^\s*(文件|开始|插入|设计|切换|动画|放映|审阅|视图|开发工具|帮助)\s*$",
-        r"^\s*(首页|云文档|共享|协作|批注|备注|幻灯片|演讲者视图)\s*$",
-        r"^\s*(请输入|搜索|查找|替换|格式刷|字体|段落|绘图|编辑)\b",
-        r"^\s*(Ctrl|Alt|Shift|Esc|F\d+)\b",
-    ]
-]
 PROMPT_TOKEN_CHAR_RATIO = 1.8
 
 
@@ -308,9 +269,9 @@ class VideoVisualExtractionService:
                 continue
             image_path = self.root / str(frame["path"])
             prompt = _build_vision_prompt(frame)
-            body = {
-                "model": self.settings.visual_vision_model,
-                "messages": [
+            body = build_chat_completion_payload(
+                model=self.settings.visual_vision_model,
+                messages=[
                     {
                         "role": "user",
                         "content": [
@@ -319,9 +280,8 @@ class VideoVisualExtractionService:
                         ],
                     }
                 ],
-                "temperature": 0,
-                "enable_thinking": False,
-            }
+                temperature=0,
+            )
             requests.append(
                 {
                     "custom_id": f"{item_id}::{VISUAL_RECOGNIZE_STAGE}::{ordinal:04d}",
@@ -533,15 +493,7 @@ class VideoVisualExtractionService:
             resolved["index"] = index
             resolved["path"] = row.get("path")
             resolved["timestamp"] = row.get("timestamp") or frame.get("timestamp")
-            for key in [
-                "timestamp_seconds",
-                "cleaned_chars",
-                "numeric_token_count",
-                "table_like_line_count",
-                "unit_hits",
-                "info_score",
-                "table_like_lines",
-            ]:
+            for key in ["timestamp_seconds", "cleaned_chars", "numeric_token_count", "table_like_line_count", "info_score", "table_like_lines"]:
                 if key in row:
                     resolved[key] = row.get(key)
             result.append(resolved)
@@ -583,13 +535,16 @@ class VideoVisualExtractionService:
         source_hash: str,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         duration_seconds = self._video_duration_seconds(video_path)
-        cap = max(1, math.ceil(duration_seconds / 3600 * int(self.settings.visual_max_frames_per_hour)))
+        hourly_cap = max(1, math.ceil(duration_seconds / 3600 * int(self.settings.visual_max_frames_per_hour)))
+        per_minute_cap = max(1, int(self.settings.visual_max_frames_per_minute))
         frames_dir = visual_dir / "scene_frames"
         if frames_dir.exists():
             shutil.rmtree(frames_dir)
         frames_dir.mkdir(parents=True, exist_ok=True)
         selected_threshold = None
         candidate_info: list[tuple[Path, float | None]] = []
+        raw_candidate_count = 0
+        per_minute_limited_count = 0
         with tempfile.TemporaryDirectory(prefix="pkb_visual_frames_") as tmp:
             for threshold in self.settings.visual_scene_thresholds:
                 tmp_dir = Path(tmp) / f"threshold_{str(threshold).replace('.', '_')}"
@@ -604,11 +559,17 @@ class VideoVisualExtractionService:
                 paths = sorted(tmp_dir.glob("frame_*.jpg"))
                 pts_times = _parse_pts_times(stderr)
                 candidate_info = [(path, pts_times[index] if index < len(pts_times) else None) for index, path in enumerate(paths)]
+                raw_candidate_count = len(candidate_info)
+                per_minute_limited = _limit_frames_per_minute(candidate_info, per_minute_cap)
+                per_minute_limited_count = len(per_minute_limited)
                 selected_threshold = threshold
-                if len(candidate_info) <= cap:
+                if len(per_minute_limited) <= hourly_cap:
+                    candidate_info = per_minute_limited
                     break
-            if len(candidate_info) > cap:
-                candidate_info = _deterministic_downsample(candidate_info, cap)
+            candidate_info = _limit_frames_per_minute(candidate_info, per_minute_cap)
+            per_minute_limited_count = len(candidate_info)
+            if len(candidate_info) > hourly_cap:
+                candidate_info = _deterministic_downsample(candidate_info, hourly_cap)
             copied: list[dict[str, Any]] = []
             for index, (source_path, pts_time) in enumerate(candidate_info, start=1):
                 time_label = format_hms(pts_time or 0)
@@ -622,8 +583,12 @@ class VideoVisualExtractionService:
             "source_sha256": source_hash,
             "video_path": _relative(self.root, video_path),
             "duration_seconds": duration_seconds,
-            "frame_cap": cap,
+            "frame_cap": hourly_cap,
+            "max_frames_per_hour": int(self.settings.visual_max_frames_per_hour),
+            "max_frames_per_minute": per_minute_cap,
             "threshold": selected_threshold,
+            "raw_candidate_count": raw_candidate_count,
+            "per_minute_limited_count": per_minute_limited_count,
             "frame_count": len(rows),
             "generated_at": utc_now_iso(),
         }
@@ -717,12 +682,11 @@ class VideoVisualExtractionService:
         response = httpx.post(
             f"{self._api_base_url()}/chat/completions",
             headers={"Authorization": f"Bearer {self.settings.llm_api_key}", "Content-Type": "application/json"},
-            json={
-                "model": model,
-                "messages": messages or [{"role": "user", "content": prompt or ""}],
-                "temperature": 0,
-                "enable_thinking": False,
-            },
+            json=build_chat_completion_payload(
+                model=model,
+                messages=messages or [{"role": "user", "content": prompt or ""}],
+                temperature=0,
+            ),
             timeout=self.settings.llm_timeout_seconds,
         )
         response.raise_for_status()
@@ -759,9 +723,7 @@ class VideoVisualExtractionService:
         return max(1.0, float(completed.stdout.strip() or "1"))
 
     def _ocr_summary(self, item: dict[str, Any], video_path: Path, manifest: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, Any]:
-        unit_counter: Counter[str] = Counter()
-        for row in rows:
-            unit_counter.update(row.get("unit_hits") or [])
+        high_info_frames = sum(1 for row in rows if int(row.get("info_score") or 0) >= 500)
         return {
             "item": {
                 "item_id": item.get("item_id"),
@@ -775,7 +737,7 @@ class VideoVisualExtractionService:
             "cleaned_chars": sum(int(row.get("cleaned_chars") or 0) for row in rows),
             "total_numeric_tokens": sum(int(row.get("numeric_token_count") or 0) for row in rows),
             "total_table_like_lines": sum(int(row.get("table_like_line_count") or 0) for row in rows),
-            "top_unit_hits": unit_counter.most_common(30),
+            "high_info_frame_count": high_info_frames,
         }
 
     def _render_vision_notes(self, outputs: list[dict[str, Any]]) -> str:
@@ -837,14 +799,9 @@ def _ocr_frame(job: dict[str, Any]) -> dict[str, Any]:
     ))
     cleaned_text, removed_lines = _clean_ocr_text(raw_text)
     numeric_tokens = NUMBER_RE.findall(cleaned_text)
-    unit_hits = [unit for unit in FINANCE_UNITS if unit.lower() in cleaned_text.lower()]
-    table_like_lines = [
-        line
-        for line in cleaned_text.splitlines()
-        if len(NUMBER_RE.findall(line)) >= 2 or (len(NUMBER_RE.findall(line)) >= 1 and any(unit in line for unit in FINANCE_UNITS))
-    ]
+    table_like_lines = [line for line in cleaned_text.splitlines() if _is_table_like_line(line)]
     cleaned_chars = _count_chars(cleaned_text)
-    info_score = cleaned_chars + len(numeric_tokens) * 25 + len(set(unit_hits)) * 60 + len(table_like_lines) * 80
+    info_score = cleaned_chars + len(numeric_tokens) * 25 + len(table_like_lines) * 80
     root = Path(job["root"])
     return {
         "index": job["index"],
@@ -855,7 +812,6 @@ def _ocr_frame(job: dict[str, Any]) -> dict[str, Any]:
         "cleaned_chars": cleaned_chars,
         "removed_line_count": len(removed_lines),
         "numeric_token_count": len(numeric_tokens),
-        "unit_hits": sorted(set(unit_hits)),
         "table_like_line_count": len(table_like_lines),
         "info_score": info_score,
         "raw_text": raw_text,
@@ -931,6 +887,28 @@ def _deterministic_downsample(frames: list[tuple[Path, float | None]], cap: int)
     return result
 
 
+def _limit_frames_per_minute(frames: list[tuple[Path, float | None]], per_minute_cap: int) -> list[tuple[Path, float | None]]:
+    if per_minute_cap <= 0:
+        return frames
+    buckets: dict[int, list[tuple[Path, float | None]]] = {}
+    unknown_time_frames: list[tuple[Path, float | None]] = []
+    for frame in frames:
+        timestamp = frame[1]
+        if timestamp is None:
+            unknown_time_frames.append(frame)
+            continue
+        minute = int(max(0.0, timestamp) // 60)
+        buckets.setdefault(minute, []).append(frame)
+
+    limited: list[tuple[Path, float | None]] = []
+    for minute in sorted(buckets):
+        limited.extend(_deterministic_downsample(buckets[minute], per_minute_cap))
+    if unknown_time_frames:
+        limited.extend(_deterministic_downsample(unknown_time_frames, per_minute_cap))
+    order = {id(frame): index for index, frame in enumerate(frames)}
+    return sorted(limited, key=lambda frame: order.get(id(frame), 0))
+
+
 def _normalize_text(text: str) -> str:
     lines = [" ".join(line.split()) for line in text.splitlines()]
     return "\n".join(line for line in lines if line).strip()
@@ -943,7 +921,7 @@ def _clean_ocr_text(text: str) -> tuple[str, list[str]]:
         compact = line.strip()
         if not compact:
             continue
-        if len(COUNTABLE_RE.findall(compact)) <= 1 or any(pattern.search(compact) for pattern in UI_NOISE_PATTERNS):
+        if len(COUNTABLE_RE.findall(compact)) <= 1:
             removed.append(compact)
             continue
         kept.append(compact)
@@ -954,19 +932,87 @@ def _count_chars(text: str) -> int:
     return len(COUNTABLE_RE.findall(text))
 
 
+def _is_table_like_line(line: str) -> bool:
+    numbers = NUMBER_RE.findall(line)
+    if len(numbers) >= 2:
+        return True
+    if not numbers:
+        return False
+    separators = line.count("|") + line.count("\t") + line.count(",") + line.count("，")
+    countable_chars = len(COUNTABLE_RE.findall(line))
+    return separators >= 2 or countable_chars >= 18
+
+
 def _compact_frame(row: dict[str, Any]) -> dict[str, Any]:
+    signal_lines = _select_signal_lines(row, max_lines=3, max_chars=260)
     return {
         "index": row.get("index"),
         "timestamp": row.get("timestamp"),
-        "path": row.get("path"),
         "cleaned_chars": row.get("cleaned_chars"),
         "numeric_token_count": row.get("numeric_token_count"),
         "table_like_line_count": row.get("table_like_line_count"),
-        "unit_hits": row.get("unit_hits") or [],
         "info_score": row.get("info_score"),
-        "table_like_lines": (row.get("table_like_lines") or [])[:8],
-        "preview": str(row.get("cleaned_text") or "")[:520],
+        "table_like_lines": signal_lines,
+        "preview": _build_compact_preview(row, signal_lines=signal_lines, max_chars=360),
     }
+
+
+def _build_compact_preview(row: dict[str, Any], *, signal_lines: list[str], max_chars: int) -> str:
+    selected: list[str] = []
+    seen: set[str] = set()
+    for line in [*signal_lines, *_select_signal_lines(row, max_lines=6, max_chars=max_chars)]:
+        compact = " ".join(str(line).split())
+        if not compact or compact in seen:
+            continue
+        seen.add(compact)
+        selected.append(compact)
+        preview = " | ".join(selected)
+        if len(preview) >= max_chars:
+            return preview[:max_chars].rstrip()
+    if selected:
+        return " | ".join(selected)[:max_chars].rstrip()
+    return str(row.get("cleaned_text") or "")[:max_chars].rstrip()
+
+
+def _select_signal_lines(row: dict[str, Any], *, max_lines: int, max_chars: int) -> list[str]:
+    candidates: list[tuple[int, int, str]] = []
+    seen: set[str] = set()
+    raw_lines = [*(row.get("table_like_lines") or []), *str(row.get("cleaned_text") or "").splitlines()]
+    for order, line in enumerate(raw_lines):
+        compact = " ".join(str(line).split())
+        if not compact or compact in seen:
+            continue
+        seen.add(compact)
+        score = _line_info_score(compact)
+        if score <= 0:
+            continue
+        candidates.append((score, order, compact))
+
+    selected = sorted(candidates, key=lambda item: (-item[0], item[1]))[: max_lines * 3]
+    selected = sorted(selected, key=lambda item: item[1])
+    result: list[str] = []
+    total_chars = 0
+    for _, _, line in selected:
+        if len(result) >= max_lines:
+            break
+        if result and total_chars + len(line) > max_chars:
+            continue
+        result.append(line)
+        total_chars += len(line)
+    return result
+
+
+def _line_info_score(line: str) -> int:
+    numbers = NUMBER_RE.findall(line)
+    countable_chars = len(COUNTABLE_RE.findall(line))
+    cjk_chars = sum(1 for char in line if "\u4e00" <= char <= "\u9fff")
+    separators = line.count("|") + line.count("\t") + line.count(",") + line.count("，")
+    if cjk_chars < 6 and len(numbers) < 3 and separators < 2:
+        return 0
+    score = countable_chars + len(numbers) * 25 + separators * 15
+    if len(numbers) >= 2:
+        score += 50
+    return max(0, score)
 
 
 def _build_shards(*, frames: list[dict[str, Any]], ocr_summary: dict[str, Any], target_prompt_tokens: int) -> list[dict[str, Any]]:
@@ -1008,12 +1054,12 @@ def _build_selection_prompt(*, summary: dict[str, Any], frames: list[dict[str, A
 任务：从当前第 {shard['index']}/{shard_count} 个分片中最多选择 {max_select} 张值得发送给视觉模型的图片。
 
 选择标准：
-- 复杂表格、财务模型、估值表、回测/调仓表、持仓/交易流水、价格/成本/产量时间序列优先。
-- 普通文字页、桌面、软件菜单、重复帧、只有一两个数字且 ASR 足以覆盖的内容不要选。
+- 结构化信息密度高的页面优先：多行多列数据表、图表、看板、报表、包含多个可比较指标或时间序列的页面。
+- 普通文字页、桌面、软件菜单、重复帧、只有孤立数字且不能形成结构的信息不要选。
 - 同一张幻灯片或表格重复出现时只选最清晰、信息最完整的一张。
 
 输出严格 JSON：
-{{"selected":[{{"index":1,"timestamp":"00:00:00","path":"...","reason":"...","expected_visual_task":"table_structure","duplicate_group":"...","confidence":"high"}}],"rejected_patterns":[],"notes":""}}
+{{"selected":[{{"index":1,"timestamp":"00:00:00","reason":"...","expected_visual_task":"table_structure","duplicate_group":"...","confidence":"high"}}],"rejected_patterns":[],"notes":""}}
 
 OCR 全局统计：
 ```json

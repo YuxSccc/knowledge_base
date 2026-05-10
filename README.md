@@ -1,5 +1,7 @@
 # Personal Knowledge Base
 
+![Knowledge Base logo](web/public/logo.svg)
+
 个人投研知识库工具。当前项目仍在开发中，不保留旧命令兼容。
 
 正式链路：
@@ -203,6 +205,8 @@ Web Console 的 Add 页面支持保存预设。适合 B站空间页、知识星�
 - 为视频预生成 `extracted/visual/` 的场景帧和 OCR 缓存
 - 为 PDF 预生成 `extracted/pdf_images/` 的图片候选缓存
 - 在进入 V3 normalize 前批量刷新本地抽取产物
+
+视频视觉抽取默认限制候选帧数量，避免移动画面导致成本失控：`180` 帧/小时、`6` 帧/分钟。超过限制时按时间确定性下采样。
 
 命令：
 

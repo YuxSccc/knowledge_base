@@ -115,7 +115,6 @@ class VisualBatchTests(unittest.TestCase):
                 "cleaned_chars": 12,
                 "numeric_token_count": 2,
                 "table_like_line_count": 1,
-                "unit_hits": ["亿元"],
                 "info_score": 10,
                 "table_like_lines": ["收入 10 亿元 利润 2 亿元"],
             }

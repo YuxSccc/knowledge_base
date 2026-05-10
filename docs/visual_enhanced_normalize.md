@@ -23,14 +23,24 @@ usage, or visual source debug labels. Those remain internal diagnostics.
 - A full-size shard can select at most `15` frames.
 - Smaller shards scale their quota down, with a minimum of `2` frames.
 - Final selections are deduplicated before vision recognition.
+- Candidate frames are capped before OCR/LLM:
+  - default global cap: `180` frames per hour,
+  - default local burst cap: `6` frames per minute,
+  - caps are applied with deterministic timestamp downsampling, not random
+    sampling.
+- OCR sent to the selection model is compacted to high-signal lines. Full image
+  paths, long OCR prefixes, WPS/menu/footer noise, and repeated low-value lines
+  are not included in the LLM prompt.
 
-This keeps visual selection below the expensive long-context tier while allowing
-image-heavy videos to select more than one batch of candidates.
+This keeps visual selection bounded for moving-screen videos. When a video is
+not slide-like and scene changes continuously, visual processing intentionally
+degrades to sparse sampling instead of trying to preserve every transition.
 
 ## Frame Extraction Defaults
 
 - Scene thresholds: `0.08 -> 0.12 -> 0.18`
-- Candidate frame cap: `400` frames per hour
+- Candidate frame cap: `180` frames per hour
+- Per-minute burst cap: `6` frames per minute
 - If still over cap, frames are deterministically downsampled by timestamp.
 - OCR workers: `KB_VISUAL_OCR_WORKERS`, default `min(4, cpu_count // 2)`
 
