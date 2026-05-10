@@ -118,7 +118,7 @@ class Settings:
             llm_api_key=llm_api_key,
             llm_model=values.get("KB_LLM_MODEL", "qwen3.5-plus").strip(),
             llm_temperature=float(values.get("KB_LLM_TEMPERATURE", "0.0")),
-            llm_timeout_seconds=int(values.get("KB_LLM_TIMEOUT_SECONDS", "180")),
+            llm_timeout_seconds=int(values.get("KB_LLM_TIMEOUT_SECONDS", "600")),
             llm_batch_completion_window=values.get("KB_LLM_BATCH_COMPLETION_WINDOW", "24h").strip(),
             llm_debug_prompt=values.get("KB_LLM_DEBUG_PROMPT", "").strip(),
             zsxq_access_token=values.get("KB_ZSXQ_ACCESS_TOKEN", "").strip(),

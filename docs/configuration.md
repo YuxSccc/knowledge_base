@@ -55,6 +55,7 @@ export KB_LLM_BASE_URL="https://dashscope.aliyuncs.com/compatible-mode/v1"
 export KB_LLM_API_KEY="..."
 export KB_LLM_MODEL="qwen3.5-plus"
 export KB_LLM_TEMPERATURE="0.0"
+export KB_LLM_TIMEOUT_SECONDS="600"
 ```
 
 Embedding and rerank default to `KB_LLM_API_KEY` unless their own API keys are

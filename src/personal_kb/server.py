@@ -47,6 +47,13 @@ class AddJobRequest(BaseModel):
     index: bool = True
 
 
+class ResumeItemRequest(BaseModel):
+    extract: bool = True
+    normalize: bool = True
+    classify_series: bool = True
+    index: bool = True
+
+
 class SeriesDefinitionRequest(BaseModel):
     series_id: str
     name: str
@@ -131,6 +138,18 @@ def create_app(root: Path | None = None) -> FastAPI:
             "extracted_files": _list_files(paths.extracted_dir),
             "raw_files": _list_files(paths.raw_dir),
         }
+
+    @app.post("/api/items/{item_id}/resume")
+    def resume_item(item_id: str, request: ResumeItemRequest) -> dict[str, Any]:
+        if not kb.db.get_item(item_id):
+            raise HTTPException(status_code=404, detail=f"item not found: {item_id}")
+        return add_jobs.create_resume(
+            item_ids=[item_id],
+            extract=request.extract,
+            normalize=request.normalize,
+            classify_series=request.classify_series,
+            index=request.index,
+        )
 
     @app.get("/api/items/{item_id}/file")
     def get_item_file(item_id: str, rel_path: str) -> FileResponse:
@@ -443,6 +462,44 @@ class AddJobManager:
         thread.start()
         return self.get(job["job_id"]) or job
 
+    def create_resume(
+        self,
+        *,
+        item_ids: list[str],
+        extract: bool,
+        normalize: bool,
+        classify_series: bool,
+        index: bool,
+    ) -> dict[str, Any]:
+        now = _now_iso()
+        job = {
+            "job_id": uuid4().hex,
+            "mode": "resume_item",
+            "status": "queued",
+            "targets": item_ids,
+            "metadata_by_target": {},
+            "options": {
+                "extract": extract,
+                "normalize": normalize,
+                "classify_series": classify_series,
+                "index": index,
+            },
+            "current_target_index": 0,
+            "current_target": "",
+            "steps": [],
+            "results": [],
+            "errors": [],
+            "logs": [],
+            "created_at": now,
+            "updated_at": now,
+            "finished_at": None,
+        }
+        with self._lock:
+            self._jobs[job["job_id"]] = job
+        thread = threading.Thread(target=self._run, args=(job["job_id"],), daemon=True)
+        thread.start()
+        return self.get(job["job_id"]) or job
+
     def list(self) -> list[dict[str, Any]]:
         with self._lock:
             jobs = [_clone_jsonable(job) for job in self._jobs.values()]
@@ -478,6 +535,9 @@ class AddJobManager:
         job = self.get(job_id)
         if not job:
             return
+        if job.get("mode") == "resume_item":
+            self._run_resume_locked(job_id, job)
+            return
         targets = list(job.get("targets") or [])
         options = dict(job.get("options") or {})
         metadata_by_target = dict(job.get("metadata_by_target") or {})
@@ -510,6 +570,38 @@ class AddJobManager:
         status = "completed_with_errors" if had_error else "succeeded"
         self._mark(job_id, status=status, message="finished", finished=True)
 
+    def _run_resume_locked(self, job_id: str, job: dict[str, Any]) -> None:
+        targets = list(job.get("targets") or [])
+        options = dict(job.get("options") or {})
+        had_error = False
+        self._mark(job_id, status="running", message="started")
+        for target_index, item_id in enumerate(targets, start=1):
+            self._update(job_id, current_target_index=target_index, current_target=item_id)
+            target_result: dict[str, Any] = {"target": item_id, "item_id": item_id, "steps": []}
+            try:
+                item = self.kb.db.get_item(item_id)
+                if not item:
+                    raise ValueError(f"item not found: {item_id}")
+                if str(item.get("status") or "") == "unavailable":
+                    self._run_step(job_id, target_result, "retry_download", lambda item=item: self._retry_unavailable_item(item))
+                if options.get("extract", True):
+                    self._run_step(job_id, target_result, "extract", lambda item_id=item_id: self.kb.extract(item_id))
+                if options.get("normalize", True):
+                    self._run_step(job_id, target_result, "normalize", lambda item_id=item_id: self.kb.normalize(item_id))
+                if options.get("classify_series", True):
+                    self._run_step(job_id, target_result, "classify_series", lambda item_id=item_id: self.kb.classify_series(item_id))
+                if options.get("index", True):
+                    self._run_step(job_id, target_result, "index", lambda item_id=item_id: self.kb.index(item_id))
+                target_result["status"] = "succeeded"
+            except Exception as exc:  # noqa: BLE001
+                had_error = True
+                target_result["status"] = "failed"
+                target_result["error"] = str(exc)
+                self._append_error(job_id, {"target": item_id, "error": str(exc)})
+            self._append_result(job_id, target_result)
+        status = "completed_with_errors" if had_error else "succeeded"
+        self._mark(job_id, status=status, message="finished", finished=True)
+
     def _run_step(self, job_id: str, target_result: dict[str, Any], name: str, func: Any) -> Any:
         step = {"name": name, "status": "running", "started_at": _now_iso(), "finished_at": None, "result": None, "error": None}
         self._append_step(job_id, step)
@@ -536,6 +628,13 @@ class AddJobManager:
                 author_name=metadata.get("author_name"),
             )
         return self.kb.add(target)
+
+    def _retry_unavailable_item(self, item: dict[str, Any]) -> Any:
+        source_url = str(item.get("source_url") or "").strip()
+        if not source_url:
+            raise ValueError("item is unavailable and has no source_url to retry")
+        self.kb.db.set_item_status(str(item["item_id"]), "pending", _now_iso())
+        return self.kb.add(source_url)
 
     def _mark(self, job_id: str, *, status: str, message: str, finished: bool = False) -> None:
         payload: dict[str, Any] = {"status": status, "updated_at": _now_iso()}
@@ -601,6 +700,7 @@ SETTINGS_CATALOG: list[dict[str, Any]] = [
     {"key": "KB_LLM_API_KEY", "label": "LLM API Key", "group": "LLM", "is_secret": True, "settings_attr": "llm_api_key"},
     {"key": "KB_LLM_MODEL", "label": "LLM Model", "group": "LLM", "is_secret": False, "settings_attr": "llm_model"},
     {"key": "KB_LLM_TEMPERATURE", "label": "LLM Temperature", "group": "LLM", "is_secret": False, "settings_attr": "llm_temperature"},
+    {"key": "KB_LLM_TIMEOUT_SECONDS", "label": "LLM Timeout Seconds", "group": "LLM", "is_secret": False, "settings_attr": "llm_timeout_seconds"},
     {"key": "KB_EMBEDDING_BASE_URL", "label": "Embedding Base URL", "group": "Embedding", "is_secret": False, "settings_attr": "embedding_base_url"},
     {"key": "KB_EMBEDDING_API_KEY", "label": "Embedding API Key", "group": "Embedding", "is_secret": True, "settings_attr": "embedding_api_key"},
     {"key": "KB_EMBEDDING_MODEL", "label": "Embedding Model", "group": "Embedding", "is_secret": False, "settings_attr": "embedding_model"},
@@ -639,6 +739,7 @@ def _clean_string_list(values: list[str]) -> list[str]:
 
 def _item_summary(item: dict[str, Any], note: dict[str, Any] | None) -> dict[str, Any]:
     note_json = (note or {}).get("note_json") or {}
+    health = _item_health(item, note)
     return {
         "item_id": item.get("item_id"),
         "title": item.get("title") or "",
@@ -652,6 +753,11 @@ def _item_summary(item: dict[str, Any], note: dict[str, Any] | None) -> dict[str
         "series": note_json.get("series") or [],
         "organizations": note_json.get("organizations") or [],
         "normalized_status": (note or {}).get("status") or "missing",
+        "normalized_error": (note or {}).get("error_text") or "",
+        "health_status": health["status"],
+        "health_label": health["label"],
+        "health_reason": health["reason"],
+        "can_resume": health["can_resume"],
         "schema_version": note_json.get("schema_version"),
         "topic_card_count": len(note_json.get("topic_cards") or []),
         "source_shape": note_json.get("source_shape") or "",
@@ -659,6 +765,30 @@ def _item_summary(item: dict[str, Any], note: dict[str, Any] | None) -> dict[str
         "doc_summary": note_json.get("doc_summary") or "",
         "primary_topics": note_json.get("primary_topics") or [],
     }
+
+
+def _item_health(item: dict[str, Any], note: dict[str, Any] | None) -> dict[str, Any]:
+    item_status = str(item.get("status") or "")
+    normalized_status = str((note or {}).get("status") or "missing")
+    error = str((note or {}).get("error_text") or "")
+    if normalized_status == "succeeded":
+        return {"status": "ok", "label": "Ready", "reason": "", "can_resume": False}
+    if item_status in {"unavailable", "ignored"}:
+        return {
+            "status": "error",
+            "label": "Source unavailable",
+            "reason": error or "source was marked unavailable; retry may require permission or a valid login",
+            "can_resume": True,
+        }
+    if item_status == "failed":
+        return {"status": "error", "label": "Ingest failed", "reason": error or "ingest failed", "can_resume": True}
+    if normalized_status == "failed":
+        return {"status": "error", "label": "Normalize failed", "reason": error or "normalize failed", "can_resume": True}
+    if item_status == "downloaded":
+        return {"status": "warn", "label": "Needs extract", "reason": "raw file exists but extracted text is not complete", "can_resume": True}
+    if normalized_status == "missing":
+        return {"status": "warn", "label": "Needs normalize", "reason": "normalized note is missing", "can_resume": True}
+    return {"status": "warn", "label": "Incomplete", "reason": f"item={item_status}, normalize={normalized_status}", "can_resume": True}
 
 
 def _history_summary(row: dict[str, Any]) -> dict[str, Any]:

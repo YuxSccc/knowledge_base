@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import ReactMarkdown from "react-markdown";
+import { toPng } from "html-to-image";
 import "./styles.css";
 
 type Page = "ask" | "library" | "add" | "series" | "settings";
@@ -17,6 +18,11 @@ type ItemSummary = {
   series: Array<{ id?: string; name?: string; organization_name?: string }>;
   organizations: string[];
   normalized_status: string;
+  normalized_error: string;
+  health_status: "ok" | "warn" | "error";
+  health_label: string;
+  health_reason: string;
+  can_resume: boolean;
   schema_version?: number;
   topic_card_count: number;
   source_shape: string;
@@ -305,6 +311,13 @@ const api = {
   deleteItem(itemId: string): Promise<Record<string, unknown>> {
     return request(`/api/items/${encodeURIComponent(itemId)}`, { method: "DELETE" });
   },
+  resumeItem(itemId: string): Promise<AddJob> {
+    return request(`/api/items/${encodeURIComponent(itemId)}/resume`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ extract: true, normalize: true, classify_series: true, index: true })
+    });
+  },
   series(): Promise<{ series: SeriesDefinition[] }> {
     return request("/api/series");
   },
@@ -363,6 +376,75 @@ async function request<T>(input: string, init?: RequestInit): Promise<T> {
     throw new Error(`Expected JSON from ${input}, got ${contentType || "unknown content type"}: ${text.slice(0, 120)}`);
   }
   return response.json() as Promise<T>;
+}
+
+async function exportElementAsPng(element: HTMLElement | null, filename: string) {
+  if (!element) return;
+  const dataUrl = await toPng(element, {
+    cacheBust: true,
+    pixelRatio: 2,
+    backgroundColor: getComputedStyle(document.body).backgroundColor || "#f4f1ea",
+    filter: (node) => !(node instanceof HTMLElement && node.classList.contains("no-export")),
+  });
+  const link = document.createElement("a");
+  link.download = `${safeFilename(filename)}.png`;
+  link.href = dataUrl;
+  link.click();
+}
+
+function exportElementAsPdf(element: HTMLElement | null, title: string) {
+  if (!element) return;
+  const printWindow = window.open("", "_blank", "width=1200,height=900");
+  if (!printWindow) return;
+  const html = element.outerHTML;
+  printWindow.document.write(`<!doctype html>
+<html data-theme="${document.documentElement.dataset.theme || "light"}">
+<head>
+  <meta charset="utf-8" />
+  <title>${escapeHtml(title)}</title>
+  <style>${collectPageStyles()}</style>
+  <style>
+    @page { margin: 16mm; }
+    html, body { min-width: 0 !important; background: #f7f3eb !important; }
+    body { padding: 0 !important; }
+    .export-surface { box-shadow: none !important; border-radius: 18px !important; }
+    .no-export { display: none !important; }
+  </style>
+</head>
+<body>
+  ${html}
+  <script>window.addEventListener("load", () => setTimeout(() => { window.print(); }, 250));</script>
+</body>
+</html>`);
+  printWindow.document.close();
+}
+
+function collectPageStyles() {
+  const chunks: string[] = [];
+  for (const sheet of Array.from(document.styleSheets)) {
+    try {
+      chunks.push(Array.from(sheet.cssRules).map((rule) => rule.cssText).join("\n"));
+    } catch {
+      if (sheet.href) chunks.push(`@import url("${sheet.href}");`);
+    }
+  }
+  return chunks.join("\n");
+}
+
+function safeFilename(value: string) {
+  return (value || "export")
+    .replace(/[\\/:*?"<>|]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 90) || "export";
+}
+
+function escapeHtml(value: string) {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 }
 
 function App() {
@@ -479,6 +561,16 @@ function App() {
     await refreshItems();
   }
 
+  async function resumeLibraryItem(itemId: string) {
+    try {
+      const job = await api.resumeItem(itemId);
+      window.alert(`已开始继续处理：${job.job_id.slice(0, 8)}。可在 Add 页面查看 Pipeline Status。`);
+      await refreshItems();
+    } catch (error) {
+      window.alert(`继续处理失败：${String(error)}`);
+    }
+  }
+
   return (
     <main className="shell">
       <header className="topbar">
@@ -544,6 +636,7 @@ function App() {
           selectedItem={libraryItem}
           selectedCardIndex={null}
           onDeleteItem={deleteLibraryItem}
+          onResumeItem={resumeLibraryItem}
         />
       )}
 
@@ -649,6 +742,7 @@ function LibraryPage(props: {
   selectedItem: ItemDetail | null;
   selectedCardIndex: number | null;
   onDeleteItem: (itemId: string) => void;
+  onResumeItem: (itemId: string) => void;
 }) {
   const [itemSearch, setItemSearch] = useState("");
   const [sourceFilter, setSourceFilter] = useState("all");
@@ -687,6 +781,9 @@ function LibraryPage(props: {
             <span className="panel-actions">
               {props.selectedItem && safeSourceLink(props.selectedItem.item) && (
                 <a className="source-link" href={props.selectedItem.item.source_url} target="_blank">Open source</a>
+              )}
+              {props.selectedItem?.item.can_resume && (
+                <button className="secondary" onClick={() => props.onResumeItem(props.selectedItemId || "")}>继续处理</button>
               )}
               <button className="danger" onClick={() => props.onDeleteItem(props.selectedItemId || "")}>删除</button>
             </span>
@@ -736,16 +833,33 @@ function LibraryPage(props: {
               <span className="badges">
                 <Badge>{item.source_type_label || item.source_type}</Badge>
                 <Badge tone={item.normalized_status === "succeeded" ? "good" : "warn"}>{item.topic_card_count} cards</Badge>
+                {item.health_status !== "ok" && (
+                  <Badge tone={item.health_status === "error" ? "danger" : "warn"}>{item.health_label}</Badge>
+                )}
               </span>
-              <button
-                className="danger"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  props.onDeleteItem(item.item_id);
-                }}
-              >
-                删除
-              </button>
+              <span className="row-actions">
+                {item.can_resume && (
+                  <button
+                    className="secondary compact"
+                    title={item.health_reason || "继续处理"}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      props.onResumeItem(item.item_id);
+                    }}
+                  >
+                    继续
+                  </button>
+                )}
+                <button
+                  className="danger"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    props.onDeleteItem(item.item_id);
+                  }}
+                >
+                  删除
+                </button>
+              </span>
             </div>
           ))}
         </div>
@@ -1608,16 +1722,78 @@ function AddJobsView({ jobs }: { jobs: AddJob[] }) {
   );
 }
 
-function Badge({ children, tone }: { children: React.ReactNode; tone?: "good" | "warn" }) {
+function Badge({ children, tone }: { children: React.ReactNode; tone?: "good" | "warn" | "danger" }) {
   return <span className={`badge ${tone || ""}`}>{children}</span>;
 }
 
 function AnswerView({ result }: { result: AskResult }) {
+  const exportRef = useRef<HTMLDivElement | null>(null);
+  const title = `Answer - ${result.query}`;
   return (
     <div className="answer-layout">
-      <div className="answer-markdown">
-        <MarkdownContent>{result.answer_markdown || "No answer."}</MarkdownContent>
+      <ExportActions
+        label="Export answer"
+        filename={title}
+        targetRef={exportRef}
+      />
+      <div className="answer-export-surface export-surface" ref={exportRef}>
+        <header className="export-header">
+          <span>Answer</span>
+          <h2>{result.query}</h2>
+        </header>
+        <div className="answer-markdown">
+          <MarkdownContent>{result.answer_markdown || "No answer."}</MarkdownContent>
+        </div>
+        {!!result.citations?.length && (
+          <section className="export-citations">
+            <h3>Sources</h3>
+            <ol>
+              {result.citations.map((citation) => (
+                <li key={citation.id}>
+                  <strong>{citation.title}</strong>
+                  <span>{citation.creator} · {formatDate(citation.published_at)} · Card {citation.card_index ?? "-"}</span>
+                  {citation.topic && <em>{citation.topic}</em>}
+                </li>
+              ))}
+            </ol>
+          </section>
+        )}
       </div>
+    </div>
+  );
+}
+
+function ExportActions({
+  label,
+  filename,
+  targetRef,
+}: {
+  label: string;
+  filename: string;
+  targetRef: React.RefObject<HTMLElement | null>;
+}) {
+  const [busy, setBusy] = useState<"png" | "pdf" | null>(null);
+  async function exportPng() {
+    setBusy("png");
+    try {
+      await exportElementAsPng(targetRef.current, filename);
+    } finally {
+      setBusy(null);
+    }
+  }
+  function exportPdf() {
+    setBusy("pdf");
+    try {
+      exportElementAsPdf(targetRef.current, filename);
+    } finally {
+      window.setTimeout(() => setBusy(null), 400);
+    }
+  }
+  return (
+    <div className="export-actions no-export" aria-label={label}>
+      <span>{label}</span>
+      <button className="ghost" disabled={!!busy} onClick={exportPng}>{busy === "png" ? "Exporting..." : "PNG"}</button>
+      <button className="ghost" disabled={!!busy} onClick={exportPdf}>{busy === "pdf" ? "Opening..." : "PDF"}</button>
     </div>
   );
 }
@@ -1699,6 +1875,7 @@ function Stage({ title, hits }: { title: string; hits: Array<Record<string, any>
 function ItemDetailView({ detail, selectedCardIndex }: { detail: ItemDetail; selectedCardIndex: number | null }) {
   const note = detail.normalized?.note_json;
   const cardRefs = useRef<Record<number, HTMLElement | null>>({});
+  const exportRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!selectedCardIndex) return;
@@ -1712,62 +1889,70 @@ function ItemDetailView({ detail, selectedCardIndex }: { detail: ItemDetail; sel
   }
   return (
     <div className="note-view">
-      <div className="note-header">
-        <h2>{note.canonical_title || detail.item.title}</h2>
-        <p>{detail.item.creator} · {formatDate(detail.item.published_at)} · {detail.item.source_type}</p>
-        <div className="badges">
-          <Badge>{note.source_shape || "unknown shape"}</Badge>
-          <Badge>{note.coverage_density || "unknown density"}</Badge>
-          {(note.organizations || []).map((org) => <Badge key={org}>{org}</Badge>)}
-          {(note.series || []).map((series) => <Badge key={series.id || series.name}>{series.name || series.id}</Badge>)}
-        </div>
-      </div>
-      <section className="note-section">
-        <h3>Description</h3>
-        <p><InlineMarkdown>{note.doc_description || "No description."}</InlineMarkdown></p>
-      </section>
-      <section className="note-section">
-        <h3>Summary</h3>
-        <p><InlineMarkdown>{note.doc_summary || "No summary."}</InlineMarkdown></p>
-      </section>
-      {!!(note.topic_cards || []).length && (
-        <nav className="card-nav" aria-label="Topic cards">
-          <span>Cards</span>
-          <div>
-            {(note.topic_cards || []).map((card, index) => {
-              const cardIndex = index + 1;
-              return (
-                <button
-                  key={`${card.topic}-${index}`}
-                  className={selectedCardIndex === cardIndex ? "active" : ""}
-                  onClick={() => cardRefs.current[cardIndex]?.scrollIntoView({ behavior: "smooth", block: "center" })}
-                >
-                  <strong>{cardIndex}</strong>
-                  <span>{card.topic}</span>
-                </button>
-              );
-            })}
+      <ExportActions
+        label="Export note"
+        filename={note.canonical_title || detail.item.title || detail.item.item_id}
+        targetRef={exportRef}
+      />
+      <div className="note-export-surface export-surface" ref={exportRef}>
+        <div className="note-header export-header">
+          <span>Normalized note</span>
+          <h2>{note.canonical_title || detail.item.title}</h2>
+          <p>{detail.item.creator} · {formatDate(detail.item.published_at)} · {detail.item.source_type_label || detail.item.source_type}</p>
+          <div className="badges">
+            <Badge>{note.source_shape || "unknown shape"}</Badge>
+            <Badge>{note.coverage_density || "unknown density"}</Badge>
+            {(note.organizations || []).map((org) => <Badge key={org}>{org}</Badge>)}
+            {(note.series || []).map((series) => <Badge key={series.id || series.name}>{series.name || series.id}</Badge>)}
           </div>
-        </nav>
-      )}
-      <div className="topic-card-grid">
-        {(note.topic_cards || []).map((card, index) => {
-          const cardIndex = index + 1;
-          return (
-            <TopicCardView
-              key={`${card.topic}-${index}`}
-              card={card}
-              index={cardIndex}
-              selected={selectedCardIndex === cardIndex}
-              refCallback={(element) => {
-                cardRefs.current[cardIndex] = element;
-              }}
-            />
-          );
-        })}
-      </div>
-      <div className="note-tail">
-        <TermCloud title="Canonical terms" terms={note.canonical_terms || []} />
+        </div>
+        <section className="note-section">
+          <h3>Description</h3>
+          <p><InlineMarkdown>{note.doc_description || "No description."}</InlineMarkdown></p>
+        </section>
+        <section className="note-section">
+          <h3>Summary</h3>
+          <p><InlineMarkdown>{note.doc_summary || "No summary."}</InlineMarkdown></p>
+        </section>
+        {!!(note.topic_cards || []).length && (
+          <nav className="card-nav no-export" aria-label="Topic cards">
+            <span>Cards</span>
+            <div>
+              {(note.topic_cards || []).map((card, index) => {
+                const cardIndex = index + 1;
+                return (
+                  <button
+                    key={`${card.topic}-${index}`}
+                    className={selectedCardIndex === cardIndex ? "active" : ""}
+                    onClick={() => cardRefs.current[cardIndex]?.scrollIntoView({ behavior: "smooth", block: "center" })}
+                  >
+                    <strong>{cardIndex}</strong>
+                    <span>{card.topic}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </nav>
+        )}
+        <div className="topic-card-grid">
+          {(note.topic_cards || []).map((card, index) => {
+            const cardIndex = index + 1;
+            return (
+              <TopicCardView
+                key={`${card.topic}-${index}`}
+                card={card}
+                index={cardIndex}
+                selected={selectedCardIndex === cardIndex}
+                refCallback={(element) => {
+                  cardRefs.current[cardIndex] = element;
+                }}
+              />
+            );
+          })}
+        </div>
+        <div className="note-tail">
+          <TermCloud title="Canonical terms" terms={note.canonical_terms || []} />
+        </div>
       </div>
       {detail.visual_enhanced_report && note.schema_version !== 3 && (
         <VisualEnhancedPanel

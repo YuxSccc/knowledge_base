@@ -399,7 +399,7 @@ textarea::placeholder {
 }
 .ask-center { display: grid; gap: 18px; }
 .answer-markdown {
-  padding: 8px 22px 22px;
+  padding: 0;
   line-height: 1.76;
   font-size: 15px;
 }
@@ -409,6 +409,90 @@ textarea::placeholder {
 }
 .answer-markdown table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .answer-markdown td, .answer-markdown th { border-bottom: 1px solid var(--line); padding: 8px; text-align: left; }
+.export-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  padding: 0 16px 12px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 850;
+}
+.export-actions .ghost {
+  padding: 7px 11px;
+  font-size: 12px;
+}
+.export-surface {
+  background:
+    radial-gradient(circle at 0 0, rgba(45, 95, 154, .045), transparent 34%),
+    linear-gradient(145deg, rgba(255, 255, 252, .92), rgba(247, 241, 231, .76));
+  border: 1px solid rgba(39, 47, 42, .1);
+  border-radius: 22px;
+  box-shadow: 0 10px 28px rgba(38, 48, 43, .055);
+  padding: 22px;
+}
+:root[data-theme="dark"] .export-surface {
+  background:
+    radial-gradient(circle at 0 0, rgba(143, 180, 222, .07), transparent 34%),
+    linear-gradient(145deg, rgba(255, 255, 255, .06), rgba(255, 255, 255, .025));
+}
+.answer-export-surface {
+  margin: 0 16px 18px;
+}
+.export-header {
+  margin-bottom: 18px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+}
+.export-header > span {
+  display: block;
+  margin-bottom: 7px;
+  color: var(--clay);
+  font-size: 11px;
+  font-weight: 920;
+  letter-spacing: .14em;
+  text-transform: uppercase;
+}
+.export-header h2 {
+  margin: 0;
+  font-size: 25px;
+  line-height: 1.22;
+  letter-spacing: -0.045em;
+}
+.export-header p {
+  margin-top: 8px;
+}
+.export-citations {
+  border-top: 1px solid var(--line);
+  margin-top: 20px;
+  padding-top: 16px;
+}
+.export-citations h3 {
+  margin: 0 0 10px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 920;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+}
+.export-citations ol {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding-left: 20px;
+}
+.export-citations li {
+  line-height: 1.5;
+}
+.export-citations span,
+.export-citations em {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  font-style: normal;
+  margin-top: 2px;
+}
 .markdown-body {
   line-height: 1.76;
   font-size: 14px;
@@ -462,6 +546,9 @@ textarea::placeholder {
   color: #21314a;
   font-weight: 900;
   font-size: 14px;
+}
+:root[data-theme="dark"] .markdown-table-wrap caption {
+  color: #f0dcc4;
 }
 .markdown-table-wrap td, .markdown-table-wrap th {
   border-bottom: 1px solid var(--line);
@@ -555,6 +642,9 @@ textarea::placeholder {
 .detail-panel.embedded { position: static; max-height: 720px; }
 .source-link { color: var(--blue); font-size: 13px; text-decoration: none; font-weight: 800; }
 .note-view { padding: 0 20px 24px; }
+.note-export-surface {
+  padding: 22px;
+}
 .note-header {
   margin: 0 -4px 20px;
   padding: 22px 20px 20px;
@@ -924,7 +1014,7 @@ textarea::placeholder {
 }
 .library-row {
   display: grid;
-  grid-template-columns: minmax(420px, 1fr) 170px 130px 260px 74px;
+  grid-template-columns: minmax(420px, 1fr) 170px 130px minmax(260px, 340px) 132px;
   gap: 14px;
   align-items: center;
   border-bottom: 1px solid var(--line);
@@ -955,15 +1045,24 @@ textarea::placeholder {
 .library-row strong { display: block; line-height: 1.35; }
 .library-row small { display: block; color: var(--muted); margin-top: 5px; }
 .library-detail { position: sticky; top: 18px; }
-.library-row .danger {
+.row-actions {
+  display: inline-flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.library-row button.danger,
+.library-row .row-actions .secondary {
   opacity: 0;
   pointer-events: none;
   transform: translateX(4px);
   transition: opacity .16s, transform .16s, background .16s;
 }
-.library-row:hover .danger,
-.library-row.active .danger,
-.library-row:focus-within .danger {
+.library-row:hover button.danger,
+.library-row:hover .row-actions .secondary,
+.library-row.active button.danger,
+.library-row.active .row-actions .secondary,
+.library-row:focus-within button.danger,
+.library-row:focus-within .row-actions .secondary {
   opacity: 1;
   pointer-events: auto;
   transform: translateX(0);
@@ -1475,6 +1574,8 @@ textarea::placeholder {
 }
 .badge.good { background: rgba(63, 111, 92, .14); color: var(--moss); }
 .badge.warn { background: rgba(197, 98, 53, .14); color: var(--clay); }
+.badge.danger { background: rgba(157, 52, 44, .12); color: #9b342c; }
+:root[data-theme="dark"] .badge.danger { color: #f0a093; background: rgba(215, 91, 78, .14); }
 .json-block {
   max-height: 420px;
   overflow: auto;
