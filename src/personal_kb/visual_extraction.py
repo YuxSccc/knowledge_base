@@ -305,6 +305,9 @@ class VideoVisualExtractionService:
 
     def process_frame_selection_batch_output(self, *, request: dict[str, Any], response_body: dict[str, Any]) -> None:
         content = _message_content(response_body)
+        parsed = _parse_json_response(content)
+        if not isinstance(parsed, dict) or not isinstance(parsed.get("selected"), list):
+            raise ValueError("visual frame selection response must be JSON with selected array")
         output_path = Path(str(request["output_path"]))
         output_path.parent.mkdir(parents=True, exist_ok=True)
         write_json(
@@ -314,7 +317,7 @@ class VideoVisualExtractionService:
                 "item_id": request.get("item_id"),
                 "usage": _usage(response_body),
                 "content": content,
-                "parsed": _parse_json_response(content) or {"selected": []},
+                "parsed": parsed,
                 "prompt_meta": request.get("prompt_meta") or {},
                 "updated_at": utc_now_iso(),
             },

@@ -107,8 +107,15 @@ def rerank_text(hit: dict[str, Any]) -> str:
     )
 
 
-def group_by_item(hits: list[dict[str, Any]], *, canonical: CanonicalQuery, limit: int) -> list[dict[str, Any]]:
+def group_by_item(
+    hits: list[dict[str, Any]],
+    *,
+    canonical: CanonicalQuery,
+    limit: int,
+    max_cards_per_item: int = 3,
+) -> list[dict[str, Any]]:
     grouped: dict[str, dict[str, Any]] = {}
+    card_cap = max(1, int(max_cards_per_item))
     for hit in hits:
         item_id = str(hit.get("item_id") or "")
         if not item_id:
@@ -129,7 +136,7 @@ def group_by_item(hits: list[dict[str, Any]], *, canonical: CanonicalQuery, limi
             },
         )
         group["score"] = max(float(group["score"]), float(hit.get("score") or 0))
-        if len(group["cards"]) < 3:
+        if len(group["cards"]) < card_cap:
             group["cards"].append(hit)
     ordered = list(grouped.values())
     chronological_mode = _prefers_chronological_item_order(canonical=canonical)

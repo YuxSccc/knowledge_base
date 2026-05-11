@@ -602,6 +602,7 @@ class NormalizationService:
                 request = request_by_id.get(custom_id)
                 if not request or custom_id in processed:
                     continue
+                processed.add(custom_id)
                 error_text = json.dumps(payload.get("error"), ensure_ascii=False)
                 item_id = str(request["item_id"])
                 self._mark_stage_failed(item_id, STAGE1_TEXT, error_text, request=request, manifest=manifest, payload=payload)
@@ -651,10 +652,12 @@ class NormalizationService:
                 request = request_by_id.get(custom_id)
                 if not request or custom_id in processed:
                     continue
+                processed.add(custom_id)
                 item_id = str(request["item_id"])
                 error_text = json.dumps(payload.get("error"), ensure_ascii=False)
                 self._mark_stage_failed(item_id, VISUAL_SELECT_STAGE, error_text, request=request, manifest=manifest, payload=payload)
                 results.append({"item_id": item_id, "status": "failed", "stage": VISUAL_SELECT_STAGE, "error": error_text, "batch_id": manifest["batch_id"]})
+        results.extend(self._mark_missing_batch_outputs(manifest=manifest, stage=VISUAL_SELECT_STAGE, request_by_id=request_by_id, processed=processed))
         for item_id in touched_items:
             self.visual.finalize_frame_selection_if_ready(item_id)
         return results
@@ -700,10 +703,12 @@ class NormalizationService:
                 request = request_by_id.get(custom_id)
                 if not request or custom_id in processed:
                     continue
+                processed.add(custom_id)
                 item_id = str(request["item_id"])
                 error_text = json.dumps(payload.get("error"), ensure_ascii=False)
                 self._mark_stage_failed(item_id, VISUAL_RECOGNIZE_STAGE, error_text, request=request, manifest=manifest, payload=payload)
                 results.append({"item_id": item_id, "status": "failed", "stage": VISUAL_RECOGNIZE_STAGE, "error": error_text, "batch_id": manifest["batch_id"]})
+        results.extend(self._mark_missing_batch_outputs(manifest=manifest, stage=VISUAL_RECOGNIZE_STAGE, request_by_id=request_by_id, processed=processed))
         for item_id in touched_items:
             self.visual.finalize_vision_notes_if_ready(item_id)
         return results
@@ -782,6 +787,7 @@ class NormalizationService:
                 request = request_by_id.get(custom_id)
                 if not request or custom_id in processed:
                     continue
+                processed.add(custom_id)
                 item_id = str(request["item_id"])
                 error_text = json.dumps(payload.get("error"), ensure_ascii=False)
                 self._mark_stage_failed(item_id, STAGE2_MERGE, error_text, request=request, manifest=manifest, payload=payload)

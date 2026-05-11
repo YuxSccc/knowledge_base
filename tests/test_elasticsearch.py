@@ -229,6 +229,43 @@ class ElasticsearchTests(unittest.TestCase):
             finally:
                 db.close()
 
+    def test_index_deletes_stale_docs_when_note_is_not_supported(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = AppPaths.from_root(root)
+            paths.ensure()
+            db = Database(paths.meta_db)
+            try:
+                item = _seed(db, paths, item_id="item_old", v2=False)
+                settings = _settings(root)
+                db.upsert_item_index_status(
+                    {
+                        "item_id": "item_old",
+                        "backend": "elasticsearch",
+                        "status": "succeeded",
+                        "indexed_at": _now(),
+                        "note_updated_at": _now(),
+                        "document_count": 2,
+                        "error_text": None,
+                        "updated_at": _now(),
+                    }
+                )
+                with patch("personal_kb.retrieval.indexing.ElasticsearchClient") as client_cls, patch(
+                    "personal_kb.retrieval.indexing.DashScopeEmbeddingClient"
+                ) as embedding_cls:
+                    client = client_cls.return_value
+                    client.delete_items.return_value = {"deleted": 2}
+                    result = ElasticsearchIndexService(paths=paths, settings=settings, db=db).index_items([item])
+
+                    self.assertEqual(result[0]["status"], "skipped")
+                    self.assertEqual(result[0]["reason"], "missing_supported_normalized_note")
+                    self.assertEqual(result[0]["deleted_stale_documents"], 2)
+                    client.delete_items.assert_called_once_with(["item_old"])
+                    embedding_cls.return_value.embed_texts.assert_not_called()
+                    self.assertIsNone(db.get_item_index_status("item_old"))
+            finally:
+                db.close()
+
     def test_index_replaces_old_item_docs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -592,6 +629,27 @@ class ElasticsearchTests(unittest.TestCase):
         ]
         grouped = group_by_item(hits, canonical=canonical, limit=2)
         self.assertEqual([row["item_id"] for row in grouped], ["new", "old"])
+
+    def test_group_by_item_card_cap_is_configurable(self) -> None:
+        canonical = CanonicalQuery.from_dict(
+            {
+                "mode": "topic_summary",
+                "sort": [{"field": "relevance", "order": "desc"}],
+            }
+        )
+        hits = [
+            {
+                "item_id": "item_a",
+                "card_index": index,
+                "score": float(10 - index),
+                "published_at_ts": 100,
+                "metadata": {},
+            }
+            for index in range(1, 7)
+        ]
+
+        self.assertEqual(len(group_by_item(hits, canonical=canonical, limit=1)[0]["cards"]), 3)
+        self.assertEqual(len(group_by_item(hits, canonical=canonical, limit=1, max_cards_per_item=6)[0]["cards"]), 6)
 
     def test_vector_candidate_request_uses_same_schema_filters(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -187,6 +187,25 @@ class VisualBatchTests(unittest.TestCase):
         self.assertIn("财务摘要", notes)
         self.assertIn("| 收入 | 10 亿元 |", notes)
 
+    def test_visual_selection_batch_rejects_non_json_output(self) -> None:
+        item = self._create_video_item()
+        item_id = str(item["item_id"])
+        output_path = item_paths(self.paths, item_id).extracted_dir / "visual" / "selection_outputs" / "bad.json"
+        request = {
+            "custom_id": f"{item_id}::{VISUAL_SELECT_STAGE}::0001",
+            "item_id": item_id,
+            "output_path": str(output_path),
+            "prompt_meta": {},
+        }
+
+        with self.assertRaises(ValueError):
+            self.service.process_frame_selection_batch_output(
+                request=request,
+                response_body={"choices": [{"message": {"content": "not json"}}], "usage": {"total_tokens": 3}},
+            )
+
+        self.assertFalse(output_path.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

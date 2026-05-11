@@ -515,33 +515,77 @@ textarea::placeholder {
 }
 .export-citations {
   border-top: 1px solid var(--line);
-  margin-top: 20px;
-  padding-top: 16px;
+  margin-top: 16px;
+  padding-top: 10px;
 }
-.export-citations h3 {
-  margin: 0 0 10px;
+.export-citations summary {
+  cursor: pointer;
+  list-style: none;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 920;
   letter-spacing: .12em;
   text-transform: uppercase;
 }
+.export-citations summary::-webkit-details-marker { display: none; }
+.export-citations summary::after {
+  content: "show";
+  margin-left: 8px;
+  color: var(--subtle);
+  font-size: 10px;
+  letter-spacing: .08em;
+}
+.export-citations[open] summary::after { content: "hide"; }
+.export-citations summary span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 18px;
+  margin-left: 6px;
+  border-radius: 999px;
+  background: rgba(63, 111, 92, .12);
+  color: var(--moss);
+  font-size: 10px;
+  letter-spacing: 0;
+}
 .export-citations ol {
   display: grid;
-  gap: 10px;
-  margin: 0;
-  padding-left: 20px;
+  gap: 5px;
+  margin: 10px 0 0;
+  padding-left: 0;
+  list-style: none;
 }
 .export-citations li {
-  line-height: 1.5;
+  display: grid;
+  grid-template-columns: 34px 1fr;
+  gap: 2px 8px;
+  line-height: 1.35;
+  padding: 6px 0;
+  border-top: 1px solid rgba(37, 32, 27, .06);
+  font-size: 12px;
+}
+:root[data-theme="dark"] .export-citations li {
+  border-top-color: rgba(255, 255, 255, .08);
+}
+.export-citations li strong {
+  grid-row: span 2;
+  color: var(--clay);
+  font-size: 11px;
+}
+.export-citations li span {
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 750;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .export-citations span,
 .export-citations em {
-  display: block;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 11px;
   font-style: normal;
-  margin-top: 2px;
 }
 .markdown-body {
   line-height: 1.76;

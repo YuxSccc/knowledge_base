@@ -3,11 +3,16 @@
 This project reads runtime configuration from two places:
 
 1. Environment variables.
-2. Web Console Settings stored in SQLite.
+2. Web Console Settings stored in SQLite for the small set of runtime fields
+   exposed in the Settings page.
 
 SQLite settings take precedence after they are saved in the Web Console. Saving
 settings reloads the running backend configuration; it does not write to
-`os.environ`.
+`os.environ`. Not every environment variable is editable in the Web Console:
+query-parser catalog overrides, developer/debug toggles, and source-specific
+advanced flags remain environment- or file-based configuration. Treat this page
+as the common operational configuration reference, not a complete generated list
+of every field in `Settings`.
 
 ## Source Authentication
 

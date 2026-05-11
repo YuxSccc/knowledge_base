@@ -121,7 +121,7 @@ class AnswerService:
         evidence: list[dict[str, Any]] = []
         citations: list[dict[str, Any]] = []
         max_items = max(1, int(self.settings.answer_max_items))
-        max_cards = max(1, int(self.settings.answer_max_cards_per_item))
+        max_cards = self._max_cards_per_item(retrieval_artifact)
         evidence_index = 1
         for group in grouped[:max_items]:
             cards = group.get("cards") or []
@@ -164,6 +164,14 @@ class AnswerService:
                 )
                 evidence_index += 1
         return EvidencePack(evidence=evidence, citations=citations)
+
+    def _max_cards_per_item(self, retrieval_artifact: dict[str, Any]) -> int:
+        configured = max(1, int(self.settings.answer_max_cards_per_item))
+        schema = retrieval_artifact.get("schema") or {}
+        mode = str(schema.get("mode") or "")
+        if mode in {"item_summary", "series_slice_summary"} or schema.get("limit_items") == 1:
+            return max(configured, 12)
+        return configured
 
     def _redact_request_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
         redacted = {

@@ -31,7 +31,16 @@ class ElasticsearchIndexService:
             try:
                 documents = self.builder.build(item)
                 if not documents:
-                    results.append({"item_id": item_id, "status": "skipped", "reason": "missing_supported_normalized_note"})
+                    delete_result = client.delete_items([item_id])
+                    self.db.delete_item_index_status(item_id)
+                    results.append(
+                        {
+                            "item_id": item_id,
+                            "status": "skipped",
+                            "reason": "missing_supported_normalized_note",
+                            "deleted_stale_documents": delete_result.get("deleted", 0),
+                        }
+                    )
                     continue
                 existing_hits = [] if recreate else client.get_item_documents(item_id)
                 if not isinstance(existing_hits, list):

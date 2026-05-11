@@ -634,6 +634,7 @@ class NormalizeBatchTests(unittest.TestCase):
                 {"id": "batch_stage1_error", "output_file_id": None, "error_file_id": "file_error_1"},
             )
 
+        self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["status"], "failed")
         self.assertEqual(results[0]["stage"], STAGE1_TEXT)
         self.assertFalse(self.service._stage1_state(item)["ready"])
@@ -700,6 +701,51 @@ class NormalizeBatchTests(unittest.TestCase):
         self.assertIn("did not return output or error", by_item["item_stage2_missing"]["error"])
         self.assertEqual(self.db.get_normalized_note("item_stage2_missing")["status"], "failed")
         self.assertFalse(manifest_path.exists())
+
+    def test_completed_visual_select_batch_marks_missing_output_failed(self) -> None:
+        item_done = self._create_item("item_visual_done", source_type="tencent_meeting_recording")
+        item_missing = self._create_item("item_visual_missing", source_type="tencent_meeting_recording")
+        manifest = {
+            "schema_version": 3,
+            "stage": VISUAL_SELECT_STAGE,
+            "batch_id": "batch_visual_select_partial",
+            "model": self.settings.visual_frame_selection_model,
+            "items": [
+                {
+                    "custom_id": f"{item_done['item_id']}::{VISUAL_SELECT_STAGE}::0001",
+                    "item_id": str(item_done["item_id"]),
+                    "input_hash": "done_hash",
+                    "output_path": str(item_paths(self.paths, str(item_done["item_id"])).extracted_dir / "visual" / "frame_selection_shards" / "shard_0001.json"),
+                    "prompt_meta": {},
+                },
+                {
+                    "custom_id": f"{item_missing['item_id']}::{VISUAL_SELECT_STAGE}::0001",
+                    "item_id": str(item_missing["item_id"]),
+                    "input_hash": "missing_hash",
+                    "output_path": str(item_paths(self.paths, str(item_missing["item_id"])).extracted_dir / "visual" / "frame_selection_shards" / "shard_0001.json"),
+                    "prompt_meta": {},
+                },
+            ],
+        }
+        output_text = json.dumps(
+            {
+                "custom_id": f"{item_done['item_id']}::{VISUAL_SELECT_STAGE}::0001",
+                "response": {"body": {"choices": [{"message": {"content": json.dumps({"selected": []})}}]}},
+            },
+            ensure_ascii=False,
+        )
+
+        with patch.object(self.service, "_download_file_text", return_value=output_text):
+            results = self.service._process_completed_visual_select_batch(
+                manifest,
+                {"id": "batch_visual_select_partial", "output_file_id": "file_output_1", "error_file_id": None},
+            )
+
+        by_item = {row["item_id"]: row for row in results}
+        self.assertEqual(by_item["item_visual_done"]["status"], "stage_completed")
+        self.assertEqual(by_item["item_visual_missing"]["status"], "failed")
+        self.assertIn("did not return output or error", by_item["item_visual_missing"]["error"])
+        self.assertEqual(self.db.get_normalized_note("item_visual_missing")["status"], "failed")
 
     def test_batch_rerun_returns_pending_batch_without_resubmitting(self) -> None:
         item = self._create_item("item_pending_rerun")

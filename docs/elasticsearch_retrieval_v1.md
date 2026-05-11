@@ -137,7 +137,7 @@ Known remaining gaps:
 - `creators`, `organizations`, `source_types`, `series` -> ES filter
 - `creators` are expanded through curated aliases before filtering, so a canonical creator can match platform-specific display names.
 - `time_range.gte/lte` -> `published_at_ts` range filter
-- `primary_topics` -> main BM25 query text. These are the user's core entities or themes and must drive ranking and answerability.
+- `primary_topics` -> main BM25 query text. These are the user's core entities or themes and must drive ranking.
 - `secondary_topics` -> lower-weight BM25 expansion terms.
 - `intent_terms` -> low-weight intent words such as `观点`, `计划`, `风险`, or `总结`.
 - `topics` -> compatibility union of `primary_topics + secondary_topics + intent_terms`.
@@ -158,13 +158,21 @@ Hybrid retrieval must apply the same parser-derived metadata and time filters be
 
 - original query
 - validated schema and parser artifact
-- BM25 request and raw response
-- vector request and raw response
-- RRF merged candidate manifest
-- rerank request and raw response
+- `retrieval_plan.bm25_request`
+- `retrieval_plan.vector_request`
+- `retrieval_plan.rrf_candidates`
+- `retrieval_plan.rerank_request`
+- `es_raw_response.bm25`
+- `es_raw_response.vector`
+- `rerank_raw_response`
+- `bm25_hits`
+- `vector_hits`
 - normalized card hits
 - item-level grouped hits
-- `answerability`: `ok`, `no_results`, or `low_confidence`. Low confidence means ES returned hits, but the top hits do not contain the parser's specific topic terms, so answer synthesis should avoid treating the result as grounded evidence.
+- `answerability`: `ok` or `no_results`. The current implementation does not
+  run parser-topic keyword gating; if ES/vector/rerank return hits, the answer
+  layer receives them as retrievable evidence and must still cite only the
+  supplied evidence pack.
 
 ## Answer Synthesis
 
@@ -189,7 +197,8 @@ The answer prompt requires:
 
 - Use only evidence pack content.
 - Cite substantive claims with `[E1]` style references.
-- State uncertainty when `answerability` is not `ok`.
+- State uncertainty when retrieval produced no evidence or the evidence is only
+  weakly related to the question.
 - Separate direct evidence from weakly related background.
 - For discovery/series questions, organize by item and publication time.
 - For topic questions, synthesize common points, changes, and disagreements across evidence.
@@ -198,6 +207,6 @@ This design deliberately keeps answer synthesis downstream of retrieval quality.
 
 ## Operational Notes
 
-`kb index --recreate` deletes and recreates the ES index before indexing. It is required after changing the embedding dimension or when upgrading from a pre-vector mapping. Normal indexing deletes old topic card docs for each item before writing the current set, so changed card counts do not leave stale documents.
+`kb index --recreate` deletes and recreates the ES index before indexing. It is required after changing the embedding dimension or when upgrading from a pre-vector mapping. Normal indexing writes the current topic-card docs first and only then deletes stale card ids for that item, so a failed rewrite does not remove previously searchable results. If an item no longer has a supported normalized note, indexing deletes any existing docs for that item instead of leaving stale search results.
 
 Deletion commands remove ES docs by `item_id` before local note or item deletion. ES connection errors are surfaced instead of falling back to hidden local search.

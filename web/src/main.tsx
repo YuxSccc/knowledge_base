@@ -1636,18 +1636,18 @@ function AnswerView({ result }: { result: AskResult }) {
           <MarkdownContent>{result.answer_markdown || "No answer."}</MarkdownContent>
         </div>
         {!!result.citations?.length && (
-          <section className="export-citations">
-            <h3>Sources</h3>
+          <details className="export-citations">
+            <summary>Sources <span>{result.citations.length}</span></summary>
             <ol>
               {result.citations.map((citation) => (
                 <li key={citation.id}>
-                  <strong>{citation.title}</strong>
-                  <span>{citation.creator} · {formatDate(citation.published_at)} · Card {citation.card_index ?? "-"}</span>
-                  {citation.topic && <em>{citation.topic}</em>}
+                  <strong>{citation.id}</strong>
+                  <span>{citation.title}</span>
+                  <em>{citation.creator} · {formatDate(citation.published_at)} · Card {citation.card_index ?? "-"}{citation.topic ? ` · ${citation.topic}` : ""}</em>
                 </li>
               ))}
             </ol>
-          </section>
+          </details>
         )}
       </div>
     </div>

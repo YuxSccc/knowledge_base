@@ -110,6 +110,55 @@ class AnswerServiceTests(unittest.TestCase):
         self.assertEqual(user_payload["evidence"][0]["card"]["summary"], "大豆价格处于低位。")
         self.assertNotIn("不应进入 evidence", request_payload["messages"][1]["content"])
 
+    def test_answer_allows_more_cards_for_item_summary_questions(self) -> None:
+        with tempfile.TemporaryDirectory() as tempdir:
+            root = Path(tempdir)
+            paths = AppPaths.from_root(root)
+            paths.ensure()
+            db = Database(paths.meta_db)
+            try:
+                settings = self._settings(root)
+                cards = [
+                    {
+                        "card_index": index,
+                        "topic": f"主题{index}",
+                        "summary": f"摘要{index}",
+                        "score": 1.0 - index / 100,
+                        "candidate_sources": ["rerank"],
+                        "metadata": {"types": [], "canonical_terms": [], "surface_terms": []},
+                    }
+                    for index in range(1, 8)
+                ]
+                retrieval_artifact = {
+                    "schema": {"mode": "item_summary", "limit_items": 1},
+                    "answerability": {"status": "ok", "reasons": []},
+                    "grouped_hits": [
+                        {
+                            "item_id": "item_1",
+                            "title": "周报",
+                            "creator": "作者",
+                            "organizations": [],
+                            "published_at": "2026-03-30T00:00:00+08:00",
+                            "source_url": "",
+                            "cards": cards,
+                        }
+                    ],
+                }
+                response = Mock()
+                response.raise_for_status.return_value = None
+                response.json.return_value = {"choices": [{"message": {"content": "回答"}}]}
+                with (
+                    patch("personal_kb.answer.ElasticsearchRetrievalService.retrieve", return_value=retrieval_artifact),
+                    patch("personal_kb.answer.httpx.post", return_value=response) as post,
+                ):
+                    result = AnswerService(root=root, paths=paths, settings=settings, db=db).answer("最新一期周报讲了什么")
+            finally:
+                db.close()
+
+        self.assertEqual(len(result["citations"]), 7)
+        user_payload = json.loads(post.call_args.kwargs["json"]["messages"][1]["content"])
+        self.assertEqual(len(user_payload["evidence"]), 7)
+
 
 if __name__ == "__main__":
     unittest.main()

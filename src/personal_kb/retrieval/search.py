@@ -86,7 +86,13 @@ class ElasticsearchRetrievalService:
         rerank_documents = [self._rerank_text(hit) for hit in candidates]
         rerank_raw = self.rerank_client.rerank(query=query, documents=rerank_documents)
         hits = self._apply_rerank(candidates=candidates, rerank_raw=rerank_raw)
-        grouped = self._group_by_item(hits, canonical=canonical, limit=int(limit or canonical.limit_items or 10))
+        grouped_card_limit = self._grouped_card_limit(canonical)
+        grouped = self._group_by_item(
+            hits,
+            canonical=canonical,
+            limit=int(limit or canonical.limit_items or 10),
+            max_cards_per_item=grouped_card_limit,
+        )
         answerability = self._assess_answerability(
             raw={"hits": {"total": {"value": max(len(bm25_hits), len(vector_hits))}}},
             hits=hits,
@@ -116,6 +122,7 @@ class ElasticsearchRetrievalService:
                     "top_n": self.settings.rerank_top_n,
                     "candidate_doc_ids": [hit.get("doc_id") for hit in candidates],
                 },
+                "grouped_card_limit": grouped_card_limit,
                 "embedding_usage": embedding_usage,
                 "embedding_model": self.settings.embedding_model,
             },
@@ -195,8 +202,22 @@ class ElasticsearchRetrievalService:
     def _rerank_text(self, hit: dict[str, Any]) -> str:
         return rerank_text(hit)
 
-    def _group_by_item(self, hits: list[dict[str, Any]], *, canonical: CanonicalQuery, limit: int) -> list[dict[str, Any]]:
-        return group_by_item(hits, canonical=canonical, limit=limit)
+    def _group_by_item(
+        self,
+        hits: list[dict[str, Any]],
+        *,
+        canonical: CanonicalQuery,
+        limit: int,
+        max_cards_per_item: int,
+    ) -> list[dict[str, Any]]:
+        return group_by_item(hits, canonical=canonical, limit=limit, max_cards_per_item=max_cards_per_item)
+
+    def _grouped_card_limit(self, canonical: CanonicalQuery) -> int:
+        if canonical.mode in {"item_summary", "series_slice_summary"}:
+            return 12
+        if canonical.limit_items == 1:
+            return 12
+        return 3
 
     def _assess_answerability(
         self,

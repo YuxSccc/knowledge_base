@@ -214,6 +214,7 @@ Web Console 的 Add 页面支持保存预设。适合 B站空间页、知识星�
 ./kb extract item_44f156d20fefb8ba
 ./kb extract "creator name"
 ./kb extract
+./kb extract --no-visual
 ```
 
 强制重建：
@@ -224,7 +225,8 @@ Web Console 的 Add 页面支持保存预设。适合 B站空间页、知识星�
 
 说明：
 
-- `--force` 会删除旧 `extracted/` 并清理对应 normalized note，避免后续 normalize 因旧 note 跳过。
+- `--force` 会删除旧 `extracted/`，并清理对应 normalized note 和 ES topic-card docs，避免后续 normalize 或 search 继续使用旧内容。
+- `--no-visual` 只重建文本/ASR，不生成视频帧和 OCR artifact。
 - 视频会重跑 ASR；有 `raw_video` 的视频会额外做本地抽帧和 OCR。
 - Bilibili 新导入默认保存 `raw_video`；历史条目如果只有 `raw_audio`，可用 `python scripts/backfill_bilibili_raw_video.py` 补齐视频原件。该脚本不会删除音频或 transcript。
 - PDF 图片候选按 `min(100, 页数 * 3)` 保留；超过上限时按固定种子抽样，避免 artifact 数量失控。
@@ -299,12 +301,14 @@ Batch mode：
 
 ```bash
 ./kb normalize --batch
+./kb normalize --collect-only
 ```
 
 Batch 行为：
 
 - 只在显式 `--batch` 时使用 batch file
 - 每次执行会先收集已完成 batch 的结果
+- `--collect-only` 只收集已完成 batch 并回写结果，不提交新 batch；该模式不支持指定 target
 - `stage1_text`、`visual_select`、`visual_recognize`、`stage2_merge` 使用独立 batch manifest，不混模型/阶段
 - 视频视觉阶段也走 batch：已有 pending 就跳过，完成后回写 `extracted/visual/`
 - stage2 只有在 text chunk notes 完成且 visual 完成或跳过后才会提交
@@ -483,7 +487,7 @@ export KB_RERANK_INSTRUCT="Given a user query for a personal investment knowledg
 - rerank request / raw response
 - 标准化 hits
 - item-level grouped hits
-- `answerability`，用于标记 `ok` / `no_results` / `low_confidence`
+- `answerability`，用于标记 `ok` 或 `no_results`
 
 `CanonicalQuery` 当前字段见 [`docs/elasticsearch_retrieval_v1.md`](docs/elasticsearch_retrieval_v1.md)。
 

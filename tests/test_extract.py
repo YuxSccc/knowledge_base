@@ -105,9 +105,11 @@ class ExtractTests(unittest.TestCase):
         register_file_asset(self.db, root=self.root, item_id="item_extract_doc", asset_type="raw_document", path=raw_path, metadata_json={"kind": "document"})
         self._write_succeeded_note("item_extract_doc")
 
-        results = self.service.extract_items([item])
+        with patch.object(self.service.indexer, "delete_items", return_value={"status": "deleted"}) as delete_mock:
+            results = self.service.extract_items([item])
 
         self.assertEqual(results[0]["status"], "extracted")
+        delete_mock.assert_called_once()
         paths = item_paths(self.paths, "item_extract_doc")
         self.assertTrue((paths.extracted_dir / "source_text.json").exists())
         self.assertIn("第一段知识星球长文", (paths.extracted_dir / "source_text.md").read_text(encoding="utf-8"))
@@ -126,6 +128,7 @@ class ExtractTests(unittest.TestCase):
             patch.object(self.service.bilibili.media, "ensure_probe") as probe_mock,
             patch.object(self.service.bilibili.media, "ensure_transcript") as transcript_mock,
             patch.object(self.service.visual, "ensure_ocr_artifacts") as visual_mock,
+            patch.object(self.service.indexer, "delete_items", return_value={"status": "deleted"}) as delete_mock,
         ):
             results = self.service.extract_items([item])
 
@@ -134,7 +137,35 @@ class ExtractTests(unittest.TestCase):
         probe_mock.assert_called_once()
         transcript_mock.assert_called_once()
         visual_mock.assert_not_called()
+        delete_mock.assert_called_once()
         self.assertIsNone(self.db.get_normalized_note("item_extract_audio"))
+
+    def test_extract_invalidates_existing_es_docs_when_rebuilding_note(self) -> None:
+        item = self._create_item("item_extract_stale_index", source_type="zsxq_talk")
+        raw_path = item_paths(self.paths, "item_extract_stale_index").raw_dir / "source.txt"
+        raw_path.write_text("需要重建的内容。", encoding="utf-8")
+        register_file_asset(self.db, root=self.root, item_id="item_extract_stale_index", asset_type="raw_document", path=raw_path, metadata_json={"kind": "document"})
+        self._write_succeeded_note("item_extract_stale_index")
+        self.db.upsert_item_index_status(
+            {
+                "item_id": "item_extract_stale_index",
+                "backend": "elasticsearch",
+                "status": "succeeded",
+                "indexed_at": "2026-05-02T10:00:00+08:00",
+                "note_updated_at": "2026-05-02T10:00:00+08:00",
+                "document_count": 1,
+                "error_text": None,
+                "updated_at": "2026-05-02T10:00:00+08:00",
+            }
+        )
+
+        with patch.object(self.service.indexer, "delete_items", return_value={"status": "deleted"}) as delete_mock:
+            result = self.service.extract_item(item)
+
+        self.assertEqual(result["status"], "extracted")
+        delete_mock.assert_called_once()
+        self.assertEqual(delete_mock.call_args.args[0][0]["item_id"], "item_extract_stale_index")
+        self.assertIsNone(self.db.get_normalized_note("item_extract_stale_index"))
 
     def test_extract_bilibili_raw_video_runs_transcript_and_visual_ocr(self) -> None:
         item = self._create_item("item_extract_bili_video", source_type="bilibili_video")

@@ -13,6 +13,7 @@ from .ingest_common import register_file_asset
 from .media_common import MediaItemPipeline
 from .normalize import NormalizationService
 from .pdf_images import PdfImageExtractionService
+from .retrieval.indexing import ElasticsearchIndexService
 from .storage import item_paths, write_json
 from .tencent_meeting import TencentMeetingRecordingIngestor
 from .transcription import Transcriber
@@ -47,6 +48,7 @@ class ExtractionService:
         self.visual = VideoVisualExtractionService(root=root, paths=paths, settings=settings, db=db)
         self.pdf_images = PdfImageExtractionService(root=root, paths=paths, db=db)
         self.normalizer = NormalizationService(root=root, paths=paths, settings=settings, db=db)
+        self.indexer = ElasticsearchIndexService(paths=paths, settings=settings, db=db)
 
     def extract_items(
         self,
@@ -66,7 +68,7 @@ class ExtractionService:
 
         if force:
             self._clear_extracted(paths.extracted_dir)
-            self.normalizer.delete_notes([item_id])
+            self._delete_normalized_outputs(item)
 
         try:
             if source_type in MEDIA_SOURCE_TYPES:
@@ -82,7 +84,7 @@ class ExtractionService:
                     "reason": f"unsupported_extract_source_type:{source_type}",
                 }
             if result.get("status") in {"extracted", "transcribed"} and not force:
-                self.normalizer.delete_notes([item_id])
+                self._delete_normalized_outputs(item)
             return result
         except Exception as exc:  # noqa: BLE001
             logger.exception("extract failed item_id=%s", item_id)
@@ -242,3 +244,10 @@ class ExtractionService:
         if extracted_dir.exists():
             shutil.rmtree(extracted_dir)
         extracted_dir.mkdir(parents=True, exist_ok=True)
+
+    def _delete_normalized_outputs(self, item: dict[str, Any]) -> None:
+        """Invalidate downstream artifacts before replacing extracted content."""
+        item_id = str(item["item_id"])
+        if self.db.get_normalized_note(item_id) or self.db.get_item_index_status(item_id):
+            self.indexer.delete_items([item], delete_all=False)
+        self.normalizer.delete_notes([item_id])
