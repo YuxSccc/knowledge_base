@@ -39,6 +39,7 @@ BBDown
 *.wav
 *.flac
 *.mp4
+web/public/image.png
 
 # Editor / OS noise
 .DS_Store

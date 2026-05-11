@@ -206,7 +206,9 @@ function App() {
     <main className="shell">
       <header className="topbar">
         <div className="brand-lockup" aria-label="Personal KB">
-          <img className="brand-mark" src="/logo.svg" alt="" aria-hidden="true" />
+          <span className="brand-mark-shell" aria-hidden="true">
+            <img className="brand-mark" src="/logo.png" alt="" />
+          </span>
           <div>
             <h1>Knowledge Base</h1>
             <p className="eyebrow">Research Console</p>

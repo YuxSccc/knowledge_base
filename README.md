@@ -1,6 +1,6 @@
 # Personal Knowledge Base
 
-![Knowledge Base logo](web/public/logo.svg)
+![Knowledge Base logo](web/public/logo.png)
 
 个人投研知识库工具。当前项目仍在开发中，不保留旧命令兼容。
 
