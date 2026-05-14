@@ -1,17 +1,20 @@
-import { toPng } from "html-to-image";
+import { toJpeg } from "html-to-image";
 
-export async function exportElementAsPng(element: HTMLElement | null, filename: string) {
+const JPEG_EXPORT_PIXEL_RATIO = 1.25;
+const JPEG_EXPORT_QUALITY = 0.86;
+
+export async function exportElementAsJpeg(element: HTMLElement | null, filename: string) {
   if (!element) return;
   const capture = createExportCaptureNode(element);
   try {
-    const dataUrl = await toPng(capture.node, {
+    const dataUrl = await toJpeg(capture.node, {
       cacheBust: true,
-      pixelRatio: 2,
-      backgroundColor: getComputedStyle(document.body).backgroundColor || "#f4f1ea",
+      pixelRatio: JPEG_EXPORT_PIXEL_RATIO,
+      quality: JPEG_EXPORT_QUALITY,
       filter: (node) => !(node instanceof HTMLElement && node.classList.contains("no-export")),
     });
     const link = document.createElement("a");
-    link.download = `${safeFilename(filename)}.png`;
+    link.download = `${safeFilename(filename)}.jpg`;
     link.href = dataUrl;
     link.click();
   } finally {

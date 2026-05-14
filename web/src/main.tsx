@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import ReactMarkdown from "react-markdown";
 import { api } from "./api";
-import { exportElementAsPdf, exportElementAsPng } from "./exporting";
+import { exportElementAsJpeg, exportElementAsPdf } from "./exporting";
 import type {
   AddJob,
   AddPreset,
@@ -1649,6 +1649,7 @@ function AnswerView({ result }: { result: AskResult }) {
             </ol>
           </details>
         )}
+        <RetrievalUsagePanel result={result} defaultOpen={false} />
       </div>
     </div>
   );
@@ -1663,11 +1664,11 @@ function ExportActions({
   filename: string;
   targetRef: React.RefObject<HTMLElement | null>;
 }) {
-  const [busy, setBusy] = useState<"png" | "pdf" | null>(null);
-  async function exportPng() {
-    setBusy("png");
+  const [busy, setBusy] = useState<"jpg" | "pdf" | null>(null);
+  async function exportJpeg() {
+    setBusy("jpg");
     try {
-      await exportElementAsPng(targetRef.current, filename);
+      await exportElementAsJpeg(targetRef.current, filename);
     } finally {
       setBusy(null);
     }
@@ -1683,7 +1684,7 @@ function ExportActions({
   return (
     <div className="export-actions no-export" aria-label={label}>
       <span>{label}</span>
-      <button className="ghost" disabled={!!busy} onClick={exportPng}>{busy === "png" ? "Exporting..." : "PNG"}</button>
+      <button className="ghost" disabled={!!busy} onClick={exportJpeg}>{busy === "jpg" ? "Exporting..." : "JPG"}</button>
       <button className="ghost" disabled={!!busy} onClick={exportPdf}>{busy === "pdf" ? "Opening..." : "PDF"}</button>
     </div>
   );
@@ -1696,7 +1697,7 @@ function DebugView({ result, tab, onOpenCitation }: { result: AskResult; tab: st
   if (tab === "stages") {
     return (
       <div className="stage-stack">
-        <RetrievalUsagePanel result={result} />
+        <RetrievalUsagePanel result={result} defaultOpen />
         <Stage title="Grouped hits" hits={result.retrieval.grouped_hits} />
         <Stage title="Reranked cards" hits={result.retrieval.hits} />
         <Stage title="BM25 hits" hits={result.retrieval.bm25_hits} />
@@ -1707,13 +1708,13 @@ function DebugView({ result, tab, onOpenCitation }: { result: AskResult; tab: st
   return <EvidenceByItem citations={result.citations} onOpenCitation={onOpenCitation} />;
 }
 
-function RetrievalUsagePanel({ result }: { result: AskResult }) {
+function RetrievalUsagePanel({ result, defaultOpen = false }: { result: AskResult; defaultOpen?: boolean }) {
   const embeddingUsage = result.retrieval?.retrieval_plan?.embedding_usage as TokenUsage | undefined;
   const rerankUsage = (result.rerank_raw_response?.usage || result.retrieval?.rerank_raw_response?.usage) as TokenUsage | undefined;
   const usages = [embeddingUsage, rerankUsage].filter(Boolean) as TokenUsage[];
   if (!usages.length) return null;
   return (
-    <details open className="stage">
+    <details open={defaultOpen} className="stage token-usage-panel">
       <summary>Token usage <span>{formatNumber(sumUsages(usages).total_tokens)}</span></summary>
       <div className="cost-stage-grid compact">
         {embeddingUsage && (
@@ -1873,18 +1874,18 @@ function ItemDetailView({ detail, selectedCardIndex }: { detail: ItemDetail; sel
         <div className="note-tail">
           <TermCloud title="Canonical terms" terms={note.canonical_terms || []} />
         </div>
+        {(detail.normalize_stage_runs?.length || detail.llm_usage_events?.length || detail.visual_enhanced_cost) && (
+          <NormalizeDiagnosticsPanel
+            stageRuns={detail.normalize_stage_runs || []}
+            usageEvents={detail.llm_usage_events || []}
+            visualCost={detail.visual_enhanced_cost}
+          />
+        )}
       </div>
       {detail.visual_enhanced_report && note.schema_version !== 3 && (
         <VisualEnhancedPanel
           report={detail.visual_enhanced_report}
           cost={detail.visual_enhanced_cost}
-        />
-      )}
-      {(detail.normalize_stage_runs?.length || detail.llm_usage_events?.length || detail.visual_enhanced_cost) && (
-        <NormalizeDiagnosticsPanel
-          stageRuns={detail.normalize_stage_runs || []}
-          usageEvents={detail.llm_usage_events || []}
-          visualCost={detail.visual_enhanced_cost}
         />
       )}
     </div>
@@ -1923,9 +1924,11 @@ function NormalizeDiagnosticsPanel({
   return (
     <details className="visual-source-notes visual-diagnostics-panel">
       <summary>Token usage</summary>
-      {!!stageRuns.length && <NormalizeStageRunSummary runs={stageRuns} />}
-      {!!usageEvents.length && <UsageEventSummary events={usageEvents} />}
-      {visualCost && <VisualCostSummary cost={visualCost} />}
+      <TokenUsageFlow
+        stageRuns={stageRuns}
+        usageEvents={usageEvents}
+        visualCost={visualCost}
+      />
     </details>
   );
 }
@@ -2070,58 +2073,152 @@ function VisualCostSummary({ cost }: { cost: VisualEnhancedCost }) {
   );
 }
 
-function NormalizeStageRunSummary({ runs }: { runs: NormalizeStageRun[] }) {
-  const succeeded = runs.filter((run) => run.status === "succeeded");
-  const total = sumUsages(succeeded.map((run) => run.usage_json || {}));
+type UsageFlowNode = {
+  id: string;
+  title: string;
+  subtitle?: string;
+  usage?: TokenUsage;
+  status?: string;
+};
+
+function TokenUsageFlow({
+  stageRuns,
+  usageEvents,
+  visualCost,
+}: {
+  stageRuns: NormalizeStageRun[];
+  usageEvents: Array<{ operation: string; model?: string; usage_json?: TokenUsage; created_at?: string }>;
+  visualCost: VisualEnhancedCost | null;
+}) {
+  const diagram = buildUsageDiagram(stageRuns, usageEvents, visualCost);
+  if (!diagram.nodes.length) return <p className="muted">No token usage recorded.</p>;
   return (
-    <div className="visual-cost-card">
-      <div className="cost-total">
-        <span>Normalize tokens</span>
-        <strong>{formatNumber(total.total_tokens)}</strong>
-        <small>
-          input {formatNumber(total.prompt_tokens)} · output {formatNumber(total.completion_tokens)}
-        </small>
-      </div>
-      <div className="cost-stage-grid">
-        {runs.slice(0, 12).map((run) => (
-          <div className={`cost-stage ${run.status}`} key={`${run.stage}-${run.updated_at || ""}`}>
-            <strong>{formatStageName(run.stage, run.metadata_json)}</strong>
-            <span>{run.model} · {run.status}</span>
-            <small>
-              {formatNumber(run.usage_json?.prompt_tokens)} in · {formatNumber(run.usage_json?.completion_tokens)} out
-            </small>
-            {run.error_text && <small>{run.error_text}</small>}
-          </div>
-        ))}
-      </div>
+    <div className="usage-diagram" aria-label="Token usage flow">
+      <UsageDiagramBox node={diagram.total} slot="total" />
+      {(diagram.stage2 || diagram.embedding) && (
+        <span className={`usage-connector slot-main ${diagram.embedding ? "has-embedding" : ""}`} aria-hidden="true" />
+      )}
+      {diagram.stage2 && <UsageDiagramBox node={diagram.stage2} slot="stage2" />}
+      {diagram.embedding && <UsageDiagramBox node={diagram.embedding} slot="embedding" />}
+      {diagram.stage2 && (diagram.text || diagram.vision) && (
+        <span
+          className={`usage-connector slot-inputs ${diagram.vision ? "has-vision" : ""} ${diagram.text ? "has-text" : ""}`}
+          aria-hidden="true"
+        />
+      )}
+      {diagram.vision && <UsageDiagramBox node={diagram.vision} slot="vision" />}
+      {diagram.frameSelection && <UsageDiagramBox node={diagram.frameSelection} slot="frame" />}
+      {diagram.text && <UsageDiagramBox node={diagram.text} slot="text" />}
+      {diagram.vision && diagram.frameSelection && <span className="usage-connector slot-frame" aria-hidden="true" />}
+      {!!diagram.extras.length && (
+        <div className="usage-diagram-extras">
+          {diagram.extras.map((node) => <UsageDiagramBox key={node.id} node={node} />)}
+        </div>
+      )}
     </div>
   );
 }
 
-function UsageEventSummary({ events }: { events: Array<{ operation: string; model?: string; usage_json?: TokenUsage; created_at?: string }> }) {
-  const total = sumUsages(events.map((event) => event.usage_json || {}));
+function UsageDiagramBox({ node, slot }: { node: UsageFlowNode; slot?: string }) {
   return (
-    <div className="visual-cost-card">
-      <div className="cost-total">
-        <span>Embedding tokens</span>
-        <strong>{formatNumber(total.total_tokens)}</strong>
-        <small>
-          input {formatNumber(total.prompt_tokens)} · output {formatNumber(total.completion_tokens)}
-        </small>
-      </div>
-      <div className="cost-stage-grid">
-        {events.slice(0, 8).map((event, index) => (
-          <div className="cost-stage" key={`${event.operation}-${event.created_at || index}`}>
-            <strong>{formatOperationName(event.operation)}</strong>
-            <span>{event.model || "-"}</span>
-            <small>
-              {formatNumber(event.usage_json?.prompt_tokens)} in · {formatNumber(event.usage_json?.completion_tokens)} out
-            </small>
-          </div>
-        ))}
-      </div>
+    <div className={`usage-diagram-box ${node.status || ""} ${slot ? `slot-${slot}` : ""}`}>
+      <strong>{node.title}</strong>
+      {node.subtitle && <span>{node.subtitle}</span>}
+      <small>{formatUsageInOut(node.usage)}</small>
     </div>
   );
+}
+
+function buildUsageDiagram(
+  stageRuns: NormalizeStageRun[],
+  usageEvents: Array<{ operation: string; model?: string; usage_json?: TokenUsage; created_at?: string }>,
+  visualCost: VisualEnhancedCost | null,
+): {
+  nodes: UsageFlowNode[];
+  total: UsageFlowNode;
+  embedding: UsageFlowNode | null;
+  stage2: UsageFlowNode | null;
+  text: UsageFlowNode | null;
+  vision: UsageFlowNode | null;
+  frameSelection: UsageFlowNode | null;
+  extras: UsageFlowNode[];
+} {
+  const embeddingEvents = usageEvents.filter((event) => event.operation.startsWith("embedding"));
+  const stage1Runs = stageRuns.filter((run) => run.stage === "stage1_text");
+  const stage2Runs = stageRuns.filter((run) => run.stage === "stage2_merge" || run.stage === "visual_enhanced_merge");
+  const otherRuns = stageRuns.filter((run) => !["stage1_text", "stage2_merge", "visual_enhanced_merge"].includes(run.stage));
+  const visualStages = buildVisualCostStages(visualCost || {});
+  const frameSelectionStages = visualStages.filter((stage) => stage.stage.includes("selection") || stage.stage.includes("select"));
+  const visionStages = visualStages.filter((stage) => !frameSelectionStages.includes(stage));
+  const embedding = embeddingEvents.length ? {
+    id: "embedding",
+    title: "Embedding",
+    subtitle: summarizeModels(embeddingEvents.map((event) => event.model)),
+    usage: sumUsages(embeddingEvents.map((event) => event.usage_json || {})),
+  } : null;
+  const text = stage1Runs.length ? buildStageGroupNode("stage1_text", "Text extraction", stage1Runs) : null;
+  const stage2 = stage2Runs.length ? buildStageGroupNode("stage2_merge", "Stage2 merge", stage2Runs) : null;
+  const vision = visionStages.length ? {
+    id: "vision",
+    title: "Vision extraction",
+    subtitle: summarizeModels(visionStages.map((stage) => stage.model)) || "no selected frames",
+    usage: sumUsages(visionStages.map((stage) => stage.usage || {})),
+  } : null;
+  const frameSelection = frameSelectionStages.length ? {
+    id: "frame-selection",
+    title: "Frame selection",
+    subtitle: summarizeModels(frameSelectionStages.map((stage) => stage.model)),
+    usage: sumUsages(frameSelectionStages.map((stage) => stage.usage || {})),
+  } : null;
+  const extras = otherRuns.map((run, index) => ({
+    id: `stage-other-${index}`,
+    title: formatStageName(run.stage, run.metadata_json),
+    subtitle: `${run.model || "-"} · ${run.status}`,
+    usage: run.usage_json,
+    status: run.status,
+  }));
+  const total = {
+    id: "total",
+    title: "Total",
+    subtitle: "recorded usage",
+    usage: sumUsages([
+      ...stageRuns.map((run) => run.usage_json || {}),
+      ...usageEvents.map((event) => event.usage_json || {}),
+      ...visualStages.map((stage) => stage.usage || {}),
+    ]),
+  };
+  const nodes = [embedding, stage2, text, vision, frameSelection, ...extras].filter(Boolean) as UsageFlowNode[];
+  return { nodes, total, embedding, stage2, text, vision, frameSelection, extras };
+}
+
+function buildStageGroupNode(stage: string, title: string, runs: NormalizeStageRun[]): UsageFlowNode {
+  return {
+    id: stage,
+    title,
+    subtitle: runs.length > 1
+      ? `${summarizeModels(runs.map((run) => run.model))} · ${runs.length} chunks`
+      : summarizeModels(runs.map((run) => run.model)),
+    usage: sumUsages(runs.map((run) => run.usage_json || {})),
+    status: summarizeStatus(runs),
+  };
+}
+
+function formatUsageInOut(usage?: TokenUsage) {
+  return `${formatNumber(usage?.prompt_tokens)} in · ${formatNumber(usage?.completion_tokens)} out`;
+}
+
+function summarizeModels(models: Array<string | undefined>) {
+  const values = Array.from(new Set(models.filter(Boolean).map(String)));
+  if (!values.length) return "";
+  if (values.length === 1) return values[0];
+  return `${values[0]} +${values.length - 1}`;
+}
+
+function summarizeStatus(runs: NormalizeStageRun[]) {
+  if (runs.some((run) => run.status === "failed")) return "failed";
+  if (runs.some((run) => run.status === "submitted" || run.status === "running")) return "running";
+  if (runs.every((run) => run.status === "succeeded")) return "succeeded";
+  return "";
 }
 
 function TopicCardView({ card, index, selected, refCallback }: { card: TopicCard; index: number; selected: boolean; refCallback: (element: HTMLElement | null) => void }) {

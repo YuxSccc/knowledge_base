@@ -1072,6 +1072,198 @@ textarea::placeholder {
   color: var(--muted);
   font-weight: 850;
 }
+.usage-diagram {
+  --usage-w-total: 140px;
+  --usage-w-mid: 160px;
+  --usage-w-wide: 180px;
+  --usage-w-frame: 166px;
+  --usage-connector: 34px;
+  --usage-gap-y: 14px;
+  --usage-line: color-mix(in srgb, var(--muted), transparent 34%);
+  position: relative;
+  display: grid;
+  grid-template-columns:
+    var(--usage-w-total)
+    var(--usage-connector)
+    var(--usage-w-mid)
+    var(--usage-connector)
+    var(--usage-w-wide)
+    var(--usage-connector)
+    var(--usage-w-frame);
+  grid-template-rows: 72px 72px 72px;
+  grid-template-areas:
+    ". . . inputs vision frame-line frame"
+    "total main stage2 inputs . . ."
+    ". embed-line embedding inputs text . .";
+  column-gap: 12px;
+  row-gap: var(--usage-gap-y);
+  width: max-content;
+  max-width: 100%;
+  margin: 12px 0 18px;
+  overflow-x: auto;
+  padding: 8px 10px 10px;
+}
+.usage-diagram-box {
+  position: relative;
+  z-index: 1;
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  background:
+    radial-gradient(circle at 0 0, rgba(63, 111, 92, .08), transparent 34%),
+    rgba(255, 255, 255, .58);
+  padding: 10px 12px;
+  display: grid;
+  align-content: start;
+  gap: 3px;
+  min-height: 50px;
+  box-shadow: 0 8px 18px rgba(38, 48, 43, .045);
+}
+.usage-diagram-box.slot-total {
+  grid-area: total;
+  align-self: center;
+  background:
+    radial-gradient(circle at 0 0, rgba(169, 87, 42, .12), transparent 36%),
+    rgba(255, 255, 255, .62);
+}
+.usage-diagram-box.slot-stage2 { grid-area: stage2; align-self: center; }
+.usage-diagram-box.slot-embedding { grid-area: embedding; align-self: center; }
+.usage-diagram-box.slot-vision { grid-area: vision; align-self: center; }
+.usage-diagram-box.slot-frame { grid-area: frame; align-self: center; }
+.usage-diagram-box.slot-text { grid-area: text; align-self: center; }
+.usage-connector {
+  position: relative;
+  z-index: 0;
+  display: block;
+  min-width: 24px;
+  min-height: 24px;
+  pointer-events: none;
+}
+.usage-connector::before,
+.usage-connector::after {
+  content: "";
+  position: absolute;
+  background: var(--usage-line);
+}
+.usage-connector.slot-main {
+  grid-area: main;
+  align-self: center;
+  height: 100%;
+}
+.usage-connector.slot-main::before {
+  left: -2px;
+  right: -2px;
+  top: 50%;
+  height: 2px;
+  transform: translateY(-50%);
+}
+.usage-connector.slot-main.has-embedding::after {
+  right: -2px;
+  top: 50%;
+  width: 2px;
+  height: calc(100% + var(--usage-gap-y));
+}
+.usage-connector.slot-main + .usage-diagram-box.slot-stage2::before {
+  content: "";
+  position: absolute;
+  left: -14px;
+  top: 50%;
+  width: 14px;
+  height: 2px;
+  background: var(--usage-line);
+  transform: translateY(-50%);
+}
+.usage-connector.slot-frame {
+  grid-area: frame-line;
+  align-self: center;
+}
+.usage-connector.slot-frame::before {
+  left: -2px;
+  right: -2px;
+  top: 50%;
+  height: 2px;
+  transform: translateY(-50%);
+}
+.usage-connector.slot-inputs {
+  grid-area: inputs;
+  align-self: stretch;
+}
+.usage-connector.slot-inputs.has-vision.has-text::before {
+  left: 50%;
+  top: calc(36px + var(--usage-gap-y) / 2);
+  width: 2px;
+  height: calc(144px + var(--usage-gap-y));
+  transform: translateX(-50%);
+}
+.usage-connector.slot-inputs::after {
+  left: -2px;
+  right: -2px;
+  top: calc(108px + var(--usage-gap-y));
+  height: 2px;
+  transform: translateY(-50%);
+}
+.usage-connector.slot-inputs.has-vision.has-text::after {
+  box-shadow:
+    0 calc(-72px - var(--usage-gap-y)) 0 var(--usage-line),
+    0 calc(72px + var(--usage-gap-y)) 0 var(--usage-line);
+}
+.usage-connector.slot-inputs.has-vision:not(.has-text)::after {
+  top: calc(36px + var(--usage-gap-y) / 2);
+}
+.usage-connector.slot-inputs.has-text:not(.has-vision)::after {
+  top: calc(180px + var(--usage-gap-y) * 1.5);
+}
+.usage-connector.slot-main ~ .usage-diagram-box.slot-embedding::before {
+  content: "";
+  position: absolute;
+  left: -14px;
+  top: 50%;
+  width: 14px;
+  height: 2px;
+  background: var(--usage-line);
+  transform: translateY(-50%);
+}
+:root[data-theme="dark"] .usage-diagram-box {
+  background:
+    radial-gradient(circle at 0 0, rgba(143, 180, 222, .09), transparent 34%),
+    rgba(255, 255, 255, .045);
+}
+.usage-diagram-box strong {
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.25;
+}
+.usage-diagram-box span {
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.usage-diagram-box small {
+  color: var(--clay);
+  font-size: 11px;
+  font-weight: 850;
+}
+.usage-diagram-box.failed {
+  border-color: rgba(157, 52, 44, .36);
+  background: rgba(157, 52, 44, .08);
+}
+.usage-diagram-box.running,
+.usage-diagram-box.submitted {
+  border-color: rgba(45, 95, 154, .32);
+  background: rgba(45, 95, 154, .08);
+}
+.usage-diagram-box.succeeded {
+  border-color: rgba(63, 111, 92, .24);
+}
+.usage-diagram-extras {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 2px;
+}
 
 .library-workspace, .library-index-workspace, .library-detail-workspace {
   display: grid;
