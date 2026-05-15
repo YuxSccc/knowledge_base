@@ -105,6 +105,7 @@ def build_stage2_prompt(
 - topic card 的 Summary 是索引、embedding、rerank、ask answer 的主内容，控制在 100-220 个中文字符左右，必须信息密度高。
 - Details 是用户点开 evidence 后阅读的细节，可以比 Summary 详细，但必须可追溯到输入。
 - Tables 只放正规研报里也能成立的表格：同类项目、同单位或同一维度对比、通常 3 行以上。不要把零散事实硬塞进表格。
+- 不要为广告、赞助、课程/社群/产品推广、抽奖福利、引流话术、纯个人生活闲聊、寒暄或直播运营信息创建 Topic Card；除非它们直接改变投研判断、组合计划、风险或数据解释，否则完全忽略。
 - Types 字段只能从允许枚举中选择，不能新增自创标签；策略更新/调仓/组合计划应归入 overview、viewpoint、prediction、watch 或 risk。
 - 中文资料的 Canonical Title 和每个 Topic 必须用中文概括；英文只用于专有名词、代码、英文缩写、证券简称或原文固定栏目名。
 - Canonical Terms 必须是稳定、简洁的规范词，可以是中文、英文、缩写或原文常用表达。

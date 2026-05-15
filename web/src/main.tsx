@@ -2266,8 +2266,18 @@ function buildUsageDiagram(
   const embeddingEvents = usageEvents.filter((event) => event.operation.startsWith("embedding"));
   const stage1Runs = stageRuns.filter((run) => run.stage === "stage1_text");
   const stage2Runs = stageRuns.filter((run) => run.stage === "stage2_merge" || run.stage === "visual_enhanced_merge");
-  const otherRuns = stageRuns.filter((run) => !["stage1_text", "stage2_merge", "visual_enhanced_merge"].includes(run.stage));
-  const visualStages = buildVisualCostStages(visualCost || {});
+  const visualRunStages = stageRuns.filter((run) => isVisualUsageStage(run.stage));
+  const otherRuns = stageRuns.filter((run) => {
+    if (["stage1_text", "stage2_merge", "visual_enhanced_merge"].includes(run.stage)) return false;
+    return !isVisualUsageStage(run.stage);
+  });
+  const visualCostStages = buildVisualCostStages(visualCost || {});
+  const visualStages = visualCostStages.length ? visualCostStages : visualRunStages.map((run) => ({
+    stage: run.stage,
+    model: run.model,
+    usage: run.usage_json,
+    status: run.status,
+  }));
   const frameSelectionStages = visualStages.filter((stage) => stage.stage.includes("selection") || stage.stage.includes("select"));
   const visionStages = visualStages.filter((stage) => !frameSelectionStages.includes(stage));
   const embedding = embeddingEvents.length ? {
@@ -2302,13 +2312,19 @@ function buildUsageDiagram(
     title: "Total",
     subtitle: "recorded usage",
     usage: sumUsages([
-      ...stageRuns.map((run) => run.usage_json || {}),
+      ...stageRuns
+        .filter((run) => !(visualCostStages.length && isVisualUsageStage(run.stage)))
+        .map((run) => run.usage_json || {}),
       ...usageEvents.map((event) => event.usage_json || {}),
-      ...visualStages.map((stage) => stage.usage || {}),
+      ...(visualCostStages.length ? visualCostStages.map((stage) => stage.usage || {}) : []),
     ]),
   };
   const nodes = [embedding, stage2, text, vision, frameSelection, ...extras].filter(Boolean) as UsageFlowNode[];
   return { nodes, total, embedding, stage2, text, vision, frameSelection, extras };
+}
+
+function isVisualUsageStage(stage: string) {
+  return stage.includes("visual") || stage.includes("vision") || stage.includes("frame_selection") || stage.includes("frame-select");
 }
 
 function buildStageGroupNode(stage: string, title: string, runs: NormalizeStageRun[]): UsageFlowNode {

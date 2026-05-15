@@ -293,6 +293,19 @@ class NormalizeBatchTests(unittest.TestCase):
         self.assertNotIn('"If...Then"', prompt_text)
         self.assertEqual(prompt_meta["chunk_chars"], len(_sanitize_source_text_for_prompt(raw_source)))
 
+    def test_stage2_prompt_excludes_ads_and_personal_chatter_cards(self) -> None:
+        item = self._create_item("item_stage2_prompt_rules")
+        prompt_text, prompt_meta = self.service._build_stage2_prompt(
+            item=item,
+            stage1_notes=[{"chunk_index": 1, "content": "# Stage1 Chunk Note\n\n## Chunk Summary\n包含投研内容和广告。"}],
+            visual_state={"status": "skipped_no_video", "content": ""},
+        )
+
+        self.assertIn("不要为广告", prompt_text)
+        self.assertIn("纯个人生活闲聊", prompt_text)
+        self.assertIn("除非它们直接改变投研判断", prompt_text)
+        self.assertEqual(prompt_meta["prompt_source"], "normalize_v3_stage2_merge")
+
     def test_sync_normalize_writes_model_note_and_v3_structured_note(self) -> None:
         item = self._create_item("item_sync_v2")
         response_payload = {"choices": [{"message": {"content": MODEL_MARKDOWN}}], "usage": {"total_tokens": 10}}
