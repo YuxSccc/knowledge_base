@@ -27,13 +27,33 @@ Visual source notes, frame IDs, image paths, token usage, and cost estimates are
 
 ## Batch Behavior
 
-Batch mode uses Batch File only.
+Normalize has two text backends:
+
+- `openai_compatible`: default. Sync mode uses OpenAI-compatible chat completions; batch mode uses Batch File.
+- `codex_subagent`: stage1 text and stage2 merge use local Codex exec calls. Video visual selection/recognition still uses the visual LLM settings.
+
+Relevant settings:
+
+```bash
+export KB_NORMALIZE_BACKEND="openai_compatible"   # or codex_subagent
+export KB_CODEX_BIN="codex"
+export KB_CODEX_MODEL="gpt-5.5"
+export KB_CODEX_REASONING_EFFORT="high"
+export KB_CODEX_WORKERS="1"
+```
+
+OpenAI-compatible batch mode uses Batch File only.
 
 - `stage1_text`, `visual_select`, `visual_recognize`, and `stage2_merge` use separate manifests.
 - Different stages and models are not mixed in one manifest.
 - Each `normalize --batch` run collects completed batches, advances ready items, submits new stage batches, then exits without polling.
 - Video visual LLM work is batchable too: pending visual batches are skipped, completed visual outputs are written back under `extracted/visual/`.
 - Stage2 is submitted only when all stage1 chunk notes exist and visual notes have completed or been skipped for non-video items.
+
+Codex batch mode is a local queue. It uses isolated Codex exec calls per item
+and writes the same `normalize_stage_runs`/`normalized_notes` records as the
+remote backend. It does not create DashScope/OpenAI batch manifests and does not
+auto-index the new note; run `./kb index` after reviewing generated output.
 
 ## Visual Extraction Defaults
 

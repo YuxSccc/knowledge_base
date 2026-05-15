@@ -33,6 +33,7 @@ from .normalization.artifacts import (
     write_stage1_manifest,
 )
 from .normalization.batch_store import NormalizeBatchStore
+from .normalization.backends import StageRunner, build_stage_runner, stage_result_to_raw_payload
 from .storage import item_paths, stable_id, write_json
 from .utils import utc_now_iso
 from .visual_extraction import VideoVisualExtractionService, VISUAL_RECOGNIZE_STAGE, VISUAL_SELECT_STAGE
@@ -52,6 +53,13 @@ class NormalizationService:
         self.visual = VideoVisualExtractionService(root=root, paths=paths, settings=settings, db=db)
         self.llm_client = OpenAICompatibleLLMClient(settings=settings)
         self.batch_store = NormalizeBatchStore(paths)
+        self.stage_runner: StageRunner = build_stage_runner(
+            root=root,
+            paths=paths,
+            settings=settings,
+            chat_completion=lambda prompt_text, model: self._chat_completion(prompt_text, model=model),
+            message_content=self._message_content,
+        )
 
     def normalize_items(self, items: list[dict[str, Any]], *, use_batch: bool = False) -> list[dict[str, Any]]:
         self._validate_config()
@@ -62,6 +70,14 @@ class NormalizationService:
             if row.get("item_id") and row.get("status") in {"normalized", "recovered"}
         }
         pending = self._pending_item_stages()
+
+        if use_batch and self.settings.normalize_backend == "codex_subagent":
+            return self._normalize_items_codex_queue(
+                items,
+                results=results,
+                updated_final_item_ids=updated_final_item_ids,
+                pending=pending,
+            )
 
         stage1_requests: list[dict[str, Any]] = []
         visual_select_requests: list[dict[str, Any]] = []
@@ -113,7 +129,7 @@ class NormalizationService:
                     )
                 except Exception as exc:  # noqa: BLE001
                     logger.exception("normalize failed item_id=%s", item_id)
-                    self._mark_item_failed(item_id, str(exc), provider="openai_compatible_chat")
+                    self._mark_item_failed(item_id, str(exc), provider=self._normalize_provider_name())
                     results.append({"item_id": item_id, "status": "failed", "error": str(exc)})
                 continue
 
@@ -224,6 +240,7 @@ class NormalizationService:
                     }
                 )
         if visual_select_requests:
+            self._validate_openai_compatible_config(context="submit visual frame selection batch")
             batch_id, _manifest = self._submit_batch_requests(
                 requests=visual_select_requests,
                 stage=VISUAL_SELECT_STAGE,
@@ -242,6 +259,7 @@ class NormalizationService:
                     }
                 )
         if visual_recognize_requests:
+            self._validate_openai_compatible_config(context="submit visual recognition batch")
             batch_id, _manifest = self._submit_batch_requests(
                 requests=visual_recognize_requests,
                 stage=VISUAL_RECOGNIZE_STAGE,
@@ -261,11 +279,145 @@ class NormalizationService:
                 )
         return results
 
+    def _normalize_items_codex_queue(
+        self,
+        items: list[dict[str, Any]],
+        *,
+        results: list[dict[str, Any]],
+        updated_final_item_ids: set[str],
+        pending: dict[str, dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        # Keep the first production integration conservative: each item uses an
+        # isolated Codex exec and DB writes stay on the main thread. The
+        # scripts remain available for ad-hoc parallel full-library runs.
+        visual_select_requests: list[dict[str, Any]] = []
+        visual_recognize_requests: list[dict[str, Any]] = []
+        for item in items:
+            item_id = str(item["item_id"])
+            if item_id in updated_final_item_ids:
+                continue
+            existing = self.db.get_normalized_note(item_id)
+            file_path = item_paths(self.paths, item_id).normalized_dir / "structured_note.json"
+            if (
+                existing
+                and existing.get("status") == "succeeded"
+                and file_path.exists()
+                and is_v3_structured_note(existing.get("note_json"))
+            ):
+                results.append({"item_id": item_id, "status": "skipped", "reason": "already_normalized_v3"})
+                continue
+            recovered = self._recover_local_note_if_present(item_id, existing=existing)
+            if recovered is not None:
+                if item_id in pending:
+                    self._remove_items_from_pending_manifests([item_id])
+                results.append(
+                    {
+                        "item_id": item_id,
+                        "status": "recovered",
+                        "reason": "existing_local_v3_note",
+                        "provider": recovered["provider"],
+                        "model": recovered["model_name"],
+                    }
+                )
+                continue
+            try:
+                if item_id in pending:
+                    self._remove_items_from_pending_manifests([item_id])
+                stage1_state = self._stage1_state(item)
+                if not stage1_state["ready"]:
+                    self._run_stage1_sync(item)
+                visual_state = self._visual_batch_state(item)
+                if not visual_state["ready"]:
+                    requests = list(visual_state.get("requests") or [])
+                    if visual_state.get("stage") == VISUAL_SELECT_STAGE:
+                        visual_select_requests.extend(requests)
+                    elif visual_state.get("stage") == VISUAL_RECOGNIZE_STAGE:
+                        visual_recognize_requests.extend(requests)
+                    if requests:
+                        continue
+                    results.append(
+                        {
+                            "item_id": item_id,
+                            "status": "blocked",
+                            "stage": visual_state.get("stage") or "visual",
+                            "reason": visual_state.get("status"),
+                            "queue": "codex_subagent",
+                        }
+                    )
+                    continue
+                note = self._run_stage2_sync(
+                    item,
+                    stage1_notes=self._read_stage1_notes(item_id),
+                    visual_state=visual_state,
+                )
+                results.append(
+                    {
+                        "item_id": item_id,
+                        "status": "normalized",
+                        "provider": note["provider"],
+                        "model": note["model_name"],
+                        "schema_version": 3,
+                        "queue": "codex_subagent",
+                        "workers": self.settings.codex_workers,
+                    }
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("codex normalize queue failed item_id=%s", item_id)
+                self._mark_item_failed(item_id, str(exc), provider="codex_subagent")
+                results.append({"item_id": item_id, "status": "failed", "error": str(exc), "queue": "codex_subagent"})
+        if visual_select_requests:
+            batch_id, _manifest = self._submit_batch_requests(
+                requests=visual_select_requests,
+                stage=VISUAL_SELECT_STAGE,
+                model=self.settings.visual_frame_selection_model,
+            )
+            for item_id in sorted({str(request["item_id"]) for request in visual_select_requests}):
+                results.append(
+                    {
+                        "item_id": item_id,
+                        "status": "submitted",
+                        "stage": VISUAL_SELECT_STAGE,
+                        "batch_id": batch_id,
+                        "model": self.settings.visual_frame_selection_model,
+                        "provider": "dashscope_batch_file",
+                    }
+                )
+        if visual_recognize_requests:
+            batch_id, _manifest = self._submit_batch_requests(
+                requests=visual_recognize_requests,
+                stage=VISUAL_RECOGNIZE_STAGE,
+                model=self.settings.visual_vision_model,
+            )
+            for item_id in sorted({str(request["item_id"]) for request in visual_recognize_requests}):
+                results.append(
+                    {
+                        "item_id": item_id,
+                        "status": "submitted",
+                        "stage": VISUAL_RECOGNIZE_STAGE,
+                        "batch_id": batch_id,
+                        "model": self.settings.visual_vision_model,
+                        "provider": "dashscope_batch_file",
+                    }
+                )
+        return results
+
     def collect_batch_updates(self) -> list[dict[str, Any]]:
+        if self.settings.normalize_backend == "codex_subagent":
+            if not self.batch_store.pending_manifest_paths():
+                return []
+            self._validate_openai_compatible_config(
+                context="collect pending visual/openai-compatible batch results"
+            )
+            return self._collect_batch_updates()
         self._validate_config()
         return self._collect_batch_updates()
 
     def _normalize_item_sync(self, item: dict[str, Any]) -> dict[str, Any]:
+        stage1_notes = self._run_stage1_sync(item)
+        visual_state = self._ensure_visual_state(item)
+        return self._run_stage2_sync(item, stage1_notes=stage1_notes, visual_state=visual_state)
+
+    def _run_stage1_sync(self, item: dict[str, Any]) -> list[dict[str, Any]]:
         item_id = str(item["item_id"])
         input_path = self._normalize_input_path(item_id)
         source_text = _sanitize_source_text_for_prompt(input_path.read_text(encoding="utf-8"))
@@ -291,20 +443,25 @@ class NormalizationService:
                 prompt_meta["prompt_chars"],
                 prompt_meta["prompt_sha256"],
             )
-            response_payload = self._chat_completion(prompt_text, model=self.settings.llm_model)
-            content = self._message_content(response_payload)
             output_path = self._stage1_chunk_path(item_id, index)
+            stage_result = self.stage_runner.run_stage1(
+                item_id=item_id,
+                prompt_text=prompt_text,
+                prompt_meta=prompt_meta,
+                output_path=output_path,
+            )
+            content = stage_result.content
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_text(content.strip() + "\n", encoding="utf-8")
             self._upsert_stage_run(
                 item_id=item_id,
                 stage=STAGE1_TEXT,
                 status="succeeded",
-                model=self.settings.llm_model,
+                model=stage_result.model_name,
                 input_hash=prompt_meta["prompt_sha256"],
                 output_path=output_path,
-                usage_json=response_payload.get("usage") or {},
-                metadata_json=prompt_meta,
+                usage_json=stage_result.usage_json,
+                metadata_json=stage_result.metadata_json,
             )
             stage1_notes.append({"chunk_index": index, "path": output_path, "content": content})
 
@@ -314,8 +471,7 @@ class NormalizationService:
             input_hash=_sha256_text(source_text),
             chunk_count=len(chunks),
         )
-        visual_state = self._ensure_visual_state(item)
-        return self._run_stage2_sync(item, stage1_notes=stage1_notes, visual_state=visual_state)
+        return stage1_notes
 
     def _run_stage2_sync(
         self,
@@ -337,52 +493,52 @@ class NormalizationService:
             prompt_meta["prompt_chars"],
             prompt_meta["prompt_sha256"],
         )
-        response_payload = self._chat_completion(prompt_text, model=self.settings.llm_model)
+        output_path = item_paths(self.paths, item_id).normalized_dir / "model_note.md"
+        stage_result = self.stage_runner.run_stage2(
+            item_id=item_id,
+            prompt_text=prompt_text,
+            prompt_meta=prompt_meta,
+            output_path=output_path,
+        )
         generated_at = utc_now_iso()
         try:
-            content = self._message_content(response_payload)
+            content = stage_result.content
             canonical = canonicalize_model_note(content, item=item, generated_at=generated_at)
             if not is_v3_structured_note(canonical):
                 raise ValueError("normalize stage2 did not produce schema_version 3")
         except Exception as exc:  # noqa: BLE001
             self._write_failed_raw_output(
                 item_id=item_id,
-                raw_payload={
-                    "provider": "openai_compatible_chat",
-                    "model": self.settings.llm_model,
-                    "generated_at": generated_at,
-                    "stage": STAGE2_MERGE,
-                    "request_metadata": prompt_meta,
-                    "response_payload": response_payload,
-                    "error": str(exc),
-                },
+                raw_payload=stage_result_to_raw_payload(
+                    result=stage_result,
+                    generated_at=generated_at,
+                    request_metadata=prompt_meta,
+                    error=str(exc),
+                ),
             )
             self._upsert_stage_run(
                 item_id=item_id,
                 stage=STAGE2_MERGE,
                 status="failed",
-                model=self.settings.llm_model,
+                model=stage_result.model_name,
                 input_hash=prompt_meta["prompt_sha256"],
                 output_path=None,
-                usage_json=response_payload.get("usage") or {},
-                metadata_json=prompt_meta,
+                usage_json=stage_result.usage_json,
+                metadata_json=stage_result.metadata_json,
                 error_text=str(exc),
             )
             raise
         note = self._persist_normalized_note(
             item_id=item_id,
             canonical=canonical,
-            raw_payload={
-                "provider": "openai_compatible_chat",
-                "model": self.settings.llm_model,
-                "generated_at": generated_at,
-                "stage": STAGE2_MERGE,
-                "request_metadata": prompt_meta,
-                "response_payload": response_payload,
-                "visual_state": self._public_visual_state(visual_state),
-            },
-            provider="openai_compatible_chat",
-            model_name=self.settings.llm_model,
+            raw_payload=stage_result_to_raw_payload(
+                result=stage_result,
+                generated_at=generated_at,
+                request_metadata=prompt_meta,
+                visual_state=self._public_visual_state(visual_state),
+            ),
+            provider=stage_result.provider,
+            model_name=stage_result.model_name,
             generated_at=generated_at,
             model_note_text=content,
         )
@@ -390,11 +546,11 @@ class NormalizationService:
             item_id=item_id,
             stage=STAGE2_MERGE,
             status="succeeded",
-            model=self.settings.llm_model,
+            model=stage_result.model_name,
             input_hash=prompt_meta["prompt_sha256"],
-            output_path=item_paths(self.paths, item_id).normalized_dir / "model_note.md",
-            usage_json=response_payload.get("usage") or {},
-            metadata_json=prompt_meta,
+            output_path=output_path,
+            usage_json=stage_result.usage_json,
+            metadata_json=stage_result.metadata_json,
         )
         return note
 
@@ -923,6 +1079,7 @@ class NormalizationService:
             "error_text": None,
         }
         self.db.upsert_normalized_note(note)
+        self.db.delete_item_index_status(item_id)
         return note
 
     def _write_failed_raw_output(self, *, item_id: str, raw_payload: dict[str, Any]) -> None:
@@ -1268,10 +1425,19 @@ class NormalizationService:
         return self.batch_store.completed_manifest_path(name)
 
     def _validate_config(self) -> None:
+        if self.settings.normalize_backend not in {"openai_compatible", "codex_subagent"}:
+            raise RuntimeError(
+                "KB_NORMALIZE_BACKEND must be one of: openai_compatible, codex_subagent"
+            )
+        if self.settings.normalize_backend == "codex_subagent":
+            return
+        self._validate_openai_compatible_config(context="kb normalize")
+
+    def _validate_openai_compatible_config(self, *, context: str) -> None:
         if not self.settings.llm_base_url:
-            raise RuntimeError("KB_LLM_BASE_URL is required for kb normalize")
+            raise RuntimeError(f"KB_LLM_BASE_URL is required for {context}")
         if not self.settings.llm_api_key:
-            raise RuntimeError("KB_LLM_API_KEY is required for kb normalize")
+            raise RuntimeError(f"KB_LLM_API_KEY is required for {context}")
         parsed = urlparse(self.settings.llm_base_url)
         host = parsed.netloc.lower()
         path = parsed.path
@@ -1281,6 +1447,11 @@ class NormalizationService:
                 "for example: https://dashscope.aliyuncs.com/compatible-mode/v1. "
                 "Do not use apiHost or an internal *.maas.aliyuncs.com endpoint."
             )
+
+    def _normalize_provider_name(self) -> str:
+        if self.settings.normalize_backend == "codex_subagent":
+            return "codex_subagent"
+        return "openai_compatible_chat"
 
     def _log_batch_payload(self, phase: str, batch_id: str, batch_payload: dict[str, Any]) -> None:
         logger.info(

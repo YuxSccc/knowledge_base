@@ -1130,97 +1130,21 @@ textarea::placeholder {
 .usage-diagram-box.slot-vision { grid-area: vision; align-self: center; }
 .usage-diagram-box.slot-frame { grid-area: frame; align-self: center; }
 .usage-diagram-box.slot-text { grid-area: text; align-self: center; }
-.usage-connector {
-  position: relative;
+.usage-diagram-lines {
+  position: absolute;
+  inset: 8px 10px 10px;
   z-index: 0;
-  display: block;
-  min-width: 24px;
-  min-height: 24px;
+  width: calc(100% - 20px);
+  height: calc(100% - 18px);
+  min-width: 820px;
   pointer-events: none;
 }
-.usage-connector::before,
-.usage-connector::after {
-  content: "";
-  position: absolute;
-  background: var(--usage-line);
-}
-.usage-connector.slot-main {
-  grid-area: main;
-  align-self: center;
-  height: 100%;
-}
-.usage-connector.slot-main::before {
-  left: -2px;
-  right: -2px;
-  top: 50%;
-  height: 2px;
-  transform: translateY(-50%);
-}
-.usage-connector.slot-main.has-embedding::after {
-  right: -2px;
-  top: 50%;
-  width: 2px;
-  height: calc(100% + var(--usage-gap-y));
-}
-.usage-connector.slot-main + .usage-diagram-box.slot-stage2::before {
-  content: "";
-  position: absolute;
-  left: -14px;
-  top: 50%;
-  width: 14px;
-  height: 2px;
-  background: var(--usage-line);
-  transform: translateY(-50%);
-}
-.usage-connector.slot-frame {
-  grid-area: frame-line;
-  align-self: center;
-}
-.usage-connector.slot-frame::before {
-  left: -2px;
-  right: -2px;
-  top: 50%;
-  height: 2px;
-  transform: translateY(-50%);
-}
-.usage-connector.slot-inputs {
-  grid-area: inputs;
-  align-self: stretch;
-}
-.usage-connector.slot-inputs.has-vision.has-text::before {
-  left: 50%;
-  top: calc(36px + var(--usage-gap-y) / 2);
-  width: 2px;
-  height: calc(144px + var(--usage-gap-y));
-  transform: translateX(-50%);
-}
-.usage-connector.slot-inputs::after {
-  left: -2px;
-  right: -2px;
-  top: calc(108px + var(--usage-gap-y));
-  height: 2px;
-  transform: translateY(-50%);
-}
-.usage-connector.slot-inputs.has-vision.has-text::after {
-  box-shadow:
-    0 calc(-72px - var(--usage-gap-y)) 0 var(--usage-line),
-    0 calc(72px + var(--usage-gap-y)) 0 var(--usage-line);
-}
-.usage-connector.slot-inputs.has-vision:not(.has-text)::after {
-  top: calc(36px + var(--usage-gap-y) / 2);
-}
-.usage-connector.slot-inputs.has-text:not(.has-vision)::after {
-  top: calc(180px + var(--usage-gap-y) * 1.5);
-}
-.usage-connector.slot-main ~ .usage-diagram-box.slot-embedding::before {
-  content: "";
-  position: absolute;
-  left: -14px;
-  top: 50%;
-  width: 14px;
-  height: 2px;
-  background: var(--usage-line);
-  transform: translateY(-50%);
+.usage-diagram-lines path {
+  fill: none;
+  stroke: var(--usage-line);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 :root[data-theme="dark"] .usage-diagram-box {
   background:
@@ -1473,9 +1397,33 @@ textarea::placeholder {
   flex-wrap: wrap;
   gap: var(--space-2);
 }
-.auth-actions .primary,
-.auth-actions .secondary {
-  min-width: 82px;
+.auth-actions button {
+  min-width: 76px;
+  height: 38px;
+  min-height: 0;
+  padding: 0 13px;
+  border-radius: 14px;
+  font-size: 13px;
+  box-shadow: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.auth-actions .accent-action {
+  color: var(--clay);
+  border-color: rgba(169, 87, 42, .24);
+  background: rgba(169, 87, 42, .08);
+}
+.auth-actions .accent-action:hover {
+  background: rgba(169, 87, 42, .14);
+}
+:root[data-theme="dark"] .auth-actions .accent-action {
+  color: #efb188;
+  border-color: rgba(239, 177, 136, .22);
+  background: rgba(239, 177, 136, .08);
+}
+:root[data-theme="dark"] .auth-actions .accent-action:hover {
+  background: rgba(239, 177, 136, .13);
 }
 .auth-error {
   margin: 0;
@@ -1583,8 +1531,90 @@ textarea::placeholder {
   gap: 8px;
   align-items: center;
 }
-.token-entry .input {
+.token-entry .input,
+.token-entry .combo-input {
   width: 100%;
+}
+.combo-input {
+  position: relative;
+  display: block;
+  width: 100%;
+}
+.combo-input .input {
+  width: 100%;
+  padding-right: 46px;
+}
+.combo-trigger {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  color: var(--muted);
+  font-size: 15px;
+  font-weight: 900;
+  line-height: 1;
+  transition: background .14s, color .14s, transform .14s;
+}
+.combo-trigger:hover,
+.combo-trigger[aria-expanded="true"] {
+  background: rgba(169, 87, 42, .10);
+  color: var(--clay);
+}
+.combo-trigger[aria-expanded="true"] {
+  transform: translateY(-50%) rotate(180deg);
+}
+.combo-menu {
+  position: absolute;
+  z-index: 80;
+  left: 0;
+  right: 0;
+  top: calc(100% + 8px);
+  display: grid;
+  gap: 4px;
+  max-height: 260px;
+  overflow: auto;
+  padding: 7px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: rgba(255, 253, 248, .98);
+  box-shadow: 0 18px 42px rgba(55, 45, 34, .16);
+}
+.combo-menu button {
+  border: 0;
+  border-radius: 12px;
+  padding: 10px 12px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 850;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.combo-menu button:hover,
+.combo-menu button.active {
+  background: rgba(169, 87, 42, .12);
+  color: var(--clay);
+}
+:root[data-theme="dark"] .combo-trigger:hover,
+:root[data-theme="dark"] .combo-trigger[aria-expanded="true"] {
+  background: rgba(213, 141, 104, .12);
+  color: #efb188;
+}
+:root[data-theme="dark"] .combo-menu {
+  background: rgba(25, 29, 28, .98);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, .34);
+}
+:root[data-theme="dark"] .combo-menu button:hover,
+:root[data-theme="dark"] .combo-menu button.active {
+  background: rgba(239, 177, 136, .10);
+  color: #efb188;
 }
 .small-textarea {
   min-height: 130px;
@@ -1645,7 +1675,7 @@ textarea::placeholder {
   display: grid;
   grid-template-columns: minmax(150px, .36fr) minmax(0, 1fr);
   gap: var(--space-3);
-  align-items: center;
+  align-items: start;
 }
 .settings-fields {
   display: grid;
@@ -1669,6 +1699,9 @@ textarea::placeholder {
   color: var(--subtle);
   font-size: 11px;
 }
+.setting-control {
+  display: grid;
+}
 .masked-secret {
   grid-column: 2;
   color: var(--muted);
@@ -1684,8 +1717,8 @@ textarea::placeholder {
   background: rgba(255, 255, 255, .045);
   border-color: rgba(232, 222, 203, .12);
 }
-.setting-field .input {
-  grid-column: 2;
+.setting-field .input,
+.setting-field .combo-input {
   width: 100%;
 }
 .add-main-column { display: grid; gap: 18px; }

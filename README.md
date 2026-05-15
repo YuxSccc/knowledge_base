@@ -72,6 +72,14 @@
 pip install -e .
 ```
 
+安装 Web Console 依赖和浏览器运行时：
+
+```bash
+npm --prefix web ci
+npm --prefix web run browser:install
+npm --prefix web run browser:check
+```
+
 安装后可使用仓库内 `./kb`，也可以直接使用 console script：
 
 ```bash
@@ -304,11 +312,24 @@ Batch mode：
 ./kb normalize --collect-only
 ```
 
+默认 backend 是 `openai_compatible`，`--batch` 使用远程 Batch File。也可以切到本地 Codex backend，让 stage1 text / stage2 merge 通过本机 Codex 子进程执行：
+
+```bash
+export KB_NORMALIZE_BACKEND="codex_subagent"
+export KB_CODEX_BIN="codex"
+export KB_CODEX_MODEL="gpt-5.5"
+export KB_CODEX_REASONING_EFFORT="high"
+export KB_CODEX_WORKERS="1"
+./kb normalize --batch
+```
+
 Batch 行为：
 
-- 只在显式 `--batch` 时使用 batch file
+- 只在显式 `--batch` 时使用批处理语义
+- `openai_compatible` backend 使用远程 Batch File
+- `codex_subagent` backend 使用本地 Codex queue；第一版为保守串行执行，不创建远程 batch manifest
 - 每次执行会先收集已完成 batch 的结果
-- `--collect-only` 只收集已完成 batch 并回写结果，不提交新 batch；该模式不支持指定 target
+- `--collect-only` 只收集已完成 batch 并回写结果，不提交新 batch；该模式不支持指定 target。Codex backend 没有远程 pending batch，当前返回空状态
 - `stage1_text`、`visual_select`、`visual_recognize`、`stage2_merge` 使用独立 batch manifest，不混模型/阶段
 - 视频视觉阶段也走 batch：已有 pending 就跳过，完成后回写 `extracted/visual/`
 - stage2 只有在 text chunk notes 完成且 visual 完成或跳过后才会提交
@@ -541,6 +562,7 @@ export KB_ANSWER_TIMEOUT_SECONDS="180"
 ```bash
 cd web
 npm ci
+npm run browser:install
 npm run build
 cd ..
 ./kb web --host 127.0.0.1 --port 8000

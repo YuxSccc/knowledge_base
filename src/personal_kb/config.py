@@ -79,7 +79,12 @@ class Settings:
     answer_timeout_seconds: int = 180
     answer_max_items: int = 6
     answer_max_cards_per_item: int = 3
+    normalize_backend: str = "openai_compatible"
     normalize_chunk_chars: int = 48000
+    codex_bin: str = "codex"
+    codex_model: str = "gpt-5.5"
+    codex_reasoning_effort: str = "high"
+    codex_workers: int = 1
     visual_enabled: bool = True
     visual_scene_thresholds: tuple[float, ...] = (0.08, 0.12, 0.18)
     visual_max_frames_per_hour: int = 180
@@ -105,6 +110,11 @@ class Settings:
         ).strip().rstrip("/")
         embedding_api_key = values.get("KB_EMBEDDING_API_KEY", llm_api_key).strip()
         rerank_api_key = values.get("KB_RERANK_API_KEY", llm_api_key).strip()
+        normalize_backend = values.get("KB_NORMALIZE_BACKEND", "openai_compatible").strip()
+        if normalize_backend not in {"openai_compatible", "codex_subagent"}:
+            raise ValueError(
+                "KB_NORMALIZE_BACKEND must be one of: openai_compatible, codex_subagent"
+            )
         return cls(
             bbdown_path=Path(bbdown_path_value).expanduser().resolve() if bbdown_path_value else None,
             ffmpeg_path=values.get("KB_FFMPEG_PATH", "ffmpeg"),
@@ -159,7 +169,12 @@ class Settings:
             answer_timeout_seconds=int(values.get("KB_ANSWER_TIMEOUT_SECONDS", str(values.get("KB_LLM_TIMEOUT_SECONDS", "180")))),
             answer_max_items=int(values.get("KB_ANSWER_MAX_ITEMS", "6")),
             answer_max_cards_per_item=int(values.get("KB_ANSWER_MAX_CARDS_PER_ITEM", "3")),
+            normalize_backend=normalize_backend,
             normalize_chunk_chars=int(values.get("KB_NORMALIZE_CHUNK_CHARS", "48000")),
+            codex_bin=values.get("KB_CODEX_BIN", "codex").strip(),
+            codex_model=values.get("KB_CODEX_MODEL", "gpt-5.5").strip(),
+            codex_reasoning_effort=values.get("KB_CODEX_REASONING_EFFORT", "high").strip(),
+            codex_workers=max(1, int(values.get("KB_CODEX_WORKERS", "1"))),
             visual_enabled=values.get("KB_VISUAL_ENABLED", "1").lower() not in {"0", "false", "no"},
             visual_scene_thresholds=_parse_float_tuple(values.get("KB_VISUAL_SCENE_THRESHOLDS", "0.08,0.12,0.18")),
             visual_max_frames_per_hour=int(values.get("KB_VISUAL_MAX_FRAMES_PER_HOUR", "180")),

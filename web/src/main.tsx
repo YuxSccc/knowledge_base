@@ -33,6 +33,11 @@ const SETTING_SUGGESTIONS: Record<string, string[]> = {
   KB_LLM_MODEL: ["qwen3.5-plus", "qwen3.5-flash", "gpt-5.5", "gpt-5.4"],
   KB_LLM_TEMPERATURE: ["0", "0.1", "0.2"],
   KB_LLM_TIMEOUT_SECONDS: ["600", "900", "1200"],
+  KB_NORMALIZE_BACKEND: ["openai_compatible", "codex_subagent"],
+  KB_CODEX_BIN: ["codex"],
+  KB_CODEX_MODEL: ["gpt-5.5", "gpt-5.4"],
+  KB_CODEX_REASONING_EFFORT: ["medium", "high", "xhigh"],
+  KB_CODEX_WORKERS: ["1", "2", "3"],
   KB_EMBEDDING_BASE_URL: [
     "https://dashscope.aliyuncs.com/compatible-mode/v1",
     "https://api.openai.com/v1",
@@ -52,6 +57,16 @@ const SETTING_SUGGESTIONS: Record<string, string[]> = {
   KB_VISUAL_FRAME_SELECTION_MODEL: ["qwen3.5-flash"],
   KB_VISUAL_VISION_MODEL: ["qwen3.5-flash"],
 };
+
+const SETTINGS_GROUP_ORDER = [
+  "LLM",
+  "Normalize",
+  "Embedding",
+  "Rerank",
+  "Elasticsearch",
+  "ASR",
+  "Visual",
+];
 
 type ConfirmRequest = {
   title: string;
@@ -1001,22 +1016,20 @@ function SeriesPage({
             <input className="input" value={draft.name || ""} onChange={(event) => setDraft({ ...draft, name: event.target.value })} placeholder="WEEKLY WRAP" />
           </label>
           <label>Organization
-            <input
-              className="input"
-              list="series-organization-options"
+            <ComboInput
               value={draft.organization_name || ""}
-              onChange={(event) => setDraft({ ...draft, organization_name: event.target.value })}
+              onChange={(value) => setDraft({ ...draft, organization_name: value })}
+              suggestions={organizationCandidates}
               placeholder="可选组织名"
             />
-            <datalist id="series-organization-options">
-              {organizationCandidates.map((value) => <option value={value} key={value} />)}
-            </datalist>
           </label>
           <label>Enabled
-            <select className="input" value={draft.enabled === false ? "0" : "1"} onChange={(event) => setDraft({ ...draft, enabled: event.target.value === "1" })}>
-              <option value="1">Enabled</option>
-              <option value="0">Disabled</option>
-            </select>
+            <ComboInput
+              value={draft.enabled === false ? "Disabled" : "Enabled"}
+              onChange={(value) => setDraft({ ...draft, enabled: value !== "Disabled" })}
+              suggestions={["Enabled", "Disabled"]}
+              readOnly
+            />
           </label>
           <label className="wide">Search description
             <textarea className="modal-textarea" value={draft.query_description || draft.description || ""} onChange={(event) => setDraft({ ...draft, query_description: event.target.value, description: event.target.value })} />
@@ -1030,7 +1043,6 @@ function SeriesPage({
             candidates={creatorCandidates}
             onChange={(values) => setDraft({ ...draft, creators: values })}
             placeholder="输入或选择 creator"
-            listId="series-creators"
           />
           <TokenPicker
             label="Source types"
@@ -1038,7 +1050,6 @@ function SeriesPage({
             candidates={sourceTypeCandidates}
             onChange={(values) => setDraft({ ...draft, source_types: values })}
             placeholder="输入或选择 source type"
-            listId="series-source-types"
           />
         </div>
         <div className="management-actions">
@@ -1093,22 +1104,20 @@ function SeriesDialog(props: {
             <input className="input" value={draft.name || ""} onChange={(event) => props.setDraft({ ...draft, name: event.target.value })} placeholder="Weekly Report" />
           </label>
           <label>Organization
-            <input
-              className="input"
-              list="new-series-organization-options"
+            <ComboInput
               value={draft.organization_name || ""}
-              onChange={(event) => props.setDraft({ ...draft, organization_name: event.target.value })}
+              onChange={(value) => props.setDraft({ ...draft, organization_name: value })}
+              suggestions={props.organizationCandidates}
               placeholder="可选组织名"
             />
-            <datalist id="new-series-organization-options">
-              {props.organizationCandidates.map((value) => <option value={value} key={value} />)}
-            </datalist>
           </label>
           <label>Enabled
-            <select className="input" value={draft.enabled === false ? "0" : "1"} onChange={(event) => props.setDraft({ ...draft, enabled: event.target.value === "1" })}>
-              <option value="1">Enabled</option>
-              <option value="0">Disabled</option>
-            </select>
+            <ComboInput
+              value={draft.enabled === false ? "Disabled" : "Enabled"}
+              onChange={(value) => props.setDraft({ ...draft, enabled: value !== "Disabled" })}
+              suggestions={["Enabled", "Disabled"]}
+              readOnly
+            />
           </label>
           <label className="wide">Search description
             <textarea className="modal-textarea" value={draft.query_description || draft.description || ""} onChange={(event) => props.setDraft({ ...draft, query_description: event.target.value, description: event.target.value })} />
@@ -1122,7 +1131,6 @@ function SeriesDialog(props: {
             candidates={props.creatorCandidates}
             onChange={(values) => props.setDraft({ ...draft, creators: values })}
             placeholder="输入或选择 creator"
-            listId="new-series-creators"
           />
           <TokenPicker
             label="Source types"
@@ -1130,7 +1138,6 @@ function SeriesDialog(props: {
             candidates={props.sourceTypeCandidates}
             onChange={(values) => props.setDraft({ ...draft, source_types: values })}
             placeholder="输入或选择 source type"
-            listId="new-series-source-types"
           />
         </div>
         <div className="modal-actions padded">
@@ -1142,20 +1149,107 @@ function SeriesDialog(props: {
   );
 }
 
+function ComboInput({
+  value,
+  onChange,
+  suggestions,
+  placeholder = "",
+  type = "text",
+  readOnly = false,
+  onSelect,
+  onKeyDown,
+  onBlur,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  suggestions?: string[];
+  placeholder?: string;
+  type?: string;
+  readOnly?: boolean;
+  onSelect?: (value: string) => void;
+  onKeyDown?: (event: React.KeyboardEvent<HTMLInputElement>) => void;
+  onBlur?: (event: React.FocusEvent<HTMLInputElement>) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLSpanElement | null>(null);
+  const options = uniqueSorted(suggestions || []);
+  const hasSuggestions = options.length > 0;
+
+  useEffect(() => {
+    if (!open) return;
+    function closeOnOutsideClick(event: MouseEvent) {
+      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
+    }
+    window.addEventListener("mousedown", closeOnOutsideClick);
+    return () => window.removeEventListener("mousedown", closeOnOutsideClick);
+  }, [open]);
+
+  function choose(nextValue: string) {
+    onChange(nextValue);
+    onSelect?.(nextValue);
+    setOpen(false);
+  }
+
+  return (
+    <span ref={rootRef} className={`combo-input ${open ? "open" : ""}`}>
+      <input
+        className="input"
+        type={type}
+        value={value}
+        placeholder={placeholder}
+        readOnly={readOnly}
+        onChange={(event) => onChange(event.target.value)}
+        onFocus={() => undefined}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") setOpen(false);
+          onKeyDown?.(event);
+        }}
+        onBlur={onBlur}
+        autoComplete="off"
+      />
+      {hasSuggestions && (
+        <button
+          type="button"
+          className="combo-trigger"
+          aria-label="Open suggestions"
+          aria-expanded={open}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => setOpen(!open)}
+        >
+          ▾
+        </button>
+      )}
+      {open && hasSuggestions && (
+        <span className="combo-menu">
+          {options.map((option) => (
+            <button
+              type="button"
+              className={value === option ? "active" : ""}
+              key={option}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => choose(option)}
+            >
+              {option}
+            </button>
+          ))}
+        </span>
+      )}
+    </span>
+  );
+}
+
 function TokenPicker({
   label,
   values,
   candidates,
   onChange,
   placeholder,
-  listId,
 }: {
   label: string;
   values: string[];
   candidates: string[];
   onChange: (values: string[]) => void;
   placeholder: string;
-  listId: string;
 }) {
   const [draft, setDraft] = useState("");
   function addTokens(raw: string) {
@@ -1185,12 +1279,12 @@ function TokenPicker({
           {!values.length && <span className="token-empty">Any</span>}
         </div>
         <div className="token-entry">
-          <input
-            className="input"
-            list={listId}
+          <ComboInput
             value={draft}
             placeholder={placeholder}
-            onChange={(event) => setDraft(event.target.value)}
+            suggestions={candidates}
+            onChange={setDraft}
+            onSelect={(value) => addTokens(value)}
             onKeyDown={(event) => {
               if (event.key === "Enter") {
                 event.preventDefault();
@@ -1201,9 +1295,6 @@ function TokenPicker({
           />
           <button className="ghost compact" onClick={() => addTokens(draft)}>Add</button>
         </div>
-        <datalist id={listId}>
-          {candidates.map((value) => <option value={value} key={value} />)}
-        </datalist>
       </div>
     </div>
   );
@@ -1320,7 +1411,14 @@ function SettingsPage() {
       rows.push(setting);
       map.set(setting.group, rows);
     }
-    return Array.from(map.entries());
+    return Array.from(map.entries()).sort(([left], [right]) => {
+      const leftIndex = SETTINGS_GROUP_ORDER.indexOf(left);
+      const rightIndex = SETTINGS_GROUP_ORDER.indexOf(right);
+      if (leftIndex >= 0 || rightIndex >= 0) {
+        return (leftIndex >= 0 ? leftIndex : 999) - (rightIndex >= 0 ? rightIndex : 999);
+      }
+      return left.localeCompare(right);
+    });
   }, [settings]);
   const sourceSettings = useMemo(() => settings.filter((setting) => setting.group === "Sources"), [settings]);
 
@@ -1405,7 +1503,7 @@ function SourceAuthPanel({
         {bilibili?.error && <p className="auth-error">{bilibili.error}</p>}
         <div className="auth-actions">
           <button className="secondary" onClick={onRefresh}>检测</button>
-          <button className="primary compact" onClick={onBilibiliLogin}>扫码登录</button>
+          <button className="secondary accent-action" onClick={onBilibiliLogin}>扫码登录</button>
         </div>
       </article>
       <article className="auth-card">
@@ -1424,7 +1522,7 @@ function SourceAuthPanel({
         {zsxq?.error && <p className="auth-error">{zsxq.error}</p>}
         <div className="auth-actions">
           <button className="secondary" onClick={onRefresh}>检测</button>
-          <button className="primary compact" onClick={onSaveZsxq}>保存配置</button>
+          <button className="secondary accent-action" onClick={onSaveZsxq}>保存配置</button>
         </div>
       </article>
     </section>
@@ -1446,7 +1544,6 @@ function SettingsFields({
     <div className={compact ? "settings-fields compact" : "settings-fields"}>
       {rows.map((setting) => {
         const suggestions = SETTING_SUGGESTIONS[setting.key] || [];
-        const listId = suggestions.length ? `setting-options-${setting.key}` : undefined;
         return (
           <label className="setting-field" key={setting.key}>
             <span className="setting-label">
@@ -1457,23 +1554,40 @@ function SettingsFields({
                 {formatMaskedSecret(setting.masked_value)}
               </span>
             )}
-            <input
-              className="input"
-              list={listId}
-              type={setting.is_secret ? "password" : "text"}
+            <SettingControl
+              setting={setting}
               value={drafts[setting.key] || ""}
-              placeholder={setting.is_secret ? (setting.has_value ? "输入新值以更新" : "未配置") : ""}
-              onChange={(event) => setDrafts({ ...drafts, [setting.key]: event.target.value })}
+              suggestions={suggestions}
+              onChange={(value) => setDrafts({ ...drafts, [setting.key]: value })}
             />
-            {listId && (
-              <datalist id={listId}>
-                {suggestions.map((value) => <option value={value} key={value} />)}
-              </datalist>
-            )}
           </label>
         );
       })}
     </div>
+  );
+}
+
+function SettingControl({
+  setting,
+  value,
+  suggestions,
+  onChange,
+}: {
+  setting: AppSetting;
+  value: string;
+  suggestions: string[];
+  onChange: (value: string) => void;
+}) {
+  return (
+    <span className="setting-control">
+      <ComboInput
+        type={setting.is_secret ? "password" : "text"}
+        value={value}
+        placeholder={setting.is_secret ? (setting.has_value ? "输入新值以更新" : "未配置") : ""}
+        suggestions={setting.is_secret ? [] : suggestions}
+        onChange={onChange}
+      />
+    </span>
   );
 }
 
@@ -2094,22 +2208,28 @@ function TokenUsageFlow({
   if (!diagram.nodes.length) return <p className="muted">No token usage recorded.</p>;
   return (
     <div className="usage-diagram" aria-label="Token usage flow">
+      <svg className="usage-diagram-lines" viewBox="0 0 820 244" aria-hidden="true">
+        {(diagram.stage2 || diagram.embedding) && <path d="M140 122 H198" />}
+        {diagram.embedding && <path d="M174 122 V208 H198" />}
+        {diagram.stage2 && (diagram.text || diagram.vision) && (
+          <path
+            d={
+              diagram.vision && diagram.text
+                ? "M358 122 H387 M387 36 V208 M387 36 H416 M387 208 H416"
+                : diagram.vision
+                  ? "M358 122 H387 V36 H416"
+                  : "M358 122 H387 V208 H416"
+            }
+          />
+        )}
+        {diagram.vision && diagram.frameSelection && <path d="M596 36 H654" />}
+      </svg>
       <UsageDiagramBox node={diagram.total} slot="total" />
-      {(diagram.stage2 || diagram.embedding) && (
-        <span className={`usage-connector slot-main ${diagram.embedding ? "has-embedding" : ""}`} aria-hidden="true" />
-      )}
       {diagram.stage2 && <UsageDiagramBox node={diagram.stage2} slot="stage2" />}
       {diagram.embedding && <UsageDiagramBox node={diagram.embedding} slot="embedding" />}
-      {diagram.stage2 && (diagram.text || diagram.vision) && (
-        <span
-          className={`usage-connector slot-inputs ${diagram.vision ? "has-vision" : ""} ${diagram.text ? "has-text" : ""}`}
-          aria-hidden="true"
-        />
-      )}
       {diagram.vision && <UsageDiagramBox node={diagram.vision} slot="vision" />}
       {diagram.frameSelection && <UsageDiagramBox node={diagram.frameSelection} slot="frame" />}
       {diagram.text && <UsageDiagramBox node={diagram.text} slot="text" />}
-      {diagram.vision && diagram.frameSelection && <span className="usage-connector slot-frame" aria-hidden="true" />}
       {!!diagram.extras.length && (
         <div className="usage-diagram-extras">
           {diagram.extras.map((node) => <UsageDiagramBox key={node.id} node={node} />)}

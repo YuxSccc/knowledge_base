@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import sys
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -15,6 +16,7 @@ if str(SRC) not in sys.path:
 from personal_kb.config import AppPaths, Settings
 from personal_kb.db import Database
 from personal_kb.normalize import NormalizationService, PROMPT_PLACEHOLDER, STAGE1_TEXT, STAGE2_MERGE, _sanitize_source_text_for_prompt
+from personal_kb.normalization.backends import StageExecutionResult
 from personal_kb.note_adapter import MarkdownNoteParseError, parse_model_note_markdown
 from personal_kb.storage import item_paths, stable_id, write_json
 from personal_kb.visual_extraction import VISUAL_RECOGNIZE_STAGE, VISUAL_SELECT_STAGE
@@ -75,6 +77,35 @@ Details:
 Tables:
 None.
 """
+
+
+class FakeStageRunner:
+    def __init__(self, *, stage2_content: str = MODEL_MARKDOWN) -> None:
+        self.stage2_content = stage2_content
+        self.stage1_calls = 0
+        self.stage2_calls = 0
+
+    def run_stage1(self, *, item_id: str, prompt_text: str, prompt_meta: dict[str, object], output_path: Path) -> StageExecutionResult:
+        self.stage1_calls += 1
+        return StageExecutionResult(
+            content="# Stage1 Chunk Note\n\n## Chunk Summary\nCodex 第一阶段完成。\n",
+            raw_payload={"provider": "codex_subagent", "model": "codex_subagent:gpt-5.5"},
+            usage_json={},
+            metadata_json={**prompt_meta, "usage_estimated": True, "estimated_prompt_tokens": 123},
+            provider="codex_subagent",
+            model_name="codex_subagent:gpt-5.5",
+        )
+
+    def run_stage2(self, *, item_id: str, prompt_text: str, prompt_meta: dict[str, object], output_path: Path) -> StageExecutionResult:
+        self.stage2_calls += 1
+        return StageExecutionResult(
+            content=self.stage2_content,
+            raw_payload={"provider": "codex_subagent", "model": "codex_subagent:gpt-5.5"},
+            usage_json={},
+            metadata_json={**prompt_meta, "usage_estimated": True, "estimated_prompt_tokens": 456},
+            provider="codex_subagent",
+            model_name="codex_subagent:gpt-5.5",
+        )
 
 
 class NormalizeBatchTests(unittest.TestCase):
@@ -275,6 +306,67 @@ class NormalizeBatchTests(unittest.TestCase):
         self.assertEqual(structured["canonical_terms"], ["黄金", "原油", "铜"])
         self.assertEqual(structured["topic_cards"][0]["topic"], "降息周期资产轮动")
         self.assertTrue((paths.normalized_dir / "model_note.md").exists())
+
+    def test_codex_backend_sync_marks_provider_and_stales_index_status(self) -> None:
+        item = self._create_item("item_codex_sync")
+        self.db.upsert_item_index_status(
+            {
+                "item_id": "item_codex_sync",
+                "backend": "elasticsearch",
+                "status": "succeeded",
+                "indexed_at": "2026-03-29T10:00:00+08:00",
+                "note_updated_at": "2026-03-29T10:00:00+08:00",
+                "document_count": 1,
+                "error_text": None,
+                "updated_at": "2026-03-29T10:00:00+08:00",
+            }
+        )
+        service = NormalizationService(
+            root=self.root,
+            paths=self.paths,
+            settings=replace(self.settings, normalize_backend="codex_subagent", llm_base_url="", llm_api_key=""),
+            db=self.db,
+        )
+        fake_runner = FakeStageRunner()
+        service.stage_runner = fake_runner
+
+        results = service.normalize_items([item], use_batch=False)
+
+        self.assertEqual(results[0]["status"], "normalized")
+        note = self.db.get_normalized_note("item_codex_sync")
+        self.assertEqual(note["provider"], "codex_subagent")
+        self.assertEqual(note["model_name"], "codex_subagent:gpt-5.5")
+        self.assertIsNone(self.db.get_item_index_status("item_codex_sync"))
+        self.assertEqual(fake_runner.stage1_calls, 1)
+        self.assertEqual(fake_runner.stage2_calls, 1)
+
+    def test_codex_batch_uses_local_queue_without_remote_batch_manifest(self) -> None:
+        item = self._create_item("item_codex_batch")
+        service = NormalizationService(
+            root=self.root,
+            paths=self.paths,
+            settings=replace(self.settings, normalize_backend="codex_subagent", llm_base_url="", llm_api_key="", codex_workers=2),
+            db=self.db,
+        )
+        service.stage_runner = FakeStageRunner()
+        with patch.object(service, "_submit_batch_requests") as submit_mock:
+            results = service.normalize_items([item], use_batch=True)
+
+        submit_mock.assert_not_called()
+        self.assertEqual(results[0]["status"], "normalized")
+        self.assertEqual(results[0]["queue"], "codex_subagent")
+        self.assertEqual(results[0]["workers"], 2)
+        self.assertEqual(list(service._batch_root().glob("*.json")), [])
+
+    def test_codex_collect_only_without_remote_pending_does_not_require_llm_config(self) -> None:
+        service = NormalizationService(
+            root=self.root,
+            paths=self.paths,
+            settings=replace(self.settings, normalize_backend="codex_subagent", llm_base_url="", llm_api_key=""),
+            db=self.db,
+        )
+
+        self.assertEqual(service.collect_batch_updates(), [])
 
     def test_sync_bad_markdown_persists_raw_without_structured_note(self) -> None:
         item = self._create_item("item_bad_markdown")

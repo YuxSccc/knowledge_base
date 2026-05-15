@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "tsc -b && vite build",
-    "preview": "vite preview --host 127.0.0.1"
+    "preview": "vite preview --host 127.0.0.1",
+    "browser:install": "playwright install chromium",
+    "browser:check": "playwright --version && playwright install --dry-run chromium"
   },
   "dependencies": {
     "@vitejs/plugin-react": "^5.0.0",

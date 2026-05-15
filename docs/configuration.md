@@ -63,6 +63,20 @@ export KB_LLM_TEMPERATURE="0.0"
 export KB_LLM_TIMEOUT_SECONDS="600"
 ```
 
+Normalize backend settings:
+
+```bash
+export KB_NORMALIZE_BACKEND="openai_compatible"  # or codex_subagent
+export KB_CODEX_BIN="codex"
+export KB_CODEX_MODEL="gpt-5.5"
+export KB_CODEX_REASONING_EFFORT="high"
+export KB_CODEX_WORKERS="1"
+```
+
+`openai_compatible` uses the configured chat API and Batch File support.
+`codex_subagent` uses local Codex exec calls for `stage1_text` and
+`stage2_merge`; visual stages still use the visual LLM model settings below.
+
 Embedding and rerank default to `KB_LLM_API_KEY` unless their own API keys are
 set:
 
