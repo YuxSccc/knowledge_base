@@ -36,6 +36,11 @@ class NormalizationPromptTests(unittest.TestCase):
             visual_state={"status": "skipped_no_video", "content": ""},
         )
 
+        self.assertIn("目标：", stage1_prompt)
+        self.assertIn("从本 chunk 原文中抽取并保留足够完整的投研信息", stage1_prompt)
+        self.assertIn("角色与上下文：", stage1_prompt)
+        self.assertIn("Normalize 是两阶段流程", stage1_prompt)
+        self.assertIn("Stage1 更接近“材料抽取/粗整理”", stage1_prompt)
         self.assertIn("不要把原始错词写入 Topic、Canonical Terms、Instruments 或 Entities", stage1_prompt)
         self.assertIn("## 核心目标", stage2_prompt)
         self.assertIn("## 处理顺序", stage2_prompt)
