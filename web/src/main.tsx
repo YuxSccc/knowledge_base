@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import ReactMarkdown from "react-markdown";
 import { api } from "./api";
-import { exportElementAsJpeg, exportElementAsPdf } from "./exporting";
+import { exportElementAsJpeg, exportElementAsMobileJpeg, exportElementAsPdf } from "./exporting";
 import type {
   AddJob,
   AddPreset,
@@ -1778,11 +1778,19 @@ function ExportActions({
   filename: string;
   targetRef: React.RefObject<HTMLElement | null>;
 }) {
-  const [busy, setBusy] = useState<"jpg" | "pdf" | null>(null);
+  const [busy, setBusy] = useState<"jpg" | "mobile-jpg" | "pdf" | null>(null);
   async function exportJpeg() {
     setBusy("jpg");
     try {
       await exportElementAsJpeg(targetRef.current, filename);
+    } finally {
+      setBusy(null);
+    }
+  }
+  async function exportMobileJpeg() {
+    setBusy("mobile-jpg");
+    try {
+      await exportElementAsMobileJpeg(targetRef.current, filename);
     } finally {
       setBusy(null);
     }
@@ -1799,6 +1807,7 @@ function ExportActions({
     <div className="export-actions no-export" aria-label={label}>
       <span>{label}</span>
       <button className="ghost" disabled={!!busy} onClick={exportJpeg}>{busy === "jpg" ? "Exporting..." : "JPG"}</button>
+      <button className="ghost" disabled={!!busy} onClick={exportMobileJpeg}>{busy === "mobile-jpg" ? "Exporting..." : "Mobile JPG"}</button>
       <button className="ghost" disabled={!!busy} onClick={exportPdf}>{busy === "pdf" ? "Opening..." : "PDF"}</button>
     </div>
   );
@@ -2340,6 +2349,13 @@ function buildStageGroupNode(stage: string, title: string, runs: NormalizeStageR
 }
 
 function formatUsageInOut(usage?: TokenUsage) {
+  const prompt = usage?.prompt_tokens || 0;
+  const completion = usage?.completion_tokens || 0;
+  const total = usage?.total_tokens || 0;
+  if (!prompt && !completion && total) return `${formatNumber(total)} total`;
+  if (total && total !== prompt + completion) {
+    return `${formatNumber(prompt)} in · ${formatNumber(completion)} out · ${formatNumber(total)} total`;
+  }
   return `${formatNumber(usage?.prompt_tokens)} in · ${formatNumber(usage?.completion_tokens)} out`;
 }
 

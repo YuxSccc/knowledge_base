@@ -670,6 +670,112 @@ textarea::placeholder {
   width: max-content;
   min-width: 100%;
 }
+.export-mobile-capture-root,
+.export-mobile-capture-root.export-surface {
+  box-sizing: border-box;
+  padding: 16px !important;
+  border-radius: 22px !important;
+  box-shadow: none !important;
+}
+.export-mobile-capture-root .export-header {
+  margin-bottom: 14px;
+  padding-bottom: 12px;
+}
+.export-mobile-capture-root .export-header > span {
+  font-size: 10px;
+  letter-spacing: .12em;
+}
+.export-mobile-capture-root .export-header h2,
+.export-mobile-capture-root .note-header h2 {
+  font-size: 24px !important;
+  line-height: 1.22;
+  letter-spacing: -0.045em;
+}
+.export-mobile-capture-root .export-header p,
+.export-mobile-capture-root .note-header p {
+  font-size: 12px;
+  line-height: 1.45;
+}
+.export-mobile-capture-root .note-header {
+  margin: 0 0 14px;
+  padding: 16px 14px;
+  border-radius: 18px;
+}
+.export-mobile-capture-root .note-section {
+  margin-top: 13px;
+  padding-top: 12px;
+  font-size: 15px;
+  line-height: 1.76;
+}
+.export-mobile-capture-root .topic-card-grid {
+  gap: 14px;
+  margin-top: 16px;
+}
+.export-mobile-capture-root .topic-card {
+  border-radius: 18px;
+  padding: 16px 15px;
+  box-shadow: none;
+}
+.export-mobile-capture-root .topic-index {
+  top: 10px;
+  right: 12px;
+  font-size: 26px;
+}
+.export-mobile-capture-root .topic-card h3 {
+  margin-right: 32px;
+  font-size: 21px;
+  line-height: 1.26;
+}
+.export-mobile-capture-root .card-summary,
+.export-mobile-capture-root .topic-card li,
+.export-mobile-capture-root .markdown-body {
+  font-size: 15px;
+  line-height: 1.76;
+}
+.export-mobile-capture-root .card-detail-block {
+  margin-top: 13px;
+  padding-top: 12px;
+}
+.export-mobile-capture-root .badges,
+.export-mobile-capture-root .term-cloud div {
+  gap: 6px;
+}
+.export-mobile-capture-root .badge,
+.export-mobile-capture-root .term-cloud span {
+  font-size: 11px;
+  padding: 4px 8px;
+}
+.export-mobile-capture-root .markdown-table-wrap {
+  max-width: none !important;
+  overflow: visible !important;
+}
+.export-mobile-capture-root .markdown-table-wrap table {
+  width: 100% !important;
+  min-width: 0 !important;
+  table-layout: fixed;
+  font-size: 11px;
+}
+.export-mobile-capture-root .markdown-table-wrap th,
+.export-mobile-capture-root .markdown-table-wrap td {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding: 7px 6px;
+}
+.export-mobile-capture-root .usage-diagram {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 1fr;
+  grid-template-areas:
+    "total"
+    "stage2"
+    "text"
+    "vision"
+    "frame"
+    "embedding";
+}
+.export-mobile-capture-root .usage-diagram-lines {
+  display: none;
+}
 .tabs { display: flex; gap: 8px; padding: 14px; border-bottom: 1px solid var(--line); }
 
 .evidence-item {

@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$ROOT"
+
+exec ./kb web --host "${KB_WEB_HOST:-127.0.0.1}" --port "${KB_WEB_PORT:-8000}" "$@"
