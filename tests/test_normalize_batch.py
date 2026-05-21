@@ -306,8 +306,8 @@ class NormalizeBatchTests(unittest.TestCase):
         )
 
         self.assertIn("不要为广告", prompt_text)
-        self.assertIn("纯个人生活闲聊", prompt_text)
-        self.assertIn("除非它们直接改变投研判断", prompt_text)
+        self.assertIn("纯生活闲聊", prompt_text)
+        self.assertIn("除非它直接改变投研判断", prompt_text)
         self.assertEqual(prompt_meta["prompt_source"], "normalize_v3_stage2_merge")
 
     def test_sync_normalize_writes_model_note_and_v3_structured_note(self) -> None:

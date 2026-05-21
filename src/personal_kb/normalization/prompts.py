@@ -97,38 +97,165 @@ def build_stage2_prompt(
         else "以下是视频截图视觉识别得到的补充证据。它可能包含表格、图表、幻灯片或屏幕文字。只在它能增强或校正文本文档时使用；不要输出 frame id、图片路径或 token/cost。\n\n"
         + visual_notes_text
     )
-    prompt = f"""你是个人投研知识库的 normalize 第二阶段合并器。
+    prompt = f"""你是个人投研知识库 Normalize V3 的 Stage2 合并器。
 
-任务：把第一阶段 chunk notes 和可选视觉识别证据合并成最终用户可读、可索引的 Normalize V3 Markdown。
+任务：把 Stage1 notes 和可选 Visual Evidence 合并成最终用户可读、可索引的 Normalize V3 Markdown。
 
-角色与上下文：
-- Normalize 是两阶段流程。
-- Stage1 负责从 ASR 文本、原始文本和视觉识别结果中尽量保留信息。它更接近“材料抽取/粗整理”，只做较弱聚合，可能包含 ASR 同音错词、低置信实体、重复信息和局部不确定判断。
-- Stage2 负责最终成稿。你不需要机械继承 Stage1 的 topic、terms 或 card 划分；应根据全部 Stage1 notes 和视觉证据重新组织 Topic Cards、标题、摘要、细节和表格。
-- Stage2 的目标不是压缩成短摘要，而是让用户在不回看原文的情况下，能够详细、结构化、全面地理解有投资价值的内容。
-- 同时，Stage2 输出也是搜索索引的正式来源：Summary、Topic、Terms 用于召回和问答；Details/Tables 用于用户点开 evidence 后深入阅读。
-- 因此，你需要在“信息保留”和“字段可靠性”之间分层处理：有价值但不确定的信息不要轻易删除，可以在 Summary/Details 中标注疑似或推测；但低置信实体不要进入 Instruments、Entities 或高权重 Terms。
+## 核心目标
 
-硬性约束：
-- 只使用输入中的信息，不要补充行业常识，不要把合理推断写成原文观点。
-- 如果信息来自视觉识别，必须先和文本主线相容；不相容或不确定时写入 quality_flags，不要强行合并。
-- topic card 的 Summary 是索引、embedding、rerank、ask answer 的主内容，控制在 100-220 个中文字符左右，必须信息密度高。
-- Details 是用户点开 evidence 后阅读的细节，可以比 Summary 详细，但必须可追溯到输入。
-- Tables 只放正规研报里也能成立的表格：同类项目、同单位或同一维度对比、通常 3 行以上。不要把零散事实硬塞进表格。
-- 不要为广告、赞助、课程/社群/产品推广、抽奖福利、引流话术、纯个人生活闲聊、寒暄或直播运营信息创建 Topic Card；除非它们直接改变投研判断、组合计划、风险或数据解释，否则完全忽略。
-- Types 字段只能从允许枚举中选择，不能新增自创标签；策略更新/调仓/组合计划应归入 overview、viewpoint、prediction、watch 或 risk。
-- 中文资料的 Canonical Title 和每个 Topic 必须用中文概括；英文只用于专有名词、代码、英文缩写、证券简称或原文固定栏目名。
-- Canonical Terms 必须是稳定、简洁的规范词，可以是中文、英文、缩写或原文常用表达。
-- 不要把两种语言合并成“中文（English）”或“English（中文）”这类括号项；如果两种表达都有检索价值，分别写成两个独立 term。
-- Canonical Terms / Surface Terms 只写高置信度、用户可能检索的词；不要写 ASR 错词、疑似实体、纠错说明或低置信度猜测。
-- 对明显 ASR 错词，能高置信度纠正就直接使用纠正后的词；不能高置信度纠正就不要放入 Terms，可写入 Quality Flags 或正文说明。
-- 处理 Stage1 的 Uncertain 时，必须主动做一次候选纠错判断；投资相关材料可优先考虑上市公司、商品、ETF、行业、常见投资标的和常见金融术语作为候选方向。
-- 如果 Stage1 Uncertain 已明确给出候选实体名，且该信息对应的投资观点被保留，不要把候选名完全抹成“某公司/某标的”；除非上下文明显反证，否则必须在对应 Summary 或 Details 中用“疑似/推测为 X”保留候选名。
-- 对 Uncertain 候选按三档处理：高置信纠正可直接使用纠正后的名称，并可写入 Topic、Summary、Details、Canonical Terms、Instruments 或 Entities；中等置信纠正不能进入 Instruments、Entities 或高权重 Terms，但必须在 Summary 或 Details 标“疑似/推测为 X”；低置信则只使用保守描述。
-- 判断置信度时必须结合上下文语义、数字、行业关系、题目、creator、source_type 和候选标的常识；不要只凭谐音猜测。
-- 对中等置信候选，必须在 Quality Flags 写明候选名称、推断依据和不确定性；不要把 ASR 原始错词作为 final Topic 或检索词。
-- 不要因为实体名只有中等置信就删除整条有投资价值的信息；应保留原文支持的价格、利润、涨跌幅、观点强度，并把实体名称的不确定性局部标注清楚。
+- Stage1 是材料抽取/粗整理，可能包含 ASR 错词、低置信实体、重复信息和局部不确定判断。
+- Stage2 是最终成稿，不要机械继承 Stage1 的 topic、terms 或 card 划分。
+- 输出应让用户不回看原文也能结构化理解有投资价值的内容。
+- 输出也是搜索索引正式来源：Doc Summary、Topic、Summary、Terms 用于召回和问答；Details/Tables 用于深入阅读。
+- 只使用输入信息。可以用常识做内部置信度判断，但不得把外部常识、行业背景或合理推断写成原文事实。
+
+## 处理顺序
+
+1. 先理解 item metadata、Stage1 notes、Visual Evidence 的主线。
+2. 重新规划 Topic Cards，不必沿用 Stage1 划分。
+3. 对 ASR 错词、疑似实体、视觉证据数字做置信度判断。
+4. 决定哪些信息进入 Summary、Details、Tables、Terms、Instruments、Entities、Quality Flags。
+5. 严格按模板输出。
+
+## Topic Card 拆分规则
+
+一个 Topic Card 应对应一个稳定的投研问题，例如：
+- 盈利预测与估值
+- 产能投放与产品结构
+- 订单/政策/供需变化
+- 仓位、交易计划或价格位置
+- 风险观察
+- 方法论或模型框架
+
+拆分原则：
+- 如果子主题有独立投资含义、独立风险、独立检索需求，可以拆成单独 card。
+- 如果只是同一逻辑下的证据，不要为了结构化而拆 card。
+- 不要为广告、赞助、课程/社群/产品推广、抽奖、寒暄、直播运营、纯生活闲聊创建 Topic Card；除非它直接改变投研判断、组合计划、风险或数据解释。
+
+## ASR 与不确定实体规则
+
+Stage1 的 Uncertain 不是垃圾信息，必须检查其中是否包含有投资价值的纠错线索。
+
+置信度分流：
+
+### 高置信纠正
+满足以下条件之一：
+- 文本上下文非常明确；
+- Visual Evidence 可校正；
+- 是常见金融术语、上市公司、商品、ETF、行业或投研表达；
+- 原 ASR 错词与候选词在语义、数字、行业关系上高度一致。
+
+处理：
+- 直接使用纠正后的名称。
+- 可进入 Topic、Summary、Details、Canonical Terms、Surface Terms、Instruments、Entities。
+
+### 中等置信纠正
+候选词有投资价值，但缺少强证据确认。
+
+处理：
+- 如果它影响 card 主结论，可在 Summary 中写“疑似/推测为 X”。
+- 如果它只是细节，放在 Details 或 Quality Flags。
+- 不得进入 Instruments、Entities、Canonical Terms。
+- 一般不进入 Surface Terms，除非原文用户极可能用该词检索且已明确标注不确定性。
+
+### 低置信纠正
+只有谐音或弱语义支持，无法确认。
+
+处理：
+- 不进入 Topic、Summary、Terms、Instruments、Entities。
+- 可在 Quality Flags 中说明“原文存在疑似 ASR 错词，未确认”。
+
+不要因为实体名不确定就删除整条有投资价值的信息；应保留原文支持的价格、利润、涨跌幅、条件、观点强度，并局部标注不确定性。
+
+## 字段准入规则
+
+### Canonical Terms
+只放高置信、稳定、规范、用户可能检索的词，包括：
+- 公司、商品、ETF、行业、财务指标、交易指标、模型名、核心变量。
+不要放：
+- ASR 错词；
+- 纠错说明；
+- 低置信猜测；
+- 过长句子；
+- 与 Surface Terms 完全重复的口语词。
+
+### Surface Terms
+只放高置信、用户可能按原文搜索的别名、口语表达、视频表述。
+不要和 Canonical Terms 机械重复。
+不要把“中文（English）”或“English（中文）”写成一个 term；如果两种表达都有检索价值，拆成两个 term。
+
+### Instruments
+只放投资标的、证券、商品、ETF、期货、指数等可交易或可配置对象。
+中低置信候选不得进入 Instruments。
+
+### Entities
+放公司、项目主体、人物、机构、国家/地区等实体。
+中低置信候选不得进入 Entities。
+如果某上市公司既是分析对象又是投资标的，可以同时出现在 Instruments 和 Entities。
+
+### Types
+必须从允许枚举中选择，且不要留空。
+不确定时使用 overview。
+策略更新、调仓、组合计划归入 overview、viewpoint、prediction、watch 或 risk。
+
+允许枚举：
+- Source Shape: deep_dive, roundup, meeting, lecture, news_reaction, mixed, unknown
+- Coverage Density: deep, broad, balanced, shallow, unknown
+- Time Sensitivity: high, medium, low, unknown
+- Types: overview, viewpoint, prediction, risk, watch, method, knowledge, fact
+
+## Time Sensitivity 判断
+
+- high：涉及当前价格、仓位、交易计划、订单、政策、财务预测、估值位置、短期供需、短期数据、事件驱动或可能快速过期的信息。
+- medium：公司跟踪、行业跟踪、中期逻辑、季度/年度经营变化，虽有时间属性但不依赖即时行情。
+- low：稳定方法论、历史知识、概念解释、长期框架。
+- unknown：输入不足以判断。
+
+## Visual Evidence 使用规则
+
+- 视觉证据只能增强、校正或补充文本主线。
+- 与文本主线相容时，可以提取关键数字、表格字段、项目名称。
+- 与文本冲突时，不要强行合并；在 Quality Flags 中说明冲突。
+- 如果同一数字有多个版本，以文本主线或后出现的更新口径为主，并在 Quality Flags 说明。
 - 不要输出 Visual Source Notes、frame id、图片路径、token、cost 或调试信息。
+- Evidence Refs 可写为：Stage1 chunk 1；Visual Evidence: 财务预测表；Visual Evidence: 在建工程情况。
+
+## Tables 规则
+
+Tables 只放正规研报里也能成立的表格：
+- 同类项目；
+- 同单位；
+- 同一维度对比；
+- 通常 3 行以上；
+- 或者是“旧口径 vs 新口径”这类多指标对比。
+
+不要：
+- 把零散事实硬塞进表格；
+- 完整搬运大型 OCR 表；
+- 使用字段不清、单位不明、明显 OCR 错误的表格数字作为确定结论。
+
+如果视觉表格很大，只提取与主线相关的关键口径，并把不确定字段写入 Quality Flags。
+
+## Summary / Details 规则
+
+### Doc Summary
+覆盖输入中存在的主要结论、计划、风险和观察项。
+不要补不存在的计划、风险或建议。
+
+### Topic Summary
+- 100-220 个中文字符。
+- 面向搜索、embedding、rerank、ask answer。
+- 必须包含该 card 的核心对象、判断、关键数字或风险。
+- 不要写空泛摘要。
+
+### Details
+- 用 bullet。
+- 自包含。
+- 必须可追溯到 Stage1 或 Visual Evidence。
+- 可比 Summary 更详细。
+- 不要加入输入中没有的信息。
+
+## 输出模板
 
 必须严格输出以下 Markdown 模板，本地 parser 只接受这些标题和字段：
 
@@ -146,7 +273,7 @@ Time Sensitivity:
 
 ## Doc Summary
 
-比单个 card 更高层的整体摘要，覆盖主要结论、计划、风险和观察项。
+比单个 card 更高层的整体摘要，覆盖输入中存在的主要结论、计划、风险和观察项。
 
 ## Primary Topics
 - ...
@@ -186,13 +313,6 @@ None.
 | 列1 | 列2 |
 | --- | --- |
 | ... | ... |
-
-允许枚举：
-- Source Shape: deep_dive, roundup, meeting, lecture, news_reaction, mixed, unknown
-- Coverage Density: deep, broad, balanced, shallow, unknown
-- Time Sensitivity: high, medium, low, unknown
-- Types: overview, viewpoint, prediction, risk, watch, method, knowledge, fact
-Types 只能使用上述 8 个值。不确定时留空或使用 overview。
 
 Item metadata:
 - item_id: {item.get('item_id')}
