@@ -23,6 +23,12 @@
   - 新导入默认保存带音频的视频原件，便于 ASR 和画面信息抽取
   - 未登录导致试看片段时，会按源视频时长与实际媒体时长校验并报错
 
+- `youtube_video`
+  - 支持公开 YouTube 单视频 URL
+  - 使用 `yt-dlp` 获取元数据、字幕和视频
+  - 优先使用人工/自动字幕生成 transcript；没有可用字幕时下载视频并复用现有 ASR
+  - 下载到视频后复用现有视频视觉抽帧、OCR 和视觉增强 normalize 流程
+
 - `zsxq_talk`
 - `zsxq_pdf_document`
   - 支持知识星球 group 链接
@@ -62,6 +68,7 @@
 
 - Web Console：Node.js `>= 18` 和 `npm`
 - 小红书直播回放：Node.js、npm、Playwright Chromium、`ffmpeg`
+- YouTube：`yt-dlp` Python 包，`pip install -e .` 会安装
 - 视频视觉增强：`tesseract`
 - 检索：Elasticsearch 8，建议安装 `analysis-smartcn` 插件
 - LLM / embedding / rerank：配置对应云端 API key
@@ -162,6 +169,14 @@ Bilibili 登录：
 Web Console 的 Settings 页面也支持检测 Bilibili 登录状态，并通过二维码登录写入 BBDown cookie。
 
 如果 BBDown 未登录或 cookie 过期，部分受限视频可能只能下载试看片段。导入流程会用源视频时长和实际媒体时长做校验，发现明显截断时直接报错，不会静默写入残缺内容。
+
+YouTube 单视频：
+
+```bash
+./kb add "https://www.youtube.com/watch?v=ajhTv8seHuw"
+```
+
+当前只支持公开视频单条导入，不支持 playlist、会员内容和需要登录的私有视频。
 
 小红书直播回放：
 

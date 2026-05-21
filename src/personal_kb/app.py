@@ -23,6 +23,7 @@ from .storage import item_paths
 from .tencent_meeting import MeetingUserMeta, TencentMeetingRecordingIngestor, is_tencent_meeting_curl_recipe
 from .utils import utc_now_iso
 from .xiaohongshu import XiaohongshuReplayIngestor, is_xiaohongshu_replay_url
+from .youtube import YouTubeIngestor, is_youtube_video_url
 from .zsxq import ZsxqIngestor, extract_zsxq_group_id, is_zsxq_group_url
 
 logger = logging.getLogger(__name__)
@@ -45,6 +46,7 @@ class KnowledgeBaseApp:
         self.bilibili = BilibiliIngestor(self.root, self.paths, self.settings, self.db)
         self.documents = LocalDocumentIngestor(self.root, self.paths, self.settings, self.db)
         self.xiaohongshu = XiaohongshuReplayIngestor(self.root, self.paths, self.settings, self.db)
+        self.youtube = YouTubeIngestor(self.root, self.paths, self.settings, self.db)
         self.tencent_meeting = TencentMeetingRecordingIngestor(self.root, self.paths, self.settings, self.db)
         self.zsxq = ZsxqIngestor(self.root, self.paths, self.settings, self.db, self.documents)
         self.exporter = Exporter()
@@ -56,6 +58,7 @@ class KnowledgeBaseApp:
         self._url_routes = [
             UrlRoute("bilibili_space", self._is_bilibili_space_url, self._add_bilibili_space),
             UrlRoute("bilibili_video", self._is_bilibili_video_url, self._add_bilibili_video),
+            UrlRoute("youtube_video", is_youtube_video_url, self._add_youtube_video),
             UrlRoute("xiaohongshu_live_replay", is_xiaohongshu_replay_url, self._add_xiaohongshu_replay),
             UrlRoute("zsxq_group", is_zsxq_group_url, self._add_zsxq_group),
         ]
@@ -65,6 +68,7 @@ class KnowledgeBaseApp:
         self.bilibili = BilibiliIngestor(self.root, self.paths, self.settings, self.db)
         self.documents = LocalDocumentIngestor(self.root, self.paths, self.settings, self.db)
         self.xiaohongshu = XiaohongshuReplayIngestor(self.root, self.paths, self.settings, self.db)
+        self.youtube = YouTubeIngestor(self.root, self.paths, self.settings, self.db)
         self.tencent_meeting = TencentMeetingRecordingIngestor(self.root, self.paths, self.settings, self.db)
         self.zsxq = ZsxqIngestor(self.root, self.paths, self.settings, self.db, self.documents)
         self.normalizer = NormalizationService(root=self.root, paths=self.paths, settings=self.settings, db=self.db)
@@ -198,6 +202,9 @@ class KnowledgeBaseApp:
 
     def _add_bilibili_video(self, url: str) -> list[dict[str, object]]:
         return self.bilibili.add(url)
+
+    def _add_youtube_video(self, url: str) -> list[dict[str, object]]:
+        return self.youtube.add(url)
 
     def _add_xiaohongshu_replay(self, url: str) -> list[dict[str, object]]:
         return self.xiaohongshu.add(url)
@@ -456,6 +463,14 @@ class KnowledgeBaseApp:
                 if item:
                     items.append(item)
             return items
+
+        if is_youtube_video_url(target):
+            inspection = self.youtube.inspect(target)
+            record = self.db.get_item_by_key(self.youtube._canonical_item_key(inspection))
+            if not record:
+                return []
+            item = self.db.get_item(record["item_id"])
+            return [item] if item else []
 
         if is_xiaohongshu_replay_url(target):
             direct = self.db.get_item_by_source_url(target)

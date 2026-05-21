@@ -36,7 +36,7 @@ from .normalization.batch_store import NormalizeBatchStore
 from .normalization.backends import StageRunner, build_stage_runner, stage_result_to_raw_payload
 from .storage import item_paths, stable_id, write_json
 from .utils import utc_now_iso
-from .visual_extraction import VideoVisualExtractionService, VISUAL_RECOGNIZE_STAGE, VISUAL_SELECT_STAGE
+from .visual_extraction import VIDEO_SOURCE_TYPES, VideoVisualExtractionService, VISUAL_RECOGNIZE_STAGE, VISUAL_SELECT_STAGE
 
 logger = logging.getLogger(__name__)
 
@@ -1226,7 +1226,7 @@ class NormalizationService:
         item_id = str(item["item_id"])
         paths = item_paths(self.paths, item_id)
         visual_path = paths.extracted_dir / "visual" / "vision_notes.md"
-        if str(item.get("source_type") or "") not in {"bilibili_video", "xiaohongshu_live_replay", "tencent_meeting_recording"}:
+        if str(item.get("source_type") or "") not in VIDEO_SOURCE_TYPES:
             return {"ready": True, "status": "skipped_no_video", "content": "", "path": None}
         if visual_path.exists():
             metadata = self._visual_terminal_metadata(paths.extracted_dir / "visual")

@@ -207,6 +207,25 @@ class ExtractTests(unittest.TestCase):
         transcript_mock.assert_called_once()
         visual_mock.assert_called_once()
 
+    def test_extract_youtube_raw_video_runs_transcript_and_visual_ocr(self) -> None:
+        item = self._create_item("item_extract_youtube", source_type="youtube_video")
+        raw_path = item_paths(self.paths, "item_extract_youtube").raw_dir / "video.mp4"
+        raw_path.write_bytes(b"fake-video")
+        register_file_asset(self.db, root=self.root, item_id="item_extract_youtube", asset_type="raw_video", path=raw_path, metadata_json={"kind": "video"})
+
+        with (
+            patch.object(self.service.youtube.media, "ensure_probe") as probe_mock,
+            patch.object(self.service.youtube.media, "ensure_transcript") as transcript_mock,
+            patch.object(self.service.visual, "ensure_ocr_artifacts", return_value={"status": "ocr_ready", "cached": False}) as visual_mock,
+        ):
+            results = self.service.extract_items([item])
+
+        self.assertEqual(results[0]["status"], "transcribed")
+        self.assertEqual(results[0]["visual"]["status"], "ocr_ready")
+        probe_mock.assert_called_once()
+        transcript_mock.assert_called_once()
+        visual_mock.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

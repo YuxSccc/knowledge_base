@@ -21,7 +21,7 @@ from .llm_payloads import build_chat_completion_payload
 from .storage import item_paths, sha256_file, write_json
 from .utils import format_hms, utc_now_iso
 
-VIDEO_SOURCE_TYPES = {"bilibili_video", "xiaohongshu_live_replay", "tencent_meeting_recording"}
+VIDEO_SOURCE_TYPES = {"bilibili_video", "xiaohongshu_live_replay", "tencent_meeting_recording", "youtube_video"}
 VISUAL_SELECT_STAGE = "visual_select"
 VISUAL_RECOGNIZE_STAGE = "visual_recognize"
 SHOWINFO_TIME_RE = re.compile(r"pts_time:(?P<time>[0-9.]+)")

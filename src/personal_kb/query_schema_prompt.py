@@ -5,6 +5,7 @@ from typing import Any
 
 SOURCE_TYPE_DESCRIPTIONS = {
     "bilibili_video": "Bilibili 普通视频。",
+    "youtube_video": "YouTube 普通视频。",
     "xiaohongshu_live_replay": "小红书直播回放。",
     "tencent_meeting_recording": "腾讯会议录制，通常是周会或会议回放。",
     "zsxq_pdf_document": "知识星球里的 PDF 文档或周报。",

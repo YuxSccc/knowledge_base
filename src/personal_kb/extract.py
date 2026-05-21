@@ -20,10 +20,11 @@ from .transcription import Transcriber
 from .utils import utc_now_iso
 from .visual_extraction import VideoVisualExtractionService
 from .xiaohongshu import XiaohongshuReplayIngestor
+from .youtube import YouTubeIngestor
 
 logger = logging.getLogger(__name__)
 
-MEDIA_SOURCE_TYPES = {"bilibili_video", "xiaohongshu_live_replay", "tencent_meeting_recording"}
+MEDIA_SOURCE_TYPES = {"bilibili_video", "xiaohongshu_live_replay", "tencent_meeting_recording", "youtube_video"}
 DOCUMENT_SOURCE_TYPES = {"pdf_document", "markdown_document", "text_document", "zsxq_pdf_document", "zsxq_talk"}
 
 
@@ -44,6 +45,7 @@ class ExtractionService:
         self.bilibili = BilibiliIngestor(root, paths, settings, db)
         self.documents = LocalDocumentIngestor(root, paths, settings, db)
         self.xiaohongshu = XiaohongshuReplayIngestor(root, paths, settings, db)
+        self.youtube = YouTubeIngestor(root, paths, settings, db)
         self.tencent_meeting = TencentMeetingRecordingIngestor(root, paths, settings, db)
         self.visual = VideoVisualExtractionService(root=root, paths=paths, settings=settings, db=db)
         self.pdf_images = PdfImageExtractionService(root=root, paths=paths, db=db)
@@ -229,6 +231,8 @@ class ExtractionService:
             return self.xiaohongshu.media
         if source_type == "tencent_meeting_recording":
             return self.tencent_meeting.media
+        if source_type == "youtube_video":
+            return self.youtube.media
         if source_type == "bilibili_video":
             return self.bilibili.media
         raise ValueError(f"unsupported media source type: {source_type}")

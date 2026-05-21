@@ -849,6 +849,7 @@ def _history_summary(row: dict[str, Any]) -> dict[str, Any]:
 def _source_type_label(source_type: str) -> str:
     return {
         "bilibili_video": "B站视频",
+        "youtube_video": "YouTube 视频",
         "xiaohongshu_live_replay": "小红书回放",
         "tencent_meeting_recording": "腾讯会议",
         "zsxq_pdf_document": "知识星球 PDF",
