@@ -20,6 +20,8 @@ def build_stage1_prompt(
 只基于本 chunk 原文整理，不要补充行业常识，不要改写为比原文更确定的结论。
 如果原文含糊、ASR 疑似听错或实体不确定，必须写入 Uncertain，不要猜测实体。
 本阶段输出只是给第二阶段合并使用，不是最终用户文档。
+如果 ASR 中出现不符合常见投研语境的同音错词、断词或疑似实体，不要把原始错词写入 Topic、Canonical Terms、Instruments 或 Entities。
+只有在上下文能高置信纠正时才写纠正后的实体；否则使用保守描述，并把不确定性放入 Uncertain。
 
 Item metadata:
 - item_id: {item.get('item_id')}
@@ -112,6 +114,12 @@ def build_stage2_prompt(
 - 不要把两种语言合并成“中文（English）”或“English（中文）”这类括号项；如果两种表达都有检索价值，分别写成两个独立 term。
 - Canonical Terms / Surface Terms 只写高置信度、用户可能检索的词；不要写 ASR 错词、疑似实体、纠错说明或低置信度猜测。
 - 对明显 ASR 错词，能高置信度纠正就直接使用纠正后的词；不能高置信度纠正就不要放入 Terms，可写入 Quality Flags 或正文说明。
+- 处理 Stage1 的 Uncertain 时，必须主动做一次候选纠错判断；投资相关材料可优先考虑上市公司、商品、ETF、行业、常见投资标的和常见金融术语作为候选方向。
+- 如果 Stage1 Uncertain 已明确给出候选实体名，且该信息对应的投资观点被保留，不要把候选名完全抹成“某公司/某标的”；除非上下文明显反证，否则必须在对应 Summary 或 Details 中用“疑似/推测为 X”保留候选名。
+- 对 Uncertain 候选按三档处理：高置信纠正可直接使用纠正后的名称，并可写入 Topic、Summary、Details、Canonical Terms、Instruments 或 Entities；中等置信纠正不能进入 Instruments、Entities 或高权重 Terms，但必须在 Summary 或 Details 标“疑似/推测为 X”；低置信则只使用保守描述。
+- 判断置信度时必须结合上下文语义、数字、行业关系、题目、creator、source_type 和候选标的常识；不要只凭谐音猜测。
+- 对中等置信候选，必须在 Quality Flags 写明候选名称、推断依据和不确定性；不要把 ASR 原始错词作为 final Topic 或检索词。
+- 不要因为实体名只有中等置信就删除整条有投资价值的信息；应保留原文支持的价格、利润、涨跌幅、观点强度，并把实体名称的不确定性局部标注清楚。
 - 不要输出 Visual Source Notes、frame id、图片路径、token、cost 或调试信息。
 
 必须严格输出以下 Markdown 模板，本地 parser 只接受这些标题和字段：
