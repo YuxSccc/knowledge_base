@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -183,6 +184,7 @@ class CodexSubagentStageRunner:
             )
         content = _extract_marked_markdown(raw_text, marker=marker)
         prompt_tokens = _estimate_tokens(prompt_text)
+        parsed_usage = parse_codex_token_usage(completed.stdout, completed.stderr, raw_text)
         metadata_json = {
             **prompt_meta,
             "provider": self.provider,
@@ -192,7 +194,7 @@ class CodexSubagentStageRunner:
             "raw_output_path": str(raw_output_path),
             "prompt_chars": len(prompt_text),
             "estimated_prompt_tokens": prompt_tokens,
-            "usage_estimated": True,
+            "usage_estimated": not bool(parsed_usage),
         }
         raw_payload = {
             "provider": self.provider,
@@ -200,13 +202,14 @@ class CodexSubagentStageRunner:
             "stage": stage,
             "raw_output_path": str(raw_output_path),
             "metadata": metadata_json,
+            "usage": parsed_usage,
             "stdout_tail": completed.stdout[-2000:],
             "stderr_tail": completed.stderr[-2000:],
         }
         return StageExecutionResult(
             content=content,
             raw_payload=raw_payload,
-            usage_json={},
+            usage_json=parsed_usage,
             metadata_json=metadata_json,
             provider=self.provider,
             model_name=f"{self.provider}:{self.settings.codex_model}",
@@ -254,6 +257,35 @@ def _estimate_tokens(text: str) -> int:
     return max(1, len(text) // 4)
 
 
+def parse_codex_token_usage(*texts: str) -> dict[str, int]:
+    """Parse Codex CLI's terminal token summary when present.
+
+    The CLI currently reports a single total token count such as:
+
+        tokens used
+        42,007
+
+    It does not provide a stable prompt/completion split, so we only persist
+    total_tokens and leave in/out unset.
+    """
+
+    for text in texts:
+        if not text:
+            continue
+        match = re.search(r"tokens\s+used\s*[\r\n]+([\d,]+)", text, flags=re.IGNORECASE)
+        if not match:
+            match = re.search(r"([\d,]+)\s+tokens\s+used", text, flags=re.IGNORECASE)
+        if not match:
+            continue
+        try:
+            total = int(match.group(1).replace(",", ""))
+        except ValueError:
+            continue
+        if total > 0:
+            return {"total_tokens": total}
+    return {}
+
+
 def stage_result_to_raw_payload(
     *,
     result: StageExecutionResult,
@@ -280,5 +312,6 @@ __all__ = [
     "StageExecutionResult",
     "StageRunner",
     "build_stage_runner",
+    "parse_codex_token_usage",
     "stage_result_to_raw_payload",
 ]

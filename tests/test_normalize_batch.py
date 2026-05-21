@@ -16,7 +16,7 @@ if str(SRC) not in sys.path:
 from personal_kb.config import AppPaths, Settings
 from personal_kb.db import Database
 from personal_kb.normalize import NormalizationService, PROMPT_PLACEHOLDER, STAGE1_TEXT, STAGE2_MERGE, _sanitize_source_text_for_prompt
-from personal_kb.normalization.backends import StageExecutionResult
+from personal_kb.normalization.backends import StageExecutionResult, parse_codex_token_usage
 from personal_kb.note_adapter import MarkdownNoteParseError, parse_model_note_markdown
 from personal_kb.storage import item_paths, stable_id, write_json
 from personal_kb.visual_extraction import VISUAL_RECOGNIZE_STAGE, VISUAL_SELECT_STAGE
@@ -292,6 +292,10 @@ class NormalizeBatchTests(unittest.TestCase):
         self.assertIn("他说 'If...Then' 和 '1+6+N'。", prompt_text)
         self.assertNotIn('"If...Then"', prompt_text)
         self.assertEqual(prompt_meta["chunk_chars"], len(_sanitize_source_text_for_prompt(raw_source)))
+
+    def test_parse_codex_token_usage_from_cli_tail(self) -> None:
+        self.assertEqual(parse_codex_token_usage("anything\ntokens used\n42,007\n"), {"total_tokens": 42007})
+        self.assertEqual(parse_codex_token_usage("no usage here"), {})
 
     def test_stage2_prompt_excludes_ads_and_personal_chatter_cards(self) -> None:
         item = self._create_item("item_stage2_prompt_rules")
