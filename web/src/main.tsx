@@ -33,6 +33,12 @@ const SETTING_SUGGESTIONS: Record<string, string[]> = {
   KB_LLM_MODEL: ["qwen3.5-plus", "qwen3.5-flash", "gpt-5.5", "gpt-5.4"],
   KB_LLM_TEMPERATURE: ["0", "0.1", "0.2"],
   KB_LLM_TIMEOUT_SECONDS: ["600", "900", "1200"],
+  KB_ANSWER_BACKEND: ["openai_compatible", "codex_subagent"],
+  KB_ANSWER_MODEL: ["qwen3.5-plus", "qwen3.5-flash", "gpt-5.5", "gpt-5.4"],
+  KB_ANSWER_TEMPERATURE: ["0", "0.1", "0.2"],
+  KB_ANSWER_TIMEOUT_SECONDS: ["180", "600", "900"],
+  KB_ANSWER_MAX_ITEMS: ["4", "6", "8"],
+  KB_ANSWER_MAX_CARDS_PER_ITEM: ["3", "6", "12"],
   KB_NORMALIZE_BACKEND: ["openai_compatible", "codex_subagent"],
   KB_CODEX_BIN: ["codex"],
   KB_CODEX_MODEL: ["gpt-5.5", "gpt-5.4"],
@@ -60,6 +66,7 @@ const SETTING_SUGGESTIONS: Record<string, string[]> = {
 
 const SETTINGS_GROUP_ORDER = [
   "LLM",
+  "Answer",
   "Normalize",
   "Embedding",
   "Rerank",

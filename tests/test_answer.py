@@ -159,6 +159,54 @@ class AnswerServiceTests(unittest.TestCase):
         user_payload = json.loads(post.call_args.kwargs["json"]["messages"][1]["content"])
         self.assertEqual(len(user_payload["evidence"]), 7)
 
+    def test_codex_answer_backend_returns_openai_like_payload(self) -> None:
+        with tempfile.TemporaryDirectory() as tempdir:
+            root = Path(tempdir)
+            paths = AppPaths.from_root(root)
+            paths.ensure()
+            db = Database(paths.meta_db)
+            try:
+                settings = replace(
+                    self._settings(root),
+                    answer_backend="codex_subagent",
+                    codex_bin="codex",
+                    codex_model="gpt-5.5-test",
+                    codex_reasoning_effort="high",
+                )
+                service = AnswerService(root=root, paths=paths, settings=settings, db=db)
+                payload = {
+                    "model": "unused",
+                    "messages": [
+                        {"role": "system", "content": "只使用证据。"},
+                        {"role": "user", "content": "回答问题。"},
+                    ],
+                }
+
+                def fake_run(command, **kwargs):  # type: ignore[no-untyped-def]
+                    output_path = Path(command[command.index("-o") + 1])
+                    output_path.write_text("回答 [E1]\n", encoding="utf-8")
+                    result = Mock()
+                    result.returncode = 0
+                    result.stdout = "tokens used\n1,234\n"
+                    result.stderr = ""
+                    return result
+
+                with (
+                    patch("personal_kb.answer.shutil.which", return_value="/usr/bin/codex"),
+                    patch("personal_kb.answer.subprocess.run", side_effect=fake_run) as run,
+                ):
+                    response = service._call_llm(payload)
+            finally:
+                db.close()
+
+        self.assertEqual(response["choices"][0]["message"]["content"], "回答 [E1]")
+        self.assertEqual(response["provider"], "codex_subagent")
+        self.assertEqual(response["model"], "codex_subagent:gpt-5.5-test")
+        self.assertEqual(response["usage"], {"total_tokens": 1234})
+        command = run.call_args.args[0]
+        self.assertIn("--ephemeral", command)
+        self.assertIn("gpt-5.5-test", command)
+
 
 if __name__ == "__main__":
     unittest.main()

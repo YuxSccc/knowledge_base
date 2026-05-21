@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -11,7 +13,10 @@ from .config import AppPaths, Settings
 from .db import Database
 from .elasticsearch import ElasticsearchRetrievalService
 from .llm_payloads import build_chat_completion_payload
+from .normalization.backends import parse_codex_token_usage
 from .query_parser_llm import normalize_llm_base_url
+from .storage import stable_id
+from .utils import utc_now_iso
 
 
 def answer_system_prompt() -> str:
@@ -70,6 +75,10 @@ class AnswerService:
         }
 
     def _call_llm(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self.settings.answer_backend == "codex_subagent":
+            return self._call_codex_answer(payload)
+        if self.settings.answer_backend != "openai_compatible":
+            raise RuntimeError(f"unsupported answer backend: {self.settings.answer_backend}")
         if not self.settings.llm_api_key:
             raise RuntimeError("KB_LLM_API_KEY is required for answer synthesis")
         response = httpx.post(
@@ -83,6 +92,68 @@ class AnswerService:
         )
         response.raise_for_status()
         return response.json()
+
+    def _call_codex_answer(self, payload: dict[str, Any]) -> dict[str, Any]:
+        codex_bin = _resolve_codex_bin(self.settings.codex_bin)
+        prompt_text = _codex_answer_prompt(payload)
+        run_id = stable_id("codex_answer", f"{utc_now_iso()}:{prompt_text}", length=24)
+        run_dir = self.paths.tool_cache_dir / "codex_answer_runs" / run_id
+        run_dir.mkdir(parents=True, exist_ok=True)
+        prompt_path = run_dir / "prompt.md"
+        output_path = run_dir / "answer.md"
+        prompt_path.write_text(prompt_text, encoding="utf-8")
+        command = [
+            codex_bin,
+            "exec",
+            "--ephemeral",
+            "--sandbox",
+            "read-only",
+            "-C",
+            str(self.root),
+            "-m",
+            self.settings.codex_model,
+            "-c",
+            f'model_reasoning_effort="{self.settings.codex_reasoning_effort}"',
+            "-o",
+            str(output_path),
+            "-",
+        ]
+        completed = subprocess.run(
+            command,
+            input=prompt_text,
+            text=True,
+            cwd=self.root,
+            capture_output=True,
+            timeout=self.settings.answer_timeout_seconds,
+            check=False,
+        )
+        raw_text = output_path.read_text(encoding="utf-8") if output_path.exists() else completed.stdout
+        if completed.returncode != 0:
+            raise RuntimeError(
+                f"codex answer failed exit={completed.returncode}: {completed.stderr.strip()[-1200:]}"
+            )
+        answer_text = _strip_markdown_fence(raw_text).strip()
+        usage = parse_codex_token_usage(completed.stdout, completed.stderr, raw_text)
+        metadata = {
+            "provider": "codex_subagent",
+            "model": f"codex_subagent:{self.settings.codex_model}",
+            "codex_bin": codex_bin,
+            "codex_reasoning_effort": self.settings.codex_reasoning_effort,
+            "prompt_path": str(prompt_path),
+            "raw_output_path": str(output_path),
+            "prompt_chars": len(prompt_text),
+            "estimated_prompt_tokens": max(1, len(prompt_text) // 4),
+            "usage_estimated": not bool(usage),
+        }
+        return {
+            "provider": "codex_subagent",
+            "model": f"codex_subagent:{self.settings.codex_model}",
+            "choices": [{"message": {"content": answer_text}}],
+            "usage": usage,
+            "metadata": metadata,
+            "stdout_tail": completed.stdout[-2000:],
+            "stderr_tail": completed.stderr[-2000:],
+        }
 
     def _build_request_payload(
         self,
@@ -182,3 +253,36 @@ class AnswerService:
         if "enable_thinking" in payload:
             redacted["enable_thinking"] = payload.get("enable_thinking")
         return redacted
+
+
+def _resolve_codex_bin(value: str) -> str:
+    candidate = value.strip() or "codex"
+    path = Path(candidate).expanduser()
+    if path.exists():
+        return str(path)
+    resolved = shutil.which(candidate)
+    if resolved:
+        return resolved
+    raise RuntimeError(f"Codex executable not found: {candidate}")
+
+
+def _codex_answer_prompt(payload: dict[str, Any]) -> str:
+    messages = payload.get("messages") or []
+    sections = [
+        "你是个人投研知识库的回答后端。请严格根据下列 chat messages 生成最终回答。",
+        "只输出最终 Markdown 答案，不要输出解释、代码块、调试信息或额外前后缀。",
+    ]
+    for index, message in enumerate(messages, start=1):
+        role = str((message or {}).get("role") or "user")
+        content = str((message or {}).get("content") or "")
+        sections.append(f"\n## Message {index}: {role}\n\n{content}")
+    return "\n".join(sections).strip() + "\n"
+
+
+def _strip_markdown_fence(text: str) -> str:
+    stripped = text.strip()
+    if stripped.startswith("```"):
+        lines = stripped.splitlines()
+        if len(lines) >= 2 and lines[-1].strip() == "```":
+            return "\n".join(lines[1:-1]).strip()
+    return stripped

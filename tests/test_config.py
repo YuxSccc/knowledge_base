@@ -42,6 +42,7 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(settings.answer_temperature, 0.2)
         self.assertEqual(settings.answer_max_items, 6)
         self.assertEqual(settings.answer_max_cards_per_item, 3)
+        self.assertEqual(settings.answer_backend, "openai_compatible")
         self.assertEqual(settings.normalize_backend, "openai_compatible")
         self.assertEqual(settings.codex_bin, "codex")
         self.assertEqual(settings.codex_model, "gpt-5.5")
@@ -71,6 +72,7 @@ class SettingsTests(unittest.TestCase):
                 "KB_ANSWER_TIMEOUT_SECONDS": "90",
                 "KB_ANSWER_MAX_ITEMS": "4",
                 "KB_ANSWER_MAX_CARDS_PER_ITEM": "2",
+                "KB_ANSWER_BACKEND": "codex_subagent",
                 "KB_NORMALIZE_BACKEND": "codex_subagent",
                 "KB_CODEX_BIN": "/usr/local/bin/codex",
                 "KB_CODEX_MODEL": "gpt-5.5-test",
@@ -99,6 +101,7 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(settings.answer_timeout_seconds, 90)
         self.assertEqual(settings.answer_max_items, 4)
         self.assertEqual(settings.answer_max_cards_per_item, 2)
+        self.assertEqual(settings.answer_backend, "codex_subagent")
         self.assertEqual(settings.normalize_backend, "codex_subagent")
         self.assertEqual(settings.codex_bin, "/usr/local/bin/codex")
         self.assertEqual(settings.codex_model, "gpt-5.5-test")
@@ -109,6 +112,11 @@ class SettingsTests(unittest.TestCase):
         with TemporaryDirectory() as tempdir:
             with self.assertRaisesRegex(ValueError, "KB_NORMALIZE_BACKEND"):
                 Settings.from_mapping(Path(tempdir), {"KB_NORMALIZE_BACKEND": "unknown"})
+
+    def test_invalid_answer_backend_fails_fast(self) -> None:
+        with TemporaryDirectory() as tempdir:
+            with self.assertRaisesRegex(ValueError, "KB_ANSWER_BACKEND"):
+                Settings.from_mapping(Path(tempdir), {"KB_ANSWER_BACKEND": "unknown"})
 
     def test_settings_can_load_from_mapping_without_environment_mutation(self) -> None:
         with TemporaryDirectory() as tempdir:

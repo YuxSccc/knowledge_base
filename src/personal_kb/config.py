@@ -79,6 +79,7 @@ class Settings:
     answer_timeout_seconds: int = 180
     answer_max_items: int = 6
     answer_max_cards_per_item: int = 3
+    answer_backend: str = "openai_compatible"
     normalize_backend: str = "openai_compatible"
     normalize_chunk_chars: int = 48000
     codex_bin: str = "codex"
@@ -115,6 +116,9 @@ class Settings:
             raise ValueError(
                 "KB_NORMALIZE_BACKEND must be one of: openai_compatible, codex_subagent"
             )
+        answer_backend = values.get("KB_ANSWER_BACKEND", "openai_compatible").strip()
+        if answer_backend not in {"openai_compatible", "codex_subagent"}:
+            raise ValueError("KB_ANSWER_BACKEND must be one of: openai_compatible, codex_subagent")
         return cls(
             bbdown_path=Path(bbdown_path_value).expanduser().resolve() if bbdown_path_value else None,
             ffmpeg_path=values.get("KB_FFMPEG_PATH", "ffmpeg"),
@@ -169,6 +173,7 @@ class Settings:
             answer_timeout_seconds=int(values.get("KB_ANSWER_TIMEOUT_SECONDS", str(values.get("KB_LLM_TIMEOUT_SECONDS", "180")))),
             answer_max_items=int(values.get("KB_ANSWER_MAX_ITEMS", "6")),
             answer_max_cards_per_item=int(values.get("KB_ANSWER_MAX_CARDS_PER_ITEM", "3")),
+            answer_backend=answer_backend,
             normalize_backend=normalize_backend,
             normalize_chunk_chars=int(values.get("KB_NORMALIZE_CHUNK_CHARS", "48000")),
             codex_bin=values.get("KB_CODEX_BIN", "codex").strip(),
