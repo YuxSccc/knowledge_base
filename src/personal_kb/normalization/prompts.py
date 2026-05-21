@@ -101,6 +101,14 @@ def build_stage2_prompt(
 
 任务：把第一阶段 chunk notes 和可选视觉识别证据合并成最终用户可读、可索引的 Normalize V3 Markdown。
 
+角色与上下文：
+- Normalize 是两阶段流程。
+- Stage1 负责从 ASR 文本、原始文本和视觉识别结果中尽量保留信息。它更接近“材料抽取/粗整理”，只做较弱聚合，可能包含 ASR 同音错词、低置信实体、重复信息和局部不确定判断。
+- Stage2 负责最终成稿。你不需要机械继承 Stage1 的 topic、terms 或 card 划分；应根据全部 Stage1 notes 和视觉证据重新组织 Topic Cards、标题、摘要、细节和表格。
+- Stage2 的目标不是压缩成短摘要，而是让用户在不回看原文的情况下，能够详细、结构化、全面地理解有投资价值的内容。
+- 同时，Stage2 输出也是搜索索引的正式来源：Summary、Topic、Terms 用于召回和问答；Details/Tables 用于用户点开 evidence 后深入阅读。
+- 因此，你需要在“信息保留”和“字段可靠性”之间分层处理：有价值但不确定的信息不要轻易删除，可以在 Summary/Details 中标注疑似或推测；但低置信实体不要进入 Instruments、Entities 或高权重 Terms。
+
 硬性约束：
 - 只使用输入中的信息，不要补充行业常识，不要把合理推断写成原文观点。
 - 如果信息来自视觉识别，必须先和文本主线相容；不相容或不确定时写入 quality_flags，不要强行合并。

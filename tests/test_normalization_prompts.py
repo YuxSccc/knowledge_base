@@ -37,6 +37,9 @@ class NormalizationPromptTests(unittest.TestCase):
         )
 
         self.assertIn("不要把原始错词写入 Topic、Canonical Terms、Instruments 或 Entities", stage1_prompt)
+        self.assertIn("Stage2 负责最终成稿", stage2_prompt)
+        self.assertIn("信息保留", stage2_prompt)
+        self.assertIn("字段可靠性", stage2_prompt)
         self.assertIn("必须主动做一次候选纠错判断", stage2_prompt)
         self.assertIn("不要把候选名完全抹成", stage2_prompt)
         self.assertIn("中等置信纠正不能进入 Instruments、Entities 或高权重 Terms", stage2_prompt)
