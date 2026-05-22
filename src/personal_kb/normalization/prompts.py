@@ -6,6 +6,8 @@ from typing import Any
 from .text_chunks import sha256_text
 from .types import STAGE1_TEXT, STAGE2_MERGE
 
+LOCAL_DOCUMENT_SOURCE_TYPES = {"pdf_document", "markdown_document", "text_document"}
+
 
 def build_stage1_prompt(
     *,
@@ -108,6 +110,16 @@ def build_stage2_prompt(
         else "以下是视频截图视觉识别得到的补充证据。它可能包含表格、图表、幻灯片或屏幕文字。只在它能增强或校正文本文档时使用；不要输出 frame id、图片路径或 token/cost。\n\n"
         + visual_notes_text
     )
+    source_native = item.get("source_native") or {}
+    source_organization = ""
+    if isinstance(source_native, dict):
+        source_organization = str(source_native.get("organization_name") or "").strip()
+    metadata_inference_section = _metadata_inference_section(item=item, source_organization=source_organization)
+    include_metadata_inference = bool(metadata_inference_section)
+    processing_section = _stage2_processing_steps(include_metadata_inference=include_metadata_inference)
+    if metadata_inference_section:
+        processing_section = f"{processing_section}\n\n{metadata_inference_section}"
+    organization_metadata_line = f"- organization: {source_organization}\n" if include_metadata_inference else ""
     prompt = f"""你是个人投研知识库 Normalize V3 的 Stage2 合并器。
 
 任务：把 Stage1 notes 和可选 Visual Evidence 合并成最终用户可读、可索引的 Normalize V3 Markdown。
@@ -122,11 +134,15 @@ def build_stage2_prompt(
 
 ## 处理顺序
 
-1. 先理解 item metadata、Stage1 notes、Visual Evidence 的主线。
-2. 重新规划 Topic Cards，不必沿用 Stage1 划分。
-3. 对 ASR 错词、疑似实体、视觉证据数字做置信度判断。
-4. 决定哪些信息进入 Summary、Details、Tables、Terms、Instruments、Entities、Quality Flags。
-5. 严格按模板输出。
+{processing_section}
+
+## 输出语言
+
+- 读者中文母语，基本不了解英文。
+- 面向用户阅读的叙述必须中文化，包括 Doc Description、Doc Summary、Topic、Summary、Details、Quality Flags 和表格标题。
+- 英文只保留在专有名词、证券代码、证券简称、公司英文名、指标缩写、原文固定栏目名和必要检索 term 中，例如 ticker、公司名、FCF yield、EBITDA。
+- 不要整句照搬英文原文；如果英文句子表达的是观点、原因、风险、数据解释或会议讨论，请改写为中文。
+- 不要为了中文化而误译证券简称、公司名、指标名或固定术语。
 
 ## Topic Card 拆分规则
 
@@ -274,7 +290,7 @@ Tables 只放正规研报里也能成立的表格：
 
 Schema Version: 3
 Canonical Title:
-Source Shape:
+{_stage2_inferred_metadata_fields(include_metadata_inference=include_metadata_inference)}Source Shape:
 Coverage Density:
 Time Sensitivity:
 
@@ -329,6 +345,7 @@ Item metadata:
 - item_id: {item.get('item_id')}
 - title: {item.get('title') or ''}
 - creator: {item.get('creator_name') or ''}
+{organization_metadata_line}\
 - source_type: {item.get('source_type') or ''}
 - published_at: {item.get('source_published_at') or ''}
 - source_url: {item.get('source_url') or ''}
@@ -350,3 +367,47 @@ Item metadata:
         "visual_chars": len(visual_notes_text),
     }
     return prompt, meta
+
+
+def _stage2_processing_steps(*, include_metadata_inference: bool) -> str:
+    steps = [
+        "1. 先理解 item metadata、Stage1 notes、Visual Evidence 的主线。",
+        "2. 重新规划 Topic Cards，不必沿用 Stage1 划分。",
+        "3. 对 ASR 错词、疑似实体、视觉证据数字做置信度判断。",
+        "4. 决定哪些信息进入 Summary、Details、Tables、Terms、Instruments、Entities、Quality Flags。",
+    ]
+    if include_metadata_inference:
+        steps.append("5. 按元数据推断规则决定是否填写 Inferred Creator / Inferred Organizations。")
+    steps.append(f"{len(steps) + 1}. 严格按模板输出。")
+    return "\n".join(steps)
+
+
+def _stage2_inferred_metadata_fields(*, include_metadata_inference: bool) -> str:
+    if not include_metadata_inference:
+        return ""
+    return "Inferred Creator:\nInferred Organizations:\n"
+
+
+def _metadata_inference_section(*, item: dict[str, Any], source_organization: str) -> str:
+    source_type = str(item.get("source_type") or "").strip()
+    has_creator = bool(str(item.get("creator_name") or "").strip())
+    has_organization = bool(source_organization)
+    if source_type not in LOCAL_DOCUMENT_SOURCE_TYPES:
+        return ""
+    if has_creator and has_organization:
+        return ""
+
+    missing_parts: list[str] = []
+    if not has_creator:
+        missing_parts.append("作者")
+    if not has_organization:
+        missing_parts.append("机构")
+    missing_text = "、".join(missing_parts) or "元数据"
+    body = (
+        f"- 当前来源是本地文件类文档，且缺少{missing_text}。可以只在高置信时从文件标题、页眉页脚、"
+        "署名、版权信息、报告封面或正文明确表述中推断。\n"
+        "- 如果只能识别机构而不能识别个人作者，把机构写入 Inferred Organizations，不要写入 Inferred Creator。\n"
+        "- 如果不能高置信判断，留空；不要为了补齐字段而猜测。\n"
+        "- Inferred Organizations 可写多个，用中文逗号或英文逗号分隔。"
+    )
+    return f"## 元数据推断规则\n\n{body}\n"

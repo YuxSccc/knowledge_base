@@ -4,6 +4,7 @@ export type ItemSummary = {
   item_id: string;
   title: string;
   creator: string;
+  creator_inferred?: boolean;
   source_type: string;
   source_type_label: string;
   source_url: string;
@@ -206,6 +207,7 @@ export type AddJob = {
 
 export type AddTargetMetadata = {
   display_title?: string;
+  title_mode?: string;
   organization_name?: string;
   author_name?: string;
 };

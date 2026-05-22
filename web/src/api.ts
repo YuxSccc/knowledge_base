@@ -35,6 +35,14 @@ export const api = {
       body: JSON.stringify({ targets, metadata_by_target: metadataByTarget, normalize: true, classify_series: true, index: true })
     });
   },
+  createAddFileJob(files: File[], metadata: AddTargetMetadata = {}): Promise<AddJob> {
+    const body = new FormData();
+    for (const file of files) {
+      body.append("files", file);
+    }
+    body.append("metadata_json", JSON.stringify(metadata));
+    return request("/api/add-files", { method: "POST", body });
+  },
   addJobs(): Promise<{ jobs: AddJob[] }> {
     return request("/api/add-jobs");
   },

@@ -3,13 +3,15 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
+import shutil
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -18,6 +20,7 @@ from pydantic import BaseModel
 from .app import KnowledgeBaseApp
 from .auth import BilibiliAuthService, BilibiliQrSession, ZsxqAuthService
 from .config import AppPaths
+from .documents import SUPPORTED_DOCUMENT_SUFFIXES
 from .item_status import item_health
 from .series import list_series_definitions
 from .storage import item_paths
@@ -181,6 +184,53 @@ def create_app(root: Path | None = None) -> FastAPI:
             normalize=request.normalize,
             classify_series=request.classify_series,
             index=request.index,
+        )
+
+    @app.post("/api/add-files")
+    async def create_add_file_job(
+        files: list[UploadFile] = File(...),
+        metadata_json: str = Form(default="{}"),
+        normalize: bool = Form(default=True),
+        classify_series: bool = Form(default=True),
+        index: bool = Form(default=True),
+    ) -> dict[str, Any]:
+        if not files:
+            raise HTTPException(status_code=400, detail="at least one file is required")
+        for upload in files:
+            suffix = Path(upload.filename or "").suffix.lower()
+            if suffix not in SUPPORTED_DOCUMENT_SUFFIXES:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"unsupported file type: {upload.filename or 'unnamed file'}",
+                )
+        upload_dir = kb.paths.tool_cache_dir / "web_uploads" / uuid4().hex
+        upload_dir.mkdir(parents=True, exist_ok=True)
+        targets: list[str] = []
+        upload_metadata = _parse_upload_metadata(metadata_json)
+        upload_time = _now_iso()
+        metadata_by_target: dict[str, dict[str, str]] = {}
+        try:
+            for index_no, upload in enumerate(files):
+                filename = _safe_upload_filename(upload.filename or f"upload_{index_no + 1}")
+                destination = upload_dir / filename
+                with destination.open("wb") as handle:
+                    while chunk := await upload.read(1024 * 1024):
+                        handle.write(chunk)
+                targets.append(str(destination))
+                metadata_by_target[str(destination)] = {
+                    **upload_metadata,
+                    "published_at_iso": upload_time,
+                    "published_at_raw": f"web_upload:{upload_time}",
+                }
+        except Exception:
+            shutil.rmtree(upload_dir, ignore_errors=True)
+            raise
+        return add_jobs.create(
+            targets=targets,
+            metadata_by_target=metadata_by_target,
+            normalize=normalize,
+            classify_series=classify_series,
+            index=index,
         )
 
     @app.get("/api/add-jobs")
@@ -671,6 +721,16 @@ class AddJobManager:
                 organization_name=metadata.get("organization_name"),
                 author_name=metadata.get("author_name"),
             )
+        if _has_local_document_metadata(metadata):
+            return self.kb.add_local_document(
+                target,
+                display_title=metadata.get("display_title"),
+                title_mode=metadata.get("title_mode"),
+                organization_name=metadata.get("organization_name"),
+                author_name=metadata.get("author_name"),
+                published_at_iso=metadata.get("published_at_iso"),
+                published_at_raw=metadata.get("published_at_raw"),
+            )
         return self.kb.add(target)
 
     def _retry_unavailable_item(self, item: dict[str, Any]) -> Any:
@@ -742,6 +802,38 @@ def _now_iso() -> str:
 
 def _clone_jsonable(value: Any) -> Any:
     return json.loads(json.dumps(value, ensure_ascii=False, default=str))
+
+
+def _safe_upload_filename(filename: str) -> str:
+    base = Path(filename).name.strip().replace("\x00", "")
+    if not base:
+        base = "upload"
+    stem = Path(base).stem or "upload"
+    suffix = Path(base).suffix.lower()
+    safe_stem = re.sub(r"[^\w\u4e00-\u9fff .()（）【】\\-]+", "_", stem, flags=re.UNICODE).strip(" .")
+    return f"{safe_stem or 'upload'}{suffix}"
+
+
+def _parse_upload_metadata(value: str) -> dict[str, str]:
+    try:
+        payload = json.loads(value or "{}")
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=400, detail="invalid metadata_json") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="metadata_json must be an object")
+    result: dict[str, str] = {}
+    for key in ("display_title", "author_name", "organization_name", "title_mode"):
+        text = str(payload.get(key) or "").strip()
+        if text:
+            result[key] = text
+    return result
+
+
+def _has_local_document_metadata(metadata: dict[str, str]) -> bool:
+    return any(
+        str(metadata.get(key) or "").strip()
+        for key in ("display_title", "title_mode", "author_name", "organization_name", "published_at_iso", "published_at_raw")
+    )
 
 
 SETTINGS_CATALOG: list[dict[str, Any]] = [
@@ -818,10 +910,12 @@ def _item_summary(
 ) -> dict[str, Any]:
     note_json = (note or {}).get("note_json") or {}
     health = item_health(item, note, index_status)
+    title = _display_item_title(item, note_json)
     return {
         "item_id": item.get("item_id"),
-        "title": item.get("title") or "",
-        "creator": item.get("creator_name") or "",
+        "title": title,
+        "creator": item.get("creator_name") or note_json.get("inferred_creator") or "",
+        "creator_inferred": bool(not item.get("creator_name") and note_json.get("inferred_creator")),
         "source_type": item.get("source_type") or "",
         "source_type_label": _source_type_label(str(item.get("source_type") or "")),
         "source_url": item.get("source_url") or "",
@@ -845,6 +939,16 @@ def _item_summary(
         "doc_summary": note_json.get("doc_summary") or "",
         "primary_topics": note_json.get("primary_topics") or [],
     }
+
+
+def _display_item_title(item: dict[str, Any], note_json: dict[str, Any]) -> str:
+    source_native = item.get("source_native") or {}
+    title_mode = source_native.get("title_mode") if isinstance(source_native, dict) else None
+    if title_mode == "normalize":
+        canonical_title = str(note_json.get("canonical_title") or "").strip()
+        if canonical_title:
+            return canonical_title
+    return str(item.get("title") or "")
 
 
 def _history_summary(row: dict[str, Any]) -> dict[str, Any]:

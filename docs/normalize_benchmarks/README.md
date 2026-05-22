@@ -22,4 +22,5 @@
 - `cases/mingtai_live_20260521.md`: “明太”是否应识别或候选为明泰铝业。
 - `cases/jinmu_molybdenum_20260517.md`: “金木/木价”是否应候选为金钼股份/钼价，而不是虚构“金木公司”。
 - `cases/cimc_enric_ambiguous_20260521.md`: “中级/中集”在无历史上下文时不应误归为中铝国际；有作者历史上下文时应考虑中集安瑞科候选。
-
+- `cases/jpm_english_language_20260521.md`: 英文研报输入下，用户可读叙述应中文化，英文只保留在必要专有名词和检索 term 中。
+- `cases/weekly_meeting_language_regression_20260505.md`: 中文周会内容在强化中文输出约束后不应退化或丢失周期品种主线。

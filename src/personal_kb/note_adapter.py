@@ -18,6 +18,7 @@ ALLOWED_SOURCE_SHAPES = {
 ALLOWED_COVERAGE_DENSITIES = {"deep", "broad", "balanced", "shallow", "unknown"}
 ALLOWED_TIME_SENSITIVITIES = {"high", "medium", "low", "unknown"}
 ALLOWED_TOPIC_TYPES = {"overview", "viewpoint", "prediction", "risk", "watch", "method", "knowledge", "fact"}
+LOCAL_DOCUMENT_SOURCE_TYPES = {"pdf_document", "markdown_document", "text_document"}
 
 REQUIRED_SECTIONS = (
     "Doc Description",
@@ -37,6 +38,8 @@ class MarkdownNoteParseError(ValueError):
 def canonicalize_model_note(markdown_text: str, *, item: dict[str, Any], generated_at: str) -> dict[str, Any]:
     payload = parse_model_note_markdown(markdown_text)
     cards = payload["topic_cards"]
+    inferred_creator = _inferred_creator(payload, item)
+    organizations = _note_organizations(payload, item)
     canonical_terms = _dedupe(
         [
             *payload["canonical_terms"],
@@ -52,6 +55,7 @@ def canonicalize_model_note(markdown_text: str, *, item: dict[str, Any], generat
     return {
         "schema_version": payload["schema_version"],
         "creator": _as_string(item.get("creator_name")),
+        "inferred_creator": inferred_creator,
         "title": _as_string(item.get("title")),
         "canonical_title": payload["canonical_title"],
         "source_type": _as_string(item.get("source_type")),
@@ -59,7 +63,8 @@ def canonicalize_model_note(markdown_text: str, *, item: dict[str, Any], generat
         "published_at": _as_string(item.get("source_published_at")),
         "generated_at": generated_at,
         "series": _as_dict_list(payload.get("series")),
-        "organizations": _as_string_list(payload.get("organizations")) or _item_organizations(item),
+        "organizations": organizations,
+        "inferred_organizations": _inferred_organizations(payload, item),
         "source_shape": payload["source_shape"],
         "coverage_density": payload["coverage_density"],
         "time_sensitivity": payload["time_sensitivity"],
@@ -99,6 +104,8 @@ def parse_model_note_markdown(markdown_text: str) -> dict[str, Any]:
 
     return {
         "canonical_title": _required_text(top_fields.get("Canonical Title"), "Canonical Title"),
+        "inferred_creator": _as_string(top_fields.get("Inferred Creator")),
+        "inferred_organizations": _parse_values(top_fields.get("Inferred Organizations")),
         "schema_version": schema_version,
         "source_shape": source_shape,
         "coverage_density": coverage_density,
@@ -435,3 +442,32 @@ def _item_organizations(item: dict[str, Any]) -> list[str]:
         return []
     organization = _as_string(source_native.get("organization_name"))
     return [organization] if organization else []
+
+
+def _is_local_document_without_field(item: dict[str, Any], field: str) -> bool:
+    if _as_string(item.get("source_type")) not in LOCAL_DOCUMENT_SOURCE_TYPES:
+        return False
+    if field == "creator":
+        return not _as_string(item.get("creator_name"))
+    if field == "organizations":
+        return not _item_organizations(item)
+    return False
+
+
+def _inferred_creator(payload: dict[str, Any], item: dict[str, Any]) -> str:
+    if not _is_local_document_without_field(item, "creator"):
+        return ""
+    return _as_string(payload.get("inferred_creator"))
+
+
+def _inferred_organizations(payload: dict[str, Any], item: dict[str, Any]) -> list[str]:
+    if not _is_local_document_without_field(item, "organizations"):
+        return []
+    return _as_string_list(payload.get("inferred_organizations"))
+
+
+def _note_organizations(payload: dict[str, Any], item: dict[str, Any]) -> list[str]:
+    explicit = _as_string_list(payload.get("organizations"))
+    item_values = _item_organizations(item)
+    inferred = _inferred_organizations(payload, item)
+    return _dedupe([*explicit, *item_values, *inferred])

@@ -12,7 +12,7 @@ from .answer import AnswerService
 from .bilibili import BilibiliIngestor
 from .config import AppPaths, Settings
 from .db import Database
-from .documents import LocalDocumentIngestor, is_supported_document_path
+from .documents import LocalDocumentIngestor, LocalDocumentUserMeta, is_supported_document_path
 from .elasticsearch import ElasticsearchIndexService, ElasticsearchRetrievalService
 from .extract import ExtractionService
 from .exporter import Exporter
@@ -97,6 +97,32 @@ class KnowledgeBaseApp:
                 return self._add_directory(path)
             return self._add_file(path)
         return self.add_url(target)
+
+    def add_local_document(
+        self,
+        target: str,
+        *,
+        display_title: str | None = None,
+        title_mode: str | None = None,
+        organization_name: str | None = None,
+        author_name: str | None = None,
+        published_at_iso: str | None = None,
+        published_at_raw: str | None = None,
+    ) -> list[dict[str, object]]:
+        path = self._resolve_existing_local_path(target)
+        if path is None or path.is_dir():
+            raise ValueError(f"target is not a local document file: {target}")
+        return self.documents.add(
+            path,
+            user_meta=LocalDocumentUserMeta(
+                title=(display_title or "").strip() or None,
+                title_mode=(title_mode or "").strip() or None,
+                creator_name=(author_name or "").strip() or None,
+                organization_name=(organization_name or "").strip() or None,
+                published_at_iso=(published_at_iso or "").strip() or None,
+                published_at_raw=(published_at_raw or "").strip() or None,
+            ),
+        )
 
     def add_tencent_meeting(
         self,

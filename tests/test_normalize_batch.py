@@ -17,7 +17,7 @@ from personal_kb.config import AppPaths, Settings
 from personal_kb.db import Database
 from personal_kb.normalize import NormalizationService, PROMPT_PLACEHOLDER, STAGE1_TEXT, STAGE2_MERGE, _sanitize_source_text_for_prompt
 from personal_kb.normalization.backends import StageExecutionResult, parse_codex_token_usage
-from personal_kb.note_adapter import MarkdownNoteParseError, parse_model_note_markdown
+from personal_kb.note_adapter import MarkdownNoteParseError, canonicalize_model_note, parse_model_note_markdown
 from personal_kb.storage import item_paths, stable_id, write_json
 from personal_kb.visual_extraction import VISUAL_RECOGNIZE_STAGE, VISUAL_SELECT_STAGE
 
@@ -247,6 +247,47 @@ class NormalizeBatchTests(unittest.TestCase):
         self.assertEqual(parsed["source_shape"], "deep_dive")
         self.assertEqual(parsed["topic_cards"][0]["types"], ["overview", "viewpoint", "knowledge"])
         self.assertEqual(parsed["topic_cards"][0]["details"][0], "黄金更早受实际利率和避险需求影响。")
+
+    def test_local_document_uses_inferred_metadata_when_missing(self) -> None:
+        markdown = MODEL_MARKDOWN.replace(
+            "Canonical Title: 降息周期里的黄金和铜",
+            "Canonical Title: 降息周期里的黄金和铜\nInferred Creator: 李四\nInferred Organizations: 摩根大通, JPMorgan",
+        )
+        note = canonicalize_model_note(
+            markdown,
+            item={
+                "item_id": "item_doc",
+                "title": "报告.pdf",
+                "source_type": "pdf_document",
+                "source_native": {},
+            },
+            generated_at="2026-05-23T00:00:00+08:00",
+        )
+        self.assertEqual(note["creator"], "")
+        self.assertEqual(note["inferred_creator"], "李四")
+        self.assertEqual(note["inferred_organizations"], ["摩根大通", "JPMorgan"])
+        self.assertEqual(note["organizations"], ["摩根大通", "JPMorgan"])
+
+    def test_non_document_does_not_use_inferred_metadata(self) -> None:
+        markdown = MODEL_MARKDOWN.replace(
+            "Canonical Title: 降息周期里的黄金和铜",
+            "Canonical Title: 降息周期里的黄金和铜\nInferred Creator: 李四\nInferred Organizations: 摩根大通",
+        )
+        note = canonicalize_model_note(
+            markdown,
+            item={
+                "item_id": "item_video",
+                "title": "视频",
+                "source_type": "bilibili_video",
+                "creator_name": "UP主",
+                "source_native": {},
+            },
+            generated_at="2026-05-23T00:00:00+08:00",
+        )
+        self.assertEqual(note["creator"], "UP主")
+        self.assertEqual(note["inferred_creator"], "")
+        self.assertEqual(note["inferred_organizations"], [])
+        self.assertEqual(note["organizations"], [])
 
     def test_markdown_parser_rejects_invalid_topic_type(self) -> None:
         with self.assertRaises(MarkdownNoteParseError):

@@ -388,6 +388,98 @@ textarea::placeholder {
 .add-panel .primary {
   min-width: 112px;
 }
+.file-drop-zone {
+  margin: 0 16px 14px;
+  padding: 14px 16px;
+  border: 1px dashed rgba(52, 43, 31, .22);
+  border-radius: 18px;
+  background: rgba(255, 255, 255, .38);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  transition: border-color .16s ease, background .16s ease, transform .16s ease;
+}
+.file-drop-zone strong {
+  display: block;
+  font-size: 14px;
+}
+.file-drop-zone span {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 3px;
+}
+.file-drop-zone.active {
+  border-color: rgba(197, 98, 53, .72);
+  background: rgba(197, 98, 53, .08);
+  transform: translateY(-1px);
+}
+:root[data-theme="dark"] .file-drop-zone {
+  background: rgba(255, 255, 255, .045);
+  border-color: rgba(232, 222, 203, .18);
+}
+:root[data-theme="dark"] .file-drop-zone.active {
+  background: rgba(238, 166, 106, .12);
+  border-color: rgba(238, 166, 106, .65);
+}
+.upload-file-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: -2px 0 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+.upload-file-list span {
+  max-width: min(100%, 520px);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 6px 10px;
+  color: var(--muted);
+  background: rgba(255, 255, 255, .35);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:root[data-theme="dark"] .upload-file-list span {
+  background: rgba(255, 255, 255, .055);
+}
+.segmented-control {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, .28);
+  max-width: 100%;
+}
+.segmented-control button {
+  flex: 0 1 auto;
+  min-height: 34px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--muted);
+  box-shadow: none;
+  font-size: 12px;
+  font-weight: 850;
+  white-space: nowrap;
+}
+.segmented-control button.active {
+  background: rgba(169, 87, 42, .12);
+  color: var(--clay);
+}
+:root[data-theme="dark"] .segmented-control {
+  background: rgba(255, 255, 255, .045);
+}
+:root[data-theme="dark"] .segmented-control button.active {
+  background: rgba(239, 177, 136, .12);
+  color: #efb188;
+}
 .inline-control { display: flex; gap: 10px; align-items: center; color: var(--muted); }
 .inline-control input { width: 72px; border: 1px solid var(--line); border-radius: 12px; padding: 8px; background: #fffaf0; }
 :root[data-theme="dark"] .inline-control input {
@@ -1911,6 +2003,7 @@ textarea::placeholder {
 }
 .modal-card {
   width: min(620px, 100%);
+  max-height: calc(100vh - 48px);
   background: var(--paper-strong);
   border: 1px solid var(--line);
   border-radius: 28px;
@@ -1955,6 +2048,9 @@ textarea::placeholder {
   display: grid;
   gap: 14px;
   padding: 0 20px 20px;
+  max-height: calc(100vh - 150px);
+  overflow: auto;
+  min-width: 0;
 }
 .modal-body label {
   display: grid;
@@ -1967,6 +2063,13 @@ textarea::placeholder {
   margin: 0;
   color: var(--muted);
   line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.file-modal-help {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 .modal-body .input { width: 100%; }
 .modal-textarea {

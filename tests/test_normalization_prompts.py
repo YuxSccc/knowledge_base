@@ -44,11 +44,49 @@ class NormalizationPromptTests(unittest.TestCase):
         self.assertIn("不要把原始错词写入 Topic、Canonical Terms、Instruments 或 Entities", stage1_prompt)
         self.assertIn("## 核心目标", stage2_prompt)
         self.assertIn("## 处理顺序", stage2_prompt)
+        self.assertIn("## 输出语言", stage2_prompt)
+        self.assertIn("读者中文母语，基本不了解英文", stage2_prompt)
+        self.assertNotIn("英文只有基本阅读能力", stage2_prompt)
+        self.assertIn("面向用户阅读的叙述必须中文化", stage2_prompt)
+        self.assertIn("不要整句照搬英文原文", stage2_prompt)
         self.assertIn("Stage2 是最终成稿，不要机械继承 Stage1", stage2_prompt)
+        self.assertNotIn("## 元数据推断规则", stage2_prompt)
+        self.assertNotIn("Inferred Creator", stage2_prompt)
+        self.assertNotIn("Inferred Organizations", stage2_prompt)
         self.assertIn("Stage1 的 Uncertain 不是垃圾信息", stage2_prompt)
         self.assertIn("不得进入 Instruments、Entities、Canonical Terms", stage2_prompt)
         self.assertIn("Types", stage2_prompt)
         self.assertIn("必须从允许枚举中选择", stage2_prompt)
+
+    def test_stage2_only_allows_metadata_inference_for_local_documents(self) -> None:
+        local_item = {
+            "item_id": "item_doc",
+            "title": "报告.pdf",
+            "creator_name": "",
+            "source_type": "pdf_document",
+            "source_published_at": "2026-05-21T00:00:00+08:00",
+            "source_url": "",
+            "source_native": {},
+        }
+        prompt, _ = build_stage2_prompt(
+            item=local_item,
+            stage1_notes=[{"chunk_index": 1, "content": "报告封面显示 J.P. Morgan。"}],
+            visual_state={"status": "skipped_no_video", "content": ""},
+        )
+        self.assertIn("当前来源是本地文件类文档", prompt)
+        self.assertIn("可以只在高置信时", prompt)
+        self.assertIn("Inferred Creator", prompt)
+        self.assertIn("Inferred Organizations", prompt)
+
+        video_item = {**local_item, "source_type": "bilibili_video", "creator_name": "UP主"}
+        prompt, _ = build_stage2_prompt(
+            item=video_item,
+            stage1_notes=[{"chunk_index": 1, "content": "内容"}],
+            visual_state={"status": "skipped_no_video", "content": ""},
+        )
+        self.assertNotIn("元数据推断规则", prompt)
+        self.assertNotIn("Inferred Creator", prompt)
+        self.assertNotIn("Inferred Organizations", prompt)
 
 
 if __name__ == "__main__":

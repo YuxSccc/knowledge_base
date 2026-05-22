@@ -3,8 +3,8 @@ from __future__ import annotations
 import logging
 import re
 import shutil
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +48,16 @@ class LocalDocumentInspection:
     source_text_plain: str
 
 
+@dataclass(frozen=True)
+class LocalDocumentUserMeta:
+    title: str | None = None
+    title_mode: str | None = None
+    creator_name: str | None = None
+    organization_name: str | None = None
+    published_at_iso: str | None = None
+    published_at_raw: str | None = None
+
+
 def is_supported_document_path(path: Path) -> bool:
     return path.is_file() and path.suffix.lower() in SUPPORTED_DOCUMENT_SUFFIXES
 
@@ -59,11 +69,12 @@ class LocalDocumentIngestor:
         self.settings = settings
         self.db = db
 
-    def add(self, path: Path) -> list[dict[str, Any]]:
+    def add(self, path: Path, *, user_meta: LocalDocumentUserMeta | None = None) -> list[dict[str, Any]]:
         resolved = path.expanduser().resolve()
         if not is_supported_document_path(resolved):
             raise ValueError(f"unsupported local document path: {resolved}")
         inspection = self.inspect(resolved)
+        inspection = self._apply_user_meta(inspection, user_meta)
         existing = self.db.get_item_by_key(inspection.canonical_key)
         if existing:
             item = self.db.get_item(existing["item_id"])
@@ -215,9 +226,13 @@ class LocalDocumentIngestor:
     def _inspect_pdf(self, path: Path) -> LocalDocumentInspection:
         file_hash = sha256_file(path)
         reader = PdfReader(str(path))
-        title = path.stem
-        creator_name = None
-        published_dt, published_at_raw = self._choose_published_at(raw_candidates=[], file_path=path)
+        metadata = reader.metadata or {}
+        title = _clean_pdf_title(metadata.get("/Title")) or path.stem
+        creator_name = _clean_pdf_author(metadata.get("/Author"))
+        published_dt, published_at_raw = self._choose_published_at(
+            raw_candidates=[metadata.get("/CreationDate"), metadata.get("/ModDate")],
+            file_path=path,
+        )
         blocks: list[dict[str, Any]] = []
         with pdfplumber.open(str(path)) as pdf:
             for page_number, page in enumerate(pdf.pages, start=1):
@@ -264,6 +279,7 @@ class LocalDocumentIngestor:
                     "original_path": str(path),
                     "filename": path.name,
                     "page_count": len(reader.pages),
+                    "pdf_metadata": _compact_pdf_metadata(metadata),
                 },
             ),
             source_text_payload={
@@ -448,6 +464,60 @@ class LocalDocumentIngestor:
             ),
         )
 
+    def _apply_user_meta(
+        self,
+        inspection: LocalDocumentInspection,
+        user_meta: LocalDocumentUserMeta | None,
+    ) -> LocalDocumentInspection:
+        if user_meta is None:
+            return inspection
+        title_mode = _normalize_title_mode(user_meta.title_mode)
+        title = _select_user_title(inspection, title=_clean_text(user_meta.title or ""), title_mode=title_mode)
+        creator_name = _clean_text(user_meta.creator_name or "") or inspection.creator_name
+        organization_name = _clean_text(user_meta.organization_name or "")
+        published_at_iso = _clean_text(user_meta.published_at_iso or "") or inspection.published_at_iso
+        published_at_raw = _clean_text(user_meta.published_at_raw or "") or inspection.published_at_raw
+        source_timezone = _timezone_suffix(published_at_iso) or inspection.source_timezone
+
+        source_native = dict(inspection.source_native)
+        source_native["title_mode"] = title_mode
+        source_native["parsed_title"] = inspection.title
+        source_native["filename_title"] = inspection.source_path.stem
+        if organization_name:
+            source_native["organization_name"] = organization_name
+        if published_at_iso != inspection.published_at_iso:
+            source_native["uploaded_at"] = published_at_iso
+
+        payload = dict(inspection.source_text_payload)
+        payload.update(
+            {
+                "title": title,
+                "creator_name": creator_name,
+                "published_at": published_at_iso,
+            }
+        )
+        blocks = list(payload.get("blocks") or [])
+
+        return replace(
+            inspection,
+            title=title,
+            creator_name=creator_name,
+            published_at_raw=published_at_raw,
+            published_at_iso=published_at_iso,
+            source_timezone=source_timezone,
+            group_title=title if inspection.group_title == inspection.title else inspection.group_title,
+            source_native=source_native,
+            source_text_payload=payload,
+            source_text_markdown=self._render_markdown(
+                title=title,
+                source_type=inspection.source_type,
+                source_ref=inspection.source_url,
+                creator_name=creator_name,
+                published_at=published_at_iso,
+                blocks=blocks,
+            ),
+        )
+
     def _register_file_asset(self, item_id: str, asset_type: str, path: Path, metadata_json: dict[str, Any]) -> None:
         register_file_asset(
             self.db,
@@ -530,12 +600,77 @@ def _parse_pdf_datetime(raw_value: Any) -> datetime | None:
     hour = int(match.group(4) or 0)
     minute = int(match.group(5) or 0)
     second = int(match.group(6) or 0)
-    dt = datetime(year, month, day, hour, minute, second).astimezone()
+    tzinfo = _parse_pdf_timezone(match.group(7))
+    dt = datetime(year, month, day, hour, minute, second, tzinfo=tzinfo)
+    if dt.tzinfo is None:
+        dt = dt.astimezone()
+    else:
+        dt = dt.astimezone()
     return dt
+
+
+def _parse_pdf_timezone(raw_value: str | None) -> timezone | None:
+    if not raw_value:
+        return None
+    value = raw_value.strip()
+    if value.upper() == "Z":
+        return timezone.utc
+    match = re.match(r"^([+\-])(\d{2})'?(\d{2})'?$", value)
+    if not match:
+        return None
+    sign = 1 if match.group(1) == "+" else -1
+    hours = int(match.group(2))
+    minutes = int(match.group(3))
+    return timezone(sign * timedelta(hours=hours, minutes=minutes))
+
+
+def _clean_pdf_title(raw_value: Any) -> str | None:
+    value = _clean_text(str(raw_value or ""))
+    if not value or value.lower() in {"untitled", "unknown", "none"}:
+        return None
+    return value
+
+
+def _clean_pdf_author(raw_value: Any) -> str | None:
+    value = _clean_text(str(raw_value or ""))
+    if not value or value.lower() in {"system_preview", "unknown", "anonymous", "none"}:
+        return None
+    return value
+
+
+def _compact_pdf_metadata(metadata: Any) -> dict[str, str]:
+    result: dict[str, str] = {}
+    for key, value in dict(metadata or {}).items():
+        text = _clean_text(str(value or ""))
+        if text:
+            result[str(key).lstrip("/")] = text
+    return result
 
 
 def _clean_text(value: str) -> str:
     return re.sub(r"\s+", " ", value).strip()
+
+
+def _normalize_title_mode(value: str | None) -> str:
+    text = str(value or "").strip().lower()
+    if text in {"manual", "filename", "normalize"}:
+        return text
+    return "parsed"
+
+
+def _select_user_title(inspection: LocalDocumentInspection, *, title: str, title_mode: str) -> str:
+    if title_mode == "manual" and title:
+        return title
+    if title_mode == "filename":
+        return inspection.source_path.stem
+    return inspection.title
+
+
+def _timezone_suffix(value: str) -> str | None:
+    match = re.search(r"([+\-]\d{2}:\d{2}|Z)$", value.strip())
+    if not match:
+        return None
+    return "+00:00" if match.group(1) == "Z" else match.group(1)
 
 
 def _clean_extracted_text(value: str) -> str:

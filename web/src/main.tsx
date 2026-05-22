@@ -482,7 +482,7 @@ function LibraryPage(props: {
                 <strong>{item.title}</strong>
                 <small>{item.item_id}</small>
               </span>
-              <span>{item.creator || "unknown"}</span>
+              <span>{item.creator || "unknown"}{item.creator_inferred ? " · 推断" : ""}</span>
               <span>{formatDate(item.published_at)}</span>
               <span className="badges">
                 <Badge>{item.source_type_label || item.source_type}</Badge>
@@ -542,8 +542,12 @@ function AddPage({
     metadata: Record<string, AddTargetMetadata>;
     current: string;
   } | null>(null);
+  const [fileMetadataDialog, setFileMetadataDialog] = useState<{ files: File[] } | null>(null);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [fileUploadMessage, setFileUploadMessage] = useState("");
   const [error, setError] = useState("");
   const [presetError, setPresetError] = useState("");
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     refreshPresets();
@@ -598,6 +602,36 @@ function AddPage({
     } catch (err) {
       setError(String(err));
     }
+  }
+
+  function uploadFiles(files: File[]) {
+    const supported = files.filter((file) => /\.(pdf|md|markdown|txt)$/i.test(file.name));
+    if (!supported.length) {
+      setError("只支持 PDF、Markdown 和 TXT 文件。");
+      return;
+    }
+    setError("");
+    setFileMetadataDialog({ files: supported });
+  }
+
+  async function submitFileUpload(files: File[], metadata: AddTargetMetadata) {
+    setFileUploadMessage(`Uploading ${files.length} file${files.length > 1 ? "s" : ""}...`);
+    try {
+      await api.createAddFileJob(files, metadata);
+      setFileMetadataDialog(null);
+      setFileUploadMessage(`${files.length} 个文件已进入 Add pipeline。`);
+      await refreshJobs();
+    } catch (err) {
+      setFileUploadMessage("");
+      setError(String(err));
+    }
+  }
+
+  function handleDrop(event: React.DragEvent<HTMLElement>) {
+    event.preventDefault();
+    setIsDraggingFile(false);
+    const files = Array.from(event.dataTransfer.files || []);
+    if (files.length) uploadFiles(files);
   }
 
   async function savePreset() {
@@ -698,6 +732,34 @@ function AddPage({
               </select>
             </label>
           </div>
+          <div
+            className={`file-drop-zone ${isDraggingFile ? "active" : ""}`}
+            onDragEnter={(event) => {
+              event.preventDefault();
+              setIsDraggingFile(true);
+            }}
+            onDragOver={(event) => event.preventDefault()}
+            onDragLeave={() => setIsDraggingFile(false)}
+            onDrop={handleDrop}
+          >
+            <div>
+              <strong>Drop files here</strong>
+              <span>PDF / Markdown / TXT 会上传后进入 Add pipeline。</span>
+            </div>
+            <button className="secondary compact" onClick={() => fileInputRef.current?.click()}>Choose files</button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept=".pdf,.md,.markdown,.txt"
+              hidden
+              onChange={(event) => {
+                const files = Array.from(event.target.files || []);
+                event.target.value = "";
+                if (files.length) uploadFiles(files);
+              }}
+            />
+          </div>
           <div className="target-stack">
             {Array.from({ length: targetCount }, (_, index) => (
               <textarea
@@ -718,6 +780,7 @@ function AddPage({
           </div>
           {error && <div className="error">{error}</div>}
           {presetError && <div className="error">{presetError}</div>}
+          {fileUploadMessage && <div className="notice">{fileUploadMessage}</div>}
         </section>
 
         <section className="panel preset-panel">
@@ -794,8 +857,104 @@ function AddPage({
             onSave={saveCurrentMetadata}
           />
         )}
+        {fileMetadataDialog && (
+          <FileMetadataDialog
+            files={fileMetadataDialog.files}
+            onCancel={() => setFileMetadataDialog(null)}
+            onSave={(metadata) => submitFileUpload(fileMetadataDialog.files, metadata)}
+          />
+        )}
       </div>
     </section>
+  );
+}
+
+function FileMetadataDialog(props: {
+  files: File[];
+  onCancel: () => void;
+  onSave: (metadata: AddTargetMetadata) => void;
+}) {
+  const [displayTitle, setDisplayTitle] = useState("");
+  const [titleMode, setTitleMode] = useState<"parsed" | "manual" | "filename" | "normalize">("parsed");
+  const [organizationName, setOrganizationName] = useState("");
+  const [authorName, setAuthorName] = useState("");
+  const isSingleFile = props.files.length === 1;
+  const filenameTitle = isSingleFile ? fileStem(props.files[0].name) : "";
+  const titleInputValue = titleMode === "filename" ? filenameTitle : titleMode === "manual" ? displayTitle : "";
+  const titleInputPlaceholder = titleMode === "filename"
+    ? "使用文件名"
+    : titleMode === "normalize"
+      ? "Normalize 后使用模型生成的标题"
+      : titleMode === "parsed"
+        ? "使用 PDF / Markdown 内部标题"
+        : "输入标题";
+  return (
+    <div className="modal-backdrop" onClick={props.onCancel}>
+      <div className="modal-card" onClick={(event) => event.stopPropagation()}>
+        <div className="panel-title">
+          <span>文件信息</span>
+          <button className="mini-danger" onClick={props.onCancel}>×</button>
+        </div>
+        <div className="modal-body">
+          <p className="modal-help file-modal-help">
+            {props.files.length} 个文件会使用上传时间作为发布时间。标题可用文档内标题、文件名、手动输入或 Normalize 后标题。
+          </p>
+          <div className="upload-file-list">
+            {props.files.slice(0, 5).map((file) => <span key={`${file.name}-${file.size}`}>{file.name}</span>)}
+            {props.files.length > 5 && <span>还有 {props.files.length - 5} 个文件</span>}
+          </div>
+          <label>标题来源
+            <div className="segmented-control">
+              <button className={titleMode === "parsed" ? "active" : ""} onClick={() => setTitleMode("parsed")} type="button">文档标题</button>
+              <button className={titleMode === "filename" ? "active" : ""} onClick={() => setTitleMode("filename")} type="button">文件名</button>
+              <button className={titleMode === "normalize" ? "active" : ""} onClick={() => setTitleMode("normalize")} type="button">Normalize 标题</button>
+              {isSingleFile && <button className={titleMode === "manual" ? "active" : ""} onClick={() => setTitleMode("manual")} type="button">手动填写</button>}
+            </div>
+          </label>
+          {isSingleFile && (
+            <label>标题
+              <input
+                className="input"
+                value={titleInputValue}
+                onChange={(event) => setDisplayTitle(event.target.value)}
+                placeholder={titleInputPlaceholder}
+                disabled={titleMode !== "manual"}
+              />
+            </label>
+          )}
+          <label>作者 / 机构作者
+            <input
+              className="input"
+              value={authorName}
+              onChange={(event) => setAuthorName(event.target.value)}
+              placeholder="可选，用于 Library 过滤和查询"
+            />
+          </label>
+          <label>组织
+            <input
+              className="input"
+              value={organizationName}
+              onChange={(event) => setOrganizationName(event.target.value)}
+              placeholder="可选，例如券商、研究团队或知识来源"
+            />
+          </label>
+          <div className="modal-actions">
+            <button className="ghost" onClick={props.onCancel}>取消</button>
+            <button
+              className="primary"
+              onClick={() => props.onSave({
+                display_title: isSingleFile && titleMode === "manual" ? displayTitle.trim() : "",
+                title_mode: titleMode,
+                author_name: authorName.trim(),
+                organization_name: organizationName.trim()
+              })}
+            >
+              继续导入
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -1949,7 +2108,7 @@ function ItemDetailView({ detail, selectedCardIndex }: { detail: ItemDetail; sel
         <div className="note-header export-header">
           <span>Normalized note</span>
           <h2>{note.canonical_title || detail.item.title}</h2>
-          <p>{detail.item.creator} · {formatDate(detail.item.published_at)} · {detail.item.source_type_label || detail.item.source_type}</p>
+          <p>{detail.item.creator}{detail.item.creator_inferred ? "（推断）" : ""} · {formatDate(detail.item.published_at)} · {detail.item.source_type_label || detail.item.source_type}</p>
           <div className="badges">
             <Badge>{note.source_shape || "unknown shape"}</Badge>
             <Badge>{note.coverage_density || "unknown density"}</Badge>
@@ -2581,6 +2740,10 @@ function uniqueSorted(values: string[]) {
 function isTencentMeetingCurl(value: string) {
   const text = value.trim();
   return /^curl\s+/i.test(text) && (text.includes("meeting.tencent.com") || text.includes(".cos.meeting.tencent.com/") || text.includes("TM-"));
+}
+
+function fileStem(name: string) {
+  return name.replace(/\.[^.]+$/, "");
 }
 
 function hasTencentMeetingMetadata(metadata: AddTargetMetadata | undefined) {
