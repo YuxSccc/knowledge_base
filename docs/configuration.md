@@ -31,6 +31,14 @@ The Web Console QR login calls Bilibili's web QR API and writes a BBDown-style
 file has the required keys and, when online checking is enabled, calls the
 Bilibili nav endpoint to confirm the cookie is still accepted.
 
+Bilibili import performs an account-aware preflight with that cookie before
+downloading media. Free videos and paid/charging/course videos playable by the
+current account continue to BBDown; videos or courses without current-account
+permission are marked skipped and are not downloaded. Direct course URLs such as
+`https://www.bilibili.com/cheese/play/ep...` are supported, and space-page
+imports try to rewrite lesson entries to their cheese URLs before permission
+checking.
+
 Useful variables:
 
 ```bash
@@ -70,7 +78,7 @@ export KB_NORMALIZE_BACKEND="openai_compatible"  # or codex_subagent
 export KB_CODEX_BIN="codex"
 export KB_CODEX_MODEL="gpt-5.5"
 export KB_CODEX_REASONING_EFFORT="high"
-export KB_CODEX_WORKERS="1"
+export KB_CODEX_WORKERS="8"
 ```
 
 `openai_compatible` uses the configured chat API and Batch File support.

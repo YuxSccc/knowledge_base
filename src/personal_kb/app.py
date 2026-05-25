@@ -350,12 +350,23 @@ class KnowledgeBaseApp:
             return []
         return SeriesClassifier(root=self.root, db=self.db).classify_items(items)
 
-    def index(self, target: str | None = None, *, recreate: bool = False) -> list[dict[str, Any]]:
+    def index(
+        self,
+        target: str | None = None,
+        *,
+        recreate: bool = False,
+        use_batch: bool = False,
+        collect_only: bool = False,
+    ) -> list[dict[str, Any]]:
         if recreate and target is not None:
             return [{"status": "rejected", "reason": "recreate_requires_full_index", "target": target}]
+        if collect_only:
+            return self.es_index_service.index_items_batch([], collect_only=True)
         items = self._resolve_items(target)
         if not items:
             return []
+        if use_batch:
+            return self.es_index_service.index_items_batch(items, recreate=recreate)
         attempt_started_at = utc_now_iso()
         try:
             return self.es_index_service.index_items(items, recreate=recreate)
@@ -537,16 +548,15 @@ class KnowledgeBaseApp:
         return "space.bilibili.com/" in url
 
     def _is_bilibili_video_url(self, url: str) -> bool:
-        return "bilibili.com/video/" in url or "b23.tv/" in url
+        return "bilibili.com/video/" in url or "bilibili.com/cheese/play/" in url or "b23.tv/" in url
 
     def _existing_bilibili_items_for_url(self, url: str) -> list[dict[str, Any]]:
         if not self._is_bilibili_video_url(url):
             return []
-        bvid_match = re.search(r"(BV[0-9A-Za-z]+)", url)
-        aid_match = re.search(r"/video/av(\d+)", url, re.IGNORECASE)
+        bvid, aid = self.bilibili._parse_video_identity(url)
         items = self.db.list_bilibili_items_by_video_identity(
-            bvid=bvid_match.group(1) if bvid_match else None,
-            aid=aid_match.group(1) if aid_match else None,
+            bvid=bvid,
+            aid=aid,
         )
         return [
             item

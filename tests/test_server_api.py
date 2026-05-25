@@ -79,3 +79,52 @@ def test_add_file_upload_creates_add_job_target(tmp_path: Path) -> None:
     assert metadata["organization_name"] == "Desk"
     assert metadata["title_mode"] == "normalize"
     assert metadata["published_at_raw"].startswith("web_upload:")
+
+
+def test_add_job_extracts_before_normalize() -> None:
+    class FakeKb:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, str]] = []
+
+        def add(self, target: str) -> list[dict[str, str]]:
+            self.calls.append(("add", target))
+            return [{"item_id": "item_a"}]
+
+        def extract(self, target: str) -> list[dict[str, str]]:
+            self.calls.append(("extract", target))
+            return [{"item_id": target, "status": "transcribed"}]
+
+        def normalize(self, target: str) -> list[dict[str, str]]:
+            self.calls.append(("normalize", target))
+            return [{"item_id": target, "status": "normalized"}]
+
+        def classify_series(self, target: str) -> list[dict[str, str]]:
+            self.calls.append(("classify_series", target))
+            return [{"item_id": target, "status": "classified"}]
+
+        def index(self, target: str) -> list[dict[str, str]]:
+            self.calls.append(("index", target))
+            return [{"item_id": target, "status": "indexed"}]
+
+    kb = FakeKb()
+    manager = AddJobManager(kb)  # type: ignore[arg-type]
+    job = manager.create(
+        targets=["https://example.com/video"],
+        metadata_by_target={},
+        normalize=True,
+        classify_series=True,
+        index=True,
+    )
+    for _ in range(100):
+        current = manager.get(job["job_id"])
+        if current and current["status"] in {"succeeded", "completed_with_errors", "failed"}:
+            break
+        time.sleep(0.02)
+
+    assert kb.calls == [
+        ("add", "https://example.com/video"),
+        ("extract", "item_a"),
+        ("normalize", "item_a"),
+        ("classify_series", "item_a"),
+        ("index", "item_a"),
+    ]

@@ -47,7 +47,7 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(settings.codex_bin, "codex")
         self.assertEqual(settings.codex_model, "gpt-5.5")
         self.assertEqual(settings.codex_reasoning_effort, "high")
-        self.assertEqual(settings.codex_workers, 1)
+        self.assertEqual(settings.codex_workers, 8)
 
     def test_embedding_and_rerank_can_be_overridden_independently(self) -> None:
         with TemporaryDirectory() as tempdir:

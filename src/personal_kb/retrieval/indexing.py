@@ -1,13 +1,22 @@
 from __future__ import annotations
 
+import json
+import logging
 from typing import Any
 
 from ..config import AppPaths, Settings
 from ..db import Database
-from ..storage import stable_id
+from ..storage import stable_id, write_json
 from ..utils import utc_now_iso
-from .clients import DashScopeEmbeddingClient, ElasticsearchClient
+from .clients import DashScopeEmbeddingClient, ElasticsearchClient, _normalize_embedding_usage, _sum_usages
 from .documents import ElasticsearchDocumentBuilder, ElasticsearchTopicCardDocument
+
+logger = logging.getLogger(__name__)
+
+INDEX_BATCH_TOOL_DIR = "index_batches"
+INDEX_BATCH_STAGE = "embedding_index"
+PENDING_BATCH_STATUSES = {"validating", "in_progress", "finalizing", "cancelling", "queued", "running"}
+TERMINAL_FAILED_BATCH_STATUSES = {"failed", "cancelled", "expired"}
 
 
 class ElasticsearchIndexService:
@@ -18,7 +27,12 @@ class ElasticsearchIndexService:
         self.builder = ElasticsearchDocumentBuilder(db=db)
         self.embedding_client = DashScopeEmbeddingClient(settings=settings)
 
-    def index_items(self, items: list[dict[str, Any]], *, recreate: bool = False) -> list[dict[str, Any]]:
+    def index_items(
+        self,
+        items: list[dict[str, Any]],
+        *,
+        recreate: bool = False,
+    ) -> list[dict[str, Any]]:
         client = ElasticsearchClient(settings=self.settings)
         if recreate:
             client.recreate_index()
@@ -107,6 +121,374 @@ class ElasticsearchIndexService:
                 self._record_index_status(item_id=item_id, status="failed", note=note, error_text=str(exc))
                 raise
         return results
+
+    def index_items_batch(
+        self,
+        items: list[dict[str, Any]],
+        *,
+        recreate: bool = False,
+        collect_only: bool = False,
+    ) -> list[dict[str, Any]]:
+        results = self.collect_batch_updates()
+        if collect_only:
+            return results
+        client = ElasticsearchClient(settings=self.settings)
+        if recreate:
+            client.recreate_index()
+        else:
+            client.ensure_index()
+        pending_item_ids = self._pending_batch_item_ids()
+        request_rows: list[dict[str, Any]] = []
+        manifest_documents: list[dict[str, Any]] = []
+        manifest_items: dict[str, dict[str, Any]] = {}
+        for item in items:
+            item_id = str(item["item_id"])
+            note = self.db.get_normalized_note(item_id)
+            if item_id in pending_item_ids:
+                results.append(
+                    {
+                        "item_id": item_id,
+                        "status": "blocked",
+                        "stage": INDEX_BATCH_STAGE,
+                        "reason": "pending_batch",
+                    }
+                )
+                continue
+            try:
+                documents = self.builder.build(item)
+                if not documents:
+                    delete_result = client.delete_items([item_id])
+                    self.db.delete_item_index_status(item_id)
+                    results.append(
+                        {
+                            "item_id": item_id,
+                            "status": "skipped",
+                            "reason": "missing_supported_normalized_note",
+                            "deleted_stale_documents": delete_result.get("deleted", 0),
+                        }
+                    )
+                    continue
+                existing_hits = [] if recreate else client.get_item_documents(item_id)
+                if not isinstance(existing_hits, list):
+                    existing_hits = []
+                if not recreate and self._item_documents_are_current(existing_hits=existing_hits, documents=documents):
+                    self._record_index_status(item_id=item_id, status="succeeded", note=note, document_count=len(documents))
+                    results.append(
+                        {
+                            "item_id": item_id,
+                            "status": "skipped",
+                            "reason": "already_indexed",
+                            "documents": len(documents),
+                        }
+                    )
+                    continue
+                existing_ids = {str(hit.get("_id") or "") for hit in existing_hits}
+                manifest_items[item_id] = {
+                    "item_id": item_id,
+                    "note_updated_at": (note or {}).get("updated_at"),
+                    "document_count": len(documents),
+                    "existing_document_ids": sorted(existing_ids),
+                }
+                for document in documents:
+                    custom_id = f"{document.id}::embedding"
+                    request_rows.append(
+                        {
+                            "custom_id": custom_id,
+                            "method": "POST",
+                            "url": "/v1/embeddings",
+                            "body": {
+                                "model": self.settings.embedding_model,
+                                "input": document.embedding_text,
+                                "dimensions": self.settings.embedding_dimension,
+                                "encoding_format": "float",
+                            },
+                        }
+                    )
+                    manifest_documents.append(
+                        {
+                            "custom_id": custom_id,
+                            "item_id": item_id,
+                            "document_id": document.id,
+                            "payload": document.payload,
+                            "embedding_text": document.embedding_text,
+                        }
+                    )
+            except Exception as exc:
+                self._record_index_status(item_id=item_id, status="failed", note=note, error_text=str(exc))
+                results.append({"item_id": item_id, "status": "failed", "stage": INDEX_BATCH_STAGE, "error_text": str(exc)})
+        if not request_rows:
+            return results
+        submitted = self._submit_embedding_batch(
+            request_rows=request_rows,
+            manifest_items=list(manifest_items.values()),
+            manifest_documents=manifest_documents,
+        )
+        for item in manifest_items.values():
+            item_id = str(item["item_id"])
+            note = self.db.get_normalized_note(item_id)
+            self._record_index_status(
+                item_id=item_id,
+                status="submitted",
+                note=note,
+                document_count=int(item.get("document_count") or 0),
+            )
+            results.append(
+                {
+                    "item_id": item_id,
+                    "status": "submitted",
+                    "stage": INDEX_BATCH_STAGE,
+                    "batch_id": submitted["batch_id"],
+                    "documents": item.get("document_count"),
+                }
+            )
+        return results
+
+    def collect_batch_updates(self) -> list[dict[str, Any]]:
+        results: list[dict[str, Any]] = []
+        batch_client = self.embedding_client
+        for manifest_path in self._pending_manifest_paths():
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            batch_id = str(manifest.get("batch_id") or "")
+            try:
+                batch = batch_client.get_batch(batch_id)
+                status = str(batch.get("status") or "").lower()
+                manifest["remote_status"] = status
+                manifest["last_checked_at"] = utc_now_iso()
+                manifest["batch"] = batch
+                self._write_manifest(manifest_path, manifest)
+                if status in PENDING_BATCH_STATUSES:
+                    results.append(
+                        {
+                            "status": "pending_batch",
+                            "stage": INDEX_BATCH_STAGE,
+                            "batch_id": batch_id,
+                            "remote_status": status,
+                            "items": len(manifest.get("items") or []),
+                            "documents": len(manifest.get("documents") or []),
+                        }
+                    )
+                    continue
+                if status in TERMINAL_FAILED_BATCH_STATUSES:
+                    results.extend(self._fail_embedding_batch(manifest=manifest, error_text=f"embedding batch {status}"))
+                    self._move_manifest_completed(manifest_path)
+                    continue
+                if status != "completed":
+                    results.append(
+                        {
+                            "status": "pending_batch",
+                            "stage": INDEX_BATCH_STAGE,
+                            "batch_id": batch_id,
+                            "remote_status": status or "unknown",
+                            "items": len(manifest.get("items") or []),
+                            "documents": len(manifest.get("documents") or []),
+                        }
+                    )
+                    continue
+                results.extend(self._process_completed_embedding_batch(manifest=manifest, batch=batch))
+                self._move_manifest_completed(manifest_path)
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("index embedding batch collect failed batch_id=%s", batch_id)
+                results.append(
+                    {
+                        "status": "failed",
+                        "stage": INDEX_BATCH_STAGE,
+                        "batch_id": batch_id,
+                        "reason": "collect_failed",
+                        "error_text": str(exc),
+                    }
+                )
+        return results
+
+    def _submit_embedding_batch(
+        self,
+        *,
+        request_rows: list[dict[str, Any]],
+        manifest_items: list[dict[str, Any]],
+        manifest_documents: list[dict[str, Any]],
+    ) -> dict[str, str]:
+        submitted_at = utc_now_iso()
+        batch_key = stable_id("index_batch", f"{submitted_at}:{len(request_rows)}", length=32)
+        request_file = self._pending_dir() / f"{batch_key}.jsonl"
+        request_file.write_text("\n".join(json.dumps(row, ensure_ascii=False) for row in request_rows) + "\n", encoding="utf-8")
+        input_file_id = self.embedding_client.upload_batch_file(request_file)
+        batch = self.embedding_client.create_embedding_batch(input_file_id)
+        batch_id = str(batch["id"])
+        manifest = {
+            "schema_version": 1,
+            "stage": INDEX_BATCH_STAGE,
+            "batch_id": batch_id,
+            "input_file_id": input_file_id,
+            "request_file": str(request_file),
+            "model": self.settings.embedding_model,
+            "embedding_dimension": self.settings.embedding_dimension,
+            "submitted_at": submitted_at,
+            "remote_status": str(batch.get("status") or ""),
+            "items": manifest_items,
+            "documents": manifest_documents,
+            "batch": batch,
+        }
+        manifest_path = self._pending_dir() / f"{batch_id}.json"
+        self._write_manifest(manifest_path, manifest)
+        return {"batch_id": batch_id, "input_file_id": input_file_id, "manifest_path": str(manifest_path)}
+
+    def _process_completed_embedding_batch(self, *, manifest: dict[str, Any], batch: dict[str, Any]) -> list[dict[str, Any]]:
+        client = ElasticsearchClient(settings=self.settings)
+        client.ensure_index()
+        output_by_custom_id: dict[str, dict[str, Any]] = {}
+        failed_by_custom_id: dict[str, str] = {}
+        output_file_id = str(batch.get("output_file_id") or "")
+        if output_file_id:
+            for row in self._read_batch_jsonl_file(output_file_id):
+                custom_id = str(row.get("custom_id") or "")
+                response = row.get("response") or {}
+                status_code = int(response.get("status_code") or 0)
+                if status_code and status_code != 200:
+                    failed_by_custom_id[custom_id] = json.dumps(response.get("body") or response, ensure_ascii=False)
+                    continue
+                body = response.get("body") or {}
+                if not body and isinstance(row.get("body"), dict):
+                    body = row["body"]
+                output_by_custom_id[custom_id] = body
+        error_file_id = str(batch.get("error_file_id") or "")
+        if error_file_id:
+            for row in self._read_batch_jsonl_file(error_file_id):
+                custom_id = str(row.get("custom_id") or "")
+                failed_by_custom_id[custom_id] = json.dumps(row.get("error") or row, ensure_ascii=False)
+
+        documents_by_item: dict[str, list[dict[str, Any]]] = {}
+        for document in manifest.get("documents") or []:
+            documents_by_item.setdefault(str(document["item_id"]), []).append(document)
+        items_by_id = {str(item["item_id"]): item for item in manifest.get("items") or []}
+        results: list[dict[str, Any]] = []
+        for item_id, documents in documents_by_item.items():
+            note = self.db.get_normalized_note(item_id)
+            manifest_item = items_by_id.get(item_id) or {}
+            if not note or note.get("status") != "succeeded":
+                self._record_index_status(item_id=item_id, status="failed", note=note, error_text="normalized note missing during batch collect")
+                results.append({"item_id": item_id, "status": "failed", "stage": INDEX_BATCH_STAGE, "error_text": "normalized note missing"})
+                continue
+            if str((note or {}).get("updated_at") or "") != str(manifest_item.get("note_updated_at") or ""):
+                error_text = "normalized note changed after embedding batch submission"
+                self._record_index_status(item_id=item_id, status="failed", note=note, error_text=error_text)
+                results.append({"item_id": item_id, "status": "failed", "stage": INDEX_BATCH_STAGE, "error_text": error_text})
+                continue
+            embedded_documents: list[ElasticsearchTopicCardDocument] = []
+            usages: list[dict[str, Any]] = []
+            item_failed: list[str] = []
+            for document in documents:
+                custom_id = str(document["custom_id"])
+                if custom_id in failed_by_custom_id:
+                    item_failed.append(f"{custom_id}: {failed_by_custom_id[custom_id]}")
+                    continue
+                body = output_by_custom_id.get(custom_id)
+                if not isinstance(body, dict):
+                    item_failed.append(f"{custom_id}: missing output")
+                    continue
+                data_rows = body.get("data") or []
+                if not data_rows or "embedding" not in data_rows[0]:
+                    item_failed.append(f"{custom_id}: missing embedding")
+                    continue
+                usage = _normalize_embedding_usage(body.get("usage") or {})
+                if usage:
+                    usages.append(usage)
+                payload = {**(document.get("payload") or {}), "embedding": data_rows[0]["embedding"]}
+                embedded_documents.append(
+                    ElasticsearchTopicCardDocument(
+                        id=str(document["document_id"]),
+                        item_id=item_id,
+                        payload=payload,
+                        embedding_text=str(document.get("embedding_text") or ""),
+                    )
+                )
+            if item_failed:
+                error_text = "; ".join(item_failed[:5])
+                self._record_index_status(item_id=item_id, status="failed", note=note, error_text=error_text)
+                results.append({"item_id": item_id, "status": "failed", "stage": INDEX_BATCH_STAGE, "error_text": error_text})
+                continue
+            indexed = 0
+            for document in embedded_documents:
+                client.index_document(document)
+                indexed += 1
+            new_ids = {document.id for document in embedded_documents}
+            existing_ids = {str(document_id) for document_id in manifest_item.get("existing_document_ids") or []}
+            stale_ids = sorted(existing_ids - new_ids)
+            delete_result = client.delete_documents(stale_ids) if stale_ids else {"deleted": 0}
+            usage = _sum_usages(usages)
+            if usage:
+                self._record_embedding_usage(
+                    item_id=item_id,
+                    operation="embedding_index",
+                    usage=usage,
+                    metadata={
+                        "documents": indexed,
+                        "batch_id": manifest.get("batch_id"),
+                        "embedding_dimension": self.settings.embedding_dimension,
+                        "batch_file": True,
+                    },
+                )
+            self._record_index_status(item_id=item_id, status="succeeded", note=note, document_count=indexed)
+            result = {
+                "item_id": item_id,
+                "status": "indexed",
+                "stage": INDEX_BATCH_STAGE,
+                "documents": indexed,
+                "batch_id": manifest.get("batch_id"),
+                "deleted_stale_documents": delete_result.get("deleted", 0),
+            }
+            if usage:
+                result["embedding_usage"] = usage
+            results.append(result)
+        return results
+
+    def _fail_embedding_batch(self, *, manifest: dict[str, Any], error_text: str) -> list[dict[str, Any]]:
+        results: list[dict[str, Any]] = []
+        for item in manifest.get("items") or []:
+            item_id = str(item["item_id"])
+            note = self.db.get_normalized_note(item_id)
+            self._record_index_status(item_id=item_id, status="failed", note=note, error_text=error_text)
+            results.append({"item_id": item_id, "status": "failed", "stage": INDEX_BATCH_STAGE, "error_text": error_text})
+        return results
+
+    def _read_batch_jsonl_file(self, file_id: str) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        text = self.embedding_client.download_file_text(file_id)
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            rows.append(json.loads(line))
+        return rows
+
+    def _pending_batch_item_ids(self) -> set[str]:
+        item_ids: set[str] = set()
+        for manifest_path in self._pending_manifest_paths():
+            try:
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                continue
+            for item in manifest.get("items") or []:
+                item_ids.add(str(item.get("item_id") or ""))
+        return {item_id for item_id in item_ids if item_id}
+
+    def _pending_dir(self):
+        root = self.paths.tool_cache_dir / INDEX_BATCH_TOOL_DIR / "pending"
+        root.mkdir(parents=True, exist_ok=True)
+        self._completed_dir().mkdir(parents=True, exist_ok=True)
+        return root
+
+    def _completed_dir(self):
+        return self.paths.tool_cache_dir / INDEX_BATCH_TOOL_DIR / "completed"
+
+    def _pending_manifest_paths(self):
+        return sorted(self._pending_dir().glob("*.json"))
+
+    def _write_manifest(self, manifest_path, manifest: dict[str, Any]) -> None:
+        write_json(manifest_path, manifest)
+
+    def _move_manifest_completed(self, manifest_path):
+        completed_path = self._completed_dir() / manifest_path.name
+        manifest_path.rename(completed_path)
+        return completed_path
 
     def _record_index_status(
         self,

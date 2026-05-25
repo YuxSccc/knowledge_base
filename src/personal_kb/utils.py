@@ -35,6 +35,8 @@ def run_command(
         cwd=str(cwd),
         env=env,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         capture_output=True,
     )
     if check and completed.returncode != 0:

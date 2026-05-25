@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sys
 import tempfile
 import unittest
@@ -409,6 +410,134 @@ class ElasticsearchTests(unittest.TestCase):
 
                     client.delete_documents.assert_not_called()
                     client.delete_items.assert_not_called()
+            finally:
+                db.close()
+
+    def test_index_batch_submits_embedding_batch_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = AppPaths.from_root(root)
+            paths.ensure()
+            db = Database(paths.meta_db)
+            try:
+                item = _seed(db, paths, item_id="item_batch")
+                settings = _settings(root).__class__(
+                    **{
+                        **_settings(root).__dict__,
+                        "embedding_api_key": "embedding-key",
+                        "embedding_model": "text-embedding-v4",
+                    }
+                )
+                with patch("personal_kb.retrieval.indexing.ElasticsearchClient") as client_cls, patch(
+                    "personal_kb.retrieval.indexing.DashScopeEmbeddingClient"
+                ) as embedding_cls:
+                    client = client_cls.return_value
+                    client.get_item_documents.return_value = []
+                    embedding = embedding_cls.return_value
+                    embedding.upload_batch_file.return_value = "file_input"
+                    embedding.create_embedding_batch.return_value = {"id": "batch_embed", "status": "validating"}
+
+                    result = ElasticsearchIndexService(paths=paths, settings=settings, db=db).index_items_batch([item])
+
+                    self.assertEqual(result[-1]["item_id"], "item_batch")
+                    self.assertEqual(result[-1]["status"], "submitted")
+                    self.assertEqual(result[-1]["batch_id"], "batch_embed")
+                    embedding.upload_batch_file.assert_called_once()
+                    request_file = embedding.upload_batch_file.call_args.args[0]
+                    rows = [json.loads(line) for line in request_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+                    self.assertEqual(len(rows), 2)
+                    self.assertEqual({row["url"] for row in rows}, {"/v1/embeddings"})
+                    self.assertEqual(rows[0]["body"]["model"], "text-embedding-v4")
+                    self.assertEqual(rows[0]["body"]["dimensions"], 1024)
+                    status = db.get_item_index_status("item_batch")
+                    self.assertEqual(status["status"], "submitted")
+                    self.assertEqual(status["document_count"], 2)
+                    manifests = sorted((paths.tool_cache_dir / "index_batches" / "pending").glob("*.json"))
+                    self.assertEqual(len(manifests), 1)
+                    manifest = json.loads(manifests[0].read_text(encoding="utf-8"))
+                    self.assertEqual(manifest["stage"], "embedding_index")
+                    self.assertEqual(manifest["batch_id"], "batch_embed")
+                    self.assertEqual(len(manifest["documents"]), 2)
+            finally:
+                db.close()
+
+    def test_index_batch_collects_embeddings_and_writes_es_docs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = AppPaths.from_root(root)
+            paths.ensure()
+            db = Database(paths.meta_db)
+            try:
+                item = _seed(db, paths, item_id="item_collect")
+                settings = _settings(root).__class__(
+                    **{
+                        **_settings(root).__dict__,
+                        "embedding_api_key": "embedding-key",
+                    }
+                )
+                documents = ElasticsearchDocumentBuilder(db=db).build(item)
+                manifest = {
+                    "schema_version": 1,
+                    "stage": "embedding_index",
+                    "batch_id": "batch_done",
+                    "model": settings.embedding_model,
+                    "embedding_dimension": 1024,
+                    "items": [
+                        {
+                            "item_id": "item_collect",
+                            "note_updated_at": db.get_normalized_note("item_collect")["updated_at"],
+                            "document_count": len(documents),
+                            "existing_document_ids": ["stale_doc"],
+                        }
+                    ],
+                    "documents": [
+                        {
+                            "custom_id": f"{document.id}::embedding",
+                            "item_id": document.item_id,
+                            "document_id": document.id,
+                            "payload": document.payload,
+                            "embedding_text": document.embedding_text,
+                        }
+                        for document in documents
+                    ],
+                }
+                pending = paths.tool_cache_dir / "index_batches" / "pending"
+                pending.mkdir(parents=True)
+                write_json(pending / "batch_done.json", manifest)
+                output_rows = [
+                    {
+                        "custom_id": f"{document.id}::embedding",
+                        "response": {
+                            "status_code": 200,
+                            "body": {
+                                "data": [{"index": 0, "embedding": [index / 10] * 1024}],
+                                "usage": {"input_tokens": 11 + index, "total_tokens": 11 + index},
+                            },
+                        },
+                    }
+                    for index, document in enumerate(documents, start=1)
+                ]
+                with patch("personal_kb.retrieval.indexing.ElasticsearchClient") as client_cls, patch(
+                    "personal_kb.retrieval.indexing.DashScopeEmbeddingClient"
+                ) as embedding_cls:
+                    embedding = embedding_cls.return_value
+                    embedding.get_batch.return_value = {"id": "batch_done", "status": "completed", "output_file_id": "file_output"}
+                    embedding.download_file_text.return_value = "\n".join(json.dumps(row) for row in output_rows)
+                    client = client_cls.return_value
+                    client.delete_documents.return_value = {"deleted": 1}
+
+                    result = ElasticsearchIndexService(paths=paths, settings=settings, db=db).index_items_batch([], collect_only=True)
+
+                    self.assertEqual(result[0]["item_id"], "item_collect")
+                    self.assertEqual(result[0]["status"], "indexed")
+                    self.assertEqual(result[0]["documents"], 2)
+                    self.assertEqual(client.index_document.call_count, 2)
+                    client.delete_documents.assert_called_once_with(["stale_doc"])
+                    self.assertEqual(db.get_item_index_status("item_collect")["status"], "succeeded")
+                    usage_events = db.list_llm_usage_events(scope_type="item", scope_id="item_collect", operation="embedding_index")
+                    self.assertTrue(any(event["operation"] == "embedding_index" for event in usage_events))
+                    self.assertFalse((pending / "batch_done.json").exists())
+                    self.assertTrue((paths.tool_cache_dir / "index_batches" / "completed" / "batch_done.json").exists())
             finally:
                 db.close()
 

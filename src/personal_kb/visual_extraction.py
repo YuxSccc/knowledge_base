@@ -65,11 +65,23 @@ class VideoVisualExtractionService:
             if manifest.get("source_sha256") == source_hash:
                 return {"status": "succeeded", "vision_notes_path": str(notes_path), "cached": True}
 
-        rows, manifest = self._extract_and_ocr_frames(item=item, video_path=video_path, visual_dir=visual_dir, source_hash=source_hash)
-        write_json(visual_dir / "ocr.json", {"summary": self._ocr_summary(item, video_path, manifest, rows), "rows": rows})
+        ocr_state = self._load_current_ocr_rows(video_path=video_path, visual_dir=visual_dir)
+        if not ocr_state["ready"]:
+            return {
+                "status": ocr_state["status"],
+                "vision_notes_path": None,
+                "error": ocr_state.get("error"),
+            }
+        rows = list(ocr_state["rows"])
+        if not rows:
+            self._write_empty_visual_notes(visual_dir, status="no_candidate_frames")
+            return {"status": "no_candidate_frames", "vision_notes_path": str(notes_path), "cached": False}
         selection, selection_usage = self._select_frames(item=item, rows=rows)
         selection["selected"] = self._resolve_selected_frames(item_id=item_id, selected=selection.get("selected") or [])
         write_json(visual_dir / "frame_selection.json", selection)
+        if not selection["selected"]:
+            self._write_empty_visual_notes(visual_dir, status="no_resolved_selected_frames")
+            return {"status": "no_resolved_selected_frames", "vision_notes_path": str(notes_path), "cached": False}
         outputs, vision_usage = self._recognize_selected_frames(selection.get("selected") or [])
         write_json(visual_dir / "vision_notes.json", {"outputs": outputs})
         notes = self._render_vision_notes(outputs)
@@ -149,7 +161,7 @@ class VideoVisualExtractionService:
             return {"ready": True, "status": "skipped_no_video", "requests": []}
         video_path = self._raw_video_path(item_id)
         if video_path is None:
-            return {"ready": False, "status": "skipped_no_raw_video", "requests": [], "error": "missing raw_video asset"}
+            return {"ready": True, "status": "skipped_no_raw_video", "requests": []}
 
         visual_dir = item_paths(self.paths, item_id).extracted_dir / "visual"
         visual_dir.mkdir(parents=True, exist_ok=True)
@@ -157,7 +169,16 @@ class VideoVisualExtractionService:
         if self._is_cache_current(video_path=video_path, visual_dir=visual_dir) and notes_path.exists():
             return {"ready": True, "status": "succeeded", "path": str(notes_path), "requests": []}
 
-        rows = self._ensure_ocr_artifacts(item=item, video_path=video_path, visual_dir=visual_dir)
+        ocr_state = self._load_current_ocr_rows(video_path=video_path, visual_dir=visual_dir)
+        if not ocr_state["ready"]:
+            return {
+                "ready": False,
+                "status": ocr_state["status"],
+                "stage": "visual_extract",
+                "requests": [],
+                "error": ocr_state.get("error"),
+            }
+        rows = list(ocr_state["rows"])
         if not rows:
             self._write_empty_visual_notes(visual_dir, status="no_candidate_frames")
             return {"ready": True, "status": "no_candidate_frames", "path": str(notes_path), "requests": []}
@@ -340,6 +361,25 @@ class VideoVisualExtractionService:
             },
         )
 
+    def process_vision_recognition_batch_error(self, *, request: dict[str, Any], error: dict[str, Any]) -> None:
+        output_path = Path(str(request["output_path"]))
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        prompt_meta = request.get("prompt_meta") or {}
+        ordinal = int(prompt_meta.get("ordinal") or 0)
+        write_json(
+            output_path,
+            {
+                "ordinal": ordinal,
+                "frame": (self._recognition_frame_for_request(str(request["item_id"]), ordinal) or {}),
+                "usage": {},
+                "content": "",
+                "parsed": {},
+                "skipped": True,
+                "error": error,
+                "updated_at": utc_now_iso(),
+            },
+        )
+
     def finalize_frame_selection_if_ready(self, item_id: str) -> bool:
         visual_dir = item_paths(self.paths, item_id).extracted_dir / "visual"
         manifest_path = visual_dir / "frame_selection_shards_manifest.json"
@@ -433,6 +473,39 @@ class VideoVisualExtractionService:
         rows, manifest = self._extract_and_ocr_frames(item=item, video_path=video_path, visual_dir=visual_dir, source_hash=source_hash)
         write_json(ocr_path, {"summary": self._ocr_summary(item, video_path, manifest, rows), "rows": rows})
         return rows
+
+    def _load_current_ocr_rows(self, *, video_path: Path, visual_dir: Path) -> dict[str, Any]:
+        manifest_path = visual_dir / "scene_frames_manifest.json"
+        ocr_path = visual_dir / "ocr.json"
+        if not manifest_path.exists() or not ocr_path.exists():
+            return {
+                "ready": False,
+                "status": "needs_visual_extract",
+                "error": "missing visual OCR artifact; run extract before normalize",
+            }
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            ocr_payload = json.loads(ocr_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            return {
+                "ready": False,
+                "status": "invalid_visual_ocr",
+                "error": f"invalid visual OCR artifact: {exc}",
+            }
+        if manifest.get("source_sha256") != sha256_file(video_path):
+            return {
+                "ready": False,
+                "status": "stale_visual_extract",
+                "error": "visual OCR artifact is stale; run extract before normalize",
+            }
+        rows = ocr_payload.get("rows")
+        if not isinstance(rows, list):
+            return {
+                "ready": False,
+                "status": "invalid_visual_ocr",
+                "error": "visual OCR artifact must contain rows array",
+            }
+        return {"ready": True, "status": "ocr_ready", "rows": rows}
 
     def _is_cache_current(self, *, video_path: Path, visual_dir: Path) -> bool:
         manifest_path = visual_dir / "scene_frames_manifest.json"
@@ -717,6 +790,8 @@ class VideoVisualExtractionService:
                 str(video_path),
             ],
             text=True,
+            encoding="utf-8",
+            errors="replace",
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             cwd=str(self.root),
@@ -745,10 +820,14 @@ class VideoVisualExtractionService:
 
     def _render_vision_notes(self, outputs: list[dict[str, Any]]) -> str:
         lines = ["# Visual Evidence Notes", ""]
+        rendered = 0
         for output in outputs:
+            if output.get("skipped"):
+                continue
             frame = output["frame"]
             parsed = output.get("parsed")
             lines.extend([f"## Candidate {output['ordinal']}: {frame.get('timestamp')}", "", f"- Path: `{frame.get('path')}`", ""])
+            rendered += 1
             if not parsed:
                 lines.extend(["```text", output.get("content") or "", "```", ""])
                 continue
@@ -788,6 +867,8 @@ class VideoVisualExtractionService:
                 for item in parsed.get("uncertain_or_unreadable") or []:
                     lines.append(f"- {item}")
                 lines.append("")
+        if rendered == 0:
+            lines.append("No useful visual evidence selected.")
         return "\n".join(lines).strip() + "\n"
 
 
@@ -840,6 +921,8 @@ def _run_ffmpeg_scene_extract(*, ffmpeg_path: str, video_path: Path, candidates_
             str(candidates_dir / "frame_%05d.jpg"),
         ],
         text=True,
+        encoding="utf-8",
+        errors="replace",
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
@@ -861,7 +944,15 @@ def _run_tesseract(*, image_path: Path, tesseract: str, tessdata_dir: str, lang:
     command = [tesseract, str(image_path), "stdout", "-l", lang, "--psm", psm]
     if Path(tessdata_dir).exists():
         command.extend(["--tessdata-dir", tessdata_dir])
-    completed = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    completed = subprocess.run(
+        command,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+    )
     if completed.returncode != 0:
         raise RuntimeError(completed.stderr.strip())
     return completed.stdout

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
+import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -106,6 +108,26 @@ class FakeStageRunner:
             provider="codex_subagent",
             model_name="codex_subagent:gpt-5.5",
         )
+
+
+class ParallelStageRunner(FakeStageRunner):
+    def __init__(self) -> None:
+        super().__init__()
+        self._lock = threading.Lock()
+        self._stage2_active = 0
+        self.parallel_stage2_seen = threading.Event()
+
+    def run_stage2(self, *, item_id: str, prompt_text: str, prompt_meta: dict[str, object], output_path: Path) -> StageExecutionResult:
+        with self._lock:
+            self._stage2_active += 1
+            if self._stage2_active >= 2:
+                self.parallel_stage2_seen.set()
+        try:
+            self.parallel_stage2_seen.wait(timeout=0.5)
+            return super().run_stage2(item_id=item_id, prompt_text=prompt_text, prompt_meta=prompt_meta, output_path=output_path)
+        finally:
+            with self._lock:
+                self._stage2_active -= 1
 
 
 class NormalizeBatchTests(unittest.TestCase):
@@ -382,7 +404,7 @@ class NormalizeBatchTests(unittest.TestCase):
         service = NormalizationService(
             root=self.root,
             paths=self.paths,
-            settings=replace(self.settings, normalize_backend="codex_subagent", llm_base_url="", llm_api_key=""),
+            settings=replace(self.settings, normalize_backend="codex_subagent"),
             db=self.db,
         )
         fake_runner = FakeStageRunner()
@@ -415,6 +437,81 @@ class NormalizeBatchTests(unittest.TestCase):
         self.assertEqual(results[0]["queue"], "codex_subagent")
         self.assertEqual(results[0]["workers"], 2)
         self.assertEqual(list(service._batch_root().glob("*.json")), [])
+
+    def test_codex_batch_preserves_pending_remote_manifest(self) -> None:
+        item = self._create_item("item_codex_pending", source_type="tencent_meeting_recording")
+        manifest_path = self._write_pending_manifest("batch_codex_pending", [item], stage=VISUAL_SELECT_STAGE)
+        service = NormalizationService(
+            root=self.root,
+            paths=self.paths,
+            settings=replace(self.settings, normalize_backend="codex_subagent"),
+            db=self.db,
+        )
+        runner = FakeStageRunner()
+        service.stage_runner = runner
+
+        with (
+            patch.object(service, "_get_batch", return_value={"id": "batch_codex_pending", "status": "in_progress"}),
+            patch.object(service, "_submit_batch_requests") as submit_mock,
+        ):
+            results = service.normalize_items([item], use_batch=True)
+
+        self.assertTrue(manifest_path.exists())
+        self.assertEqual(results[0]["status"], "submitted")
+        self.assertEqual(results[0]["stage"], VISUAL_SELECT_STAGE)
+        self.assertEqual(results[0]["reason"], "pending_batch")
+        self.assertEqual(runner.stage1_calls, 0)
+        self.assertEqual(runner.stage2_calls, 0)
+        submit_mock.assert_not_called()
+
+    def test_codex_batch_uses_worker_parallelism(self) -> None:
+        items = [self._create_item("item_codex_parallel_a"), self._create_item("item_codex_parallel_b")]
+        service = NormalizationService(
+            root=self.root,
+            paths=self.paths,
+            settings=replace(self.settings, normalize_backend="codex_subagent", llm_base_url="", llm_api_key="", codex_workers=2),
+            db=self.db,
+        )
+        runner = ParallelStageRunner()
+        service.stage_runner = runner
+
+        results = service.normalize_items(items, use_batch=True)
+
+        self.assertTrue(runner.parallel_stage2_seen.is_set())
+        self.assertEqual(sum(1 for row in results if row.get("status") == "normalized"), 2)
+        self.assertEqual(self.db.get_normalized_note("item_codex_parallel_a")["provider"], "codex_subagent")
+        self.assertEqual(self.db.get_normalized_note("item_codex_parallel_b")["provider"], "codex_subagent")
+
+    def test_codex_batch_serializes_visual_batch_state(self) -> None:
+        items = [self._create_item("item_codex_visual_lock_a"), self._create_item("item_codex_visual_lock_b")]
+        service = NormalizationService(
+            root=self.root,
+            paths=self.paths,
+            settings=replace(self.settings, normalize_backend="codex_subagent", llm_base_url="", llm_api_key="", codex_workers=2),
+            db=self.db,
+        )
+        service.stage_runner = FakeStageRunner()
+        active = 0
+        max_active = 0
+        lock = threading.Lock()
+
+        def slow_visual_state(instance: NormalizationService, item: dict[str, object]) -> dict[str, object]:
+            nonlocal active, max_active
+            with lock:
+                active += 1
+                max_active = max(max_active, active)
+            try:
+                time.sleep(0.05)
+                return {"ready": True, "status": "skipped_no_video", "content": "", "path": None}
+            finally:
+                with lock:
+                    active -= 1
+
+        with patch.object(NormalizationService, "_visual_batch_state", slow_visual_state):
+            results = service.normalize_items(items, use_batch=True)
+
+        self.assertEqual(max_active, 1)
+        self.assertEqual(sum(1 for row in results if row.get("status") == "normalized"), 2)
 
     def test_codex_collect_only_without_remote_pending_does_not_require_llm_config(self) -> None:
         service = NormalizationService(
@@ -897,6 +994,70 @@ class NormalizeBatchTests(unittest.TestCase):
         self.assertIn("did not return output or error", by_item["item_visual_missing"]["error"])
         self.assertEqual(self.db.get_normalized_note("item_visual_missing")["status"], "failed")
 
+    def test_visual_recognize_batch_error_skips_frame_without_failing_item(self) -> None:
+        item = self._create_item("item_visual_recognize_error", source_type="tencent_meeting_recording")
+        item_id = str(item["item_id"])
+        visual_dir = item_paths(self.paths, item_id).extracted_dir / "visual"
+        output_path = visual_dir / "vision_outputs" / "frame_0001.json"
+        write_json(
+            visual_dir / "vision_recognition_manifest.json",
+            {
+                "stage": VISUAL_RECOGNIZE_STAGE,
+                "item_id": item_id,
+                "outputs": [
+                    {
+                        "ordinal": 1,
+                        "output_path": str(output_path),
+                        "frame": {"timestamp": "00:00:10", "path": "data/items/item_visual_recognize_error/frame.jpg"},
+                    }
+                ],
+            },
+        )
+        manifest = {
+            "schema_version": 3,
+            "stage": VISUAL_RECOGNIZE_STAGE,
+            "batch_id": "batch_visual_recognize_error",
+            "model": self.settings.visual_vision_model,
+            "items": [
+                {
+                    "custom_id": f"{item_id}::{VISUAL_RECOGNIZE_STAGE}::0001",
+                    "item_id": item_id,
+                    "input_hash": "recognize_hash",
+                    "output_path": str(output_path),
+                    "prompt_meta": {"ordinal": 1},
+                }
+            ],
+        }
+        error_text = json.dumps(
+            {
+                "custom_id": f"{item_id}::{VISUAL_RECOGNIZE_STAGE}::0001",
+                "error": {"code": "data_inspection_failed", "message": "blocked"},
+            },
+            ensure_ascii=False,
+        )
+
+        with patch.object(self.service, "_download_file_text", return_value=error_text):
+            results = self.service._process_completed_visual_recognize_batch(
+                manifest,
+                {"id": "batch_visual_recognize_error", "output_file_id": None, "error_file_id": "file_error_1"},
+            )
+
+        self.assertEqual(results[0]["status"], "stage_skipped")
+        payload = json.loads(output_path.read_text(encoding="utf-8"))
+        self.assertTrue(payload["skipped"])
+        self.assertEqual(payload["error"]["code"], "data_inspection_failed")
+        self.assertTrue((visual_dir / "vision_notes.md").exists())
+        self.assertIsNone(self.db.get_normalized_note(item_id))
+        stage = self.db.conn.execute(
+            """
+            select * from normalize_stage_runs
+            where item_id = ? and stage = ? and input_hash = ?
+            """,
+            (item_id, VISUAL_RECOGNIZE_STAGE, "recognize_hash"),
+        ).fetchone()
+        self.assertIsNotNone(stage)
+        self.assertEqual(stage["status"], "skipped")
+
     def test_batch_rerun_returns_pending_batch_without_resubmitting(self) -> None:
         item = self._create_item("item_pending_rerun")
         self._write_pending_manifest("batch_pending_rerun", [item])
@@ -909,6 +1070,26 @@ class NormalizeBatchTests(unittest.TestCase):
         self.assertEqual(results[0]["status"], "submitted")
         self.assertEqual(results[0]["reason"], "pending_batch")
         submit_mock.assert_not_called()
+
+    def test_collect_keeps_transitional_batch_statuses_pending(self) -> None:
+        statuses = ["queued", "running", "cancelling"]
+        manifests = {}
+        for status in statuses:
+            item = self._create_item(f"item_pending_{status}")
+            manifests[status] = self._write_pending_manifest(f"batch_pending_{status}", [item])
+
+        def fake_get_batch(batch_id: str) -> dict[str, object]:
+            status = batch_id.removeprefix("batch_pending_")
+            return {"id": batch_id, "status": status, "request_counts": {"total": 1}}
+
+        with patch.object(self.service, "_get_batch", side_effect=fake_get_batch):
+            results = self.service._collect_batch_updates()
+
+        self.assertEqual(results, [])
+        for status, manifest_path in manifests.items():
+            self.assertTrue(manifest_path.exists())
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            self.assertEqual(manifest["status"], status)
 
     def test_sync_normalize_abandons_pending_batch_and_keeps_sync_result(self) -> None:
         item = self._create_item("item_sync_wins")

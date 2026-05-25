@@ -190,12 +190,24 @@ class AddJobManager:
                     "add",
                     lambda target=target: self._add_target(target, metadata_by_target.get(target) or {}),
                 )
+                item_ids = _item_ids_from_add_result(add_result)
+                extract_targets = item_ids or [target]
+                for extract_target in extract_targets:
+                    self._run_step(job_id, target_result, "extract", lambda extract_target=extract_target: self.kb.extract(extract_target))
                 if options.get("normalize", True):
-                    self._run_step(job_id, target_result, "normalize", lambda: self.kb.normalize(target))
+                    for normalize_target in extract_targets:
+                        self._run_step(job_id, target_result, "normalize", lambda normalize_target=normalize_target: self.kb.normalize(normalize_target))
                 if options.get("classify_series", True):
-                    self._run_step(job_id, target_result, "classify_series", lambda: self.kb.classify_series(target))
+                    for classify_target in extract_targets:
+                        self._run_step(
+                            job_id,
+                            target_result,
+                            "classify_series",
+                            lambda classify_target=classify_target: self.kb.classify_series(classify_target),
+                        )
                 if options.get("index", True):
-                    self._run_step(job_id, target_result, "index", lambda: self.kb.index(target))
+                    for index_target in extract_targets:
+                        self._run_step(job_id, target_result, "index", lambda index_target=index_target: self.kb.index(index_target))
                 target_result["status"] = "succeeded"
                 target_result["add_results"] = add_result
             except Exception as exc:  # noqa: BLE001
@@ -357,6 +369,22 @@ def _new_job_id() -> str:
 
 def _clone_jsonable(value: Any) -> Any:
     return json.loads(json.dumps(value, ensure_ascii=False, default=str))
+
+
+def _item_ids_from_add_result(add_result: Any) -> list[str]:
+    item_ids: list[str] = []
+    if not isinstance(add_result, list):
+        return item_ids
+    for row in add_result:
+        if not isinstance(row, dict):
+            continue
+        status = str(row.get("status") or "").strip()
+        if status in {"ignored", "unavailable", "skipped_unavailable"}:
+            continue
+        item_id = str(row.get("item_id") or "").strip()
+        if item_id and item_id not in item_ids:
+            item_ids.append(item_id)
+    return item_ids
 
 
 def _has_local_document_metadata(metadata: dict[str, str]) -> bool:

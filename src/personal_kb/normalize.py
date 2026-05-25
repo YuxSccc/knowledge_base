@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import logging
 import shutil
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -42,6 +44,7 @@ logger = logging.getLogger(__name__)
 
 _sanitize_source_text_for_prompt = sanitize_source_text_for_prompt
 _sha256_text = sha256_text
+_VISUAL_BATCH_STATE_LOCK = threading.Lock()
 
 
 class NormalizationService:
@@ -100,8 +103,6 @@ class NormalizationService:
 
             recovered = self._recover_local_note_if_present(item_id, existing=existing)
             if recovered is not None:
-                if item_id in pending:
-                    self._remove_items_from_pending_manifests([item_id])
                 results.append(
                     {
                         "item_id": item_id,
@@ -287,11 +288,9 @@ class NormalizationService:
         updated_final_item_ids: set[str],
         pending: dict[str, dict[str, Any]],
     ) -> list[dict[str, Any]]:
-        # Keep the first production integration conservative: each item uses an
-        # isolated Codex exec and DB writes stay on the main thread. The
-        # scripts remain available for ad-hoc parallel full-library runs.
         visual_select_requests: list[dict[str, Any]] = []
         visual_recognize_requests: list[dict[str, Any]] = []
+        runnable_items: list[dict[str, Any]] = []
         for item in items:
             item_id = str(item["item_id"])
             if item_id in updated_final_item_ids:
@@ -320,51 +319,30 @@ class NormalizationService:
                     }
                 )
                 continue
-            try:
-                if item_id in pending:
-                    self._remove_items_from_pending_manifests([item_id])
-                stage1_state = self._stage1_state(item)
-                if not stage1_state["ready"]:
-                    self._run_stage1_sync(item)
-                visual_state = self._visual_batch_state(item)
-                if not visual_state["ready"]:
-                    requests = list(visual_state.get("requests") or [])
-                    if visual_state.get("stage") == VISUAL_SELECT_STAGE:
-                        visual_select_requests.extend(requests)
-                    elif visual_state.get("stage") == VISUAL_RECOGNIZE_STAGE:
-                        visual_recognize_requests.extend(requests)
-                    if requests:
-                        continue
+            if item_id in pending:
+                for row in pending[item_id].values():
                     results.append(
                         {
                             "item_id": item_id,
-                            "status": "blocked",
-                            "stage": visual_state.get("stage") or "visual",
-                            "reason": visual_state.get("status"),
-                            "queue": "codex_subagent",
+                            "status": "submitted",
+                            "stage": row["stage"],
+                            "batch_id": row["batch_id"],
+                            "reason": "pending_batch",
                         }
                     )
-                    continue
-                note = self._run_stage2_sync(
-                    item,
-                    stage1_notes=self._read_stage1_notes(item_id),
-                    visual_state=visual_state,
-                )
-                results.append(
-                    {
-                        "item_id": item_id,
-                        "status": "normalized",
-                        "provider": note["provider"],
-                        "model": note["model_name"],
-                        "schema_version": 3,
-                        "queue": "codex_subagent",
-                        "workers": self.settings.codex_workers,
-                    }
-                )
-            except Exception as exc:  # noqa: BLE001
-                logger.exception("codex normalize queue failed item_id=%s", item_id)
-                self._mark_item_failed(item_id, str(exc), provider="codex_subagent")
-                results.append({"item_id": item_id, "status": "failed", "error": str(exc), "queue": "codex_subagent"})
+                continue
+            runnable_items.append(item)
+
+        for row in self._run_codex_queue_items(runnable_items):
+            if row.get("status") == "_visual_requests":
+                requests = list(row.get("requests") or [])
+                if row.get("stage") == VISUAL_SELECT_STAGE:
+                    visual_select_requests.extend(requests)
+                elif row.get("stage") == VISUAL_RECOGNIZE_STAGE:
+                    visual_recognize_requests.extend(requests)
+                continue
+            results.append(row)
+
         if visual_select_requests:
             batch_id, _manifest = self._submit_batch_requests(
                 requests=visual_select_requests,
@@ -400,6 +378,88 @@ class NormalizationService:
                     }
                 )
         return results
+
+    def _run_codex_queue_items(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if not items:
+            return []
+        workers = min(max(1, self.settings.codex_workers), len(items))
+        if workers == 1:
+            rows: list[dict[str, Any]] = []
+            for item in items:
+                rows.extend(self._run_codex_queue_item(item))
+            return rows
+
+        rows: list[dict[str, Any]] = []
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="codex-normalize") as executor:
+            futures = {executor.submit(self._run_codex_queue_item_in_worker, item): item for item in items}
+            for future in as_completed(futures):
+                item = futures[future]
+                item_id = str(item["item_id"])
+                try:
+                    rows.extend(future.result())
+                except Exception as exc:  # noqa: BLE001
+                    logger.exception("codex normalize worker failed item_id=%s", item_id)
+                    self._mark_item_failed(item_id, str(exc), provider="codex_subagent")
+                    rows.append({"item_id": item_id, "status": "failed", "error": str(exc), "queue": "codex_subagent"})
+        return rows
+
+    def _run_codex_queue_item_in_worker(self, item: dict[str, Any]) -> list[dict[str, Any]]:
+        db = Database(self.paths.meta_db)
+        try:
+            service = NormalizationService(root=self.root, paths=self.paths, settings=self.settings, db=db)
+            service.stage_runner = self.stage_runner
+            return service._run_codex_queue_item(item)
+        finally:
+            db.close()
+
+    def _run_codex_queue_item(self, item: dict[str, Any]) -> list[dict[str, Any]]:
+        item_id = str(item["item_id"])
+        try:
+            stage1_state = self._stage1_state(item)
+            if not stage1_state["ready"]:
+                self._run_stage1_sync(item)
+            with _VISUAL_BATCH_STATE_LOCK:
+                visual_state = self._visual_batch_state(item)
+            if not visual_state["ready"]:
+                requests = list(visual_state.get("requests") or [])
+                if requests:
+                    return [
+                        {
+                            "item_id": item_id,
+                            "status": "_visual_requests",
+                            "stage": visual_state.get("stage") or "visual",
+                            "requests": requests,
+                        }
+                    ]
+                return [
+                    {
+                        "item_id": item_id,
+                        "status": "blocked",
+                        "stage": visual_state.get("stage") or "visual",
+                        "reason": visual_state.get("status"),
+                        "queue": "codex_subagent",
+                    }
+                ]
+            note = self._run_stage2_sync(
+                item,
+                stage1_notes=self._read_stage1_notes(item_id),
+                visual_state=visual_state,
+            )
+            return [
+                {
+                    "item_id": item_id,
+                    "status": "normalized",
+                    "provider": note["provider"],
+                    "model": note["model_name"],
+                    "schema_version": 3,
+                    "queue": "codex_subagent",
+                    "workers": self.settings.codex_workers,
+                }
+            ]
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("codex normalize queue failed item_id=%s", item_id)
+            self._mark_item_failed(item_id, str(exc), provider="codex_subagent")
+            return [{"item_id": item_id, "status": "failed", "error": str(exc), "queue": "codex_subagent"}]
 
     def collect_batch_updates(self) -> list[dict[str, Any]]:
         if self.settings.normalize_backend == "codex_subagent":
@@ -676,7 +736,7 @@ class NormalizationService:
             batch_payload = self._get_batch(batch_id)
             self._log_batch_payload("collect", batch_id, batch_payload)
             status = str(batch_payload.get("status") or "")
-            if status in {"validating", "in_progress", "finalizing"}:
+            if status in {"validating", "queued", "running", "in_progress", "finalizing", "cancelling"}:
                 updated = dict(manifest)
                 updated["status"] = status
                 self.batch_store.write_manifest(manifest_path, updated)
@@ -684,7 +744,7 @@ class NormalizationService:
             if status == "completed":
                 results.extend(self._process_completed_batch(manifest_path, manifest, batch_payload))
                 continue
-            if status in {"failed", "cancelled", "cancelling", "expired"}:
+            if status in {"failed", "cancelled", "expired"}:
                 results.extend(self._process_failed_batch(manifest_path, manifest, batch_payload))
                 continue
         return results
@@ -861,9 +921,31 @@ class NormalizationService:
                     continue
                 processed.add(custom_id)
                 item_id = str(request["item_id"])
-                error_text = json.dumps(payload.get("error"), ensure_ascii=False)
-                self._mark_stage_failed(item_id, VISUAL_RECOGNIZE_STAGE, error_text, request=request, manifest=manifest, payload=payload)
-                results.append({"item_id": item_id, "status": "failed", "stage": VISUAL_RECOGNIZE_STAGE, "error": error_text, "batch_id": manifest["batch_id"]})
+                touched_items.add(item_id)
+                error = payload.get("error") or {}
+                error_text = json.dumps(error, ensure_ascii=False)
+                self.visual.process_vision_recognition_batch_error(request=request, error=error if isinstance(error, dict) else {"message": error_text})
+                self._upsert_stage_run(
+                    item_id=item_id,
+                    stage=VISUAL_RECOGNIZE_STAGE,
+                    status="skipped",
+                    model=str(manifest.get("model") or self.settings.visual_vision_model),
+                    batch_id=str(manifest["batch_id"]),
+                    input_hash=str(request["input_hash"]),
+                    output_path=Path(str(request["output_path"])),
+                    usage_json={},
+                    metadata_json={**(request.get("prompt_meta") or {}), "skip_reason": error},
+                    error_text=error_text,
+                )
+                results.append(
+                    {
+                        "item_id": item_id,
+                        "status": "stage_skipped",
+                        "stage": VISUAL_RECOGNIZE_STAGE,
+                        "error": error_text,
+                        "batch_id": manifest["batch_id"],
+                    }
+                )
         results.extend(self._mark_missing_batch_outputs(manifest=manifest, stage=VISUAL_RECOGNIZE_STAGE, request_by_id=request_by_id, processed=processed))
         for item_id in touched_items:
             self.visual.finalize_vision_notes_if_ready(item_id)
@@ -1277,9 +1359,9 @@ class NormalizationService:
         status = str(result.get("status") or "")
         path_text = result.get("vision_notes_path")
         path = Path(str(path_text)) if path_text else None
-        if status in {"skipped_no_video", "skipped_disabled", "disabled"}:
+        if status in {"skipped_no_video", "skipped_no_raw_video", "skipped_disabled", "disabled"}:
             return {"ready": True, "status": status, "content": "", "path": str(path) if path else None, "usage": result.get("usage") or {}}
-        if status in {"succeeded", "cached"} and path and path.exists():
+        if status in {"succeeded", "cached", "no_candidate_frames", "no_resolved_selected_frames"} and path and path.exists():
             metadata = self._visual_terminal_metadata(path.parent)
             return {
                 "ready": True,

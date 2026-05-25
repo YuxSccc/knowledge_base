@@ -209,4 +209,6 @@ This design deliberately keeps answer synthesis downstream of retrieval quality.
 
 `kb index --recreate` deletes and recreates the ES index before indexing. It is required after changing the embedding dimension or when upgrading from a pre-vector mapping. Normal indexing writes the current topic-card docs first and only then deletes stale card ids for that item, so a failed rewrite does not remove previously searchable results. If an item no longer has a supported normalized note, indexing deletes any existing docs for that item instead of leaving stale search results.
 
+`kb index --batch` uses the OpenAI-compatible Batch File API for embedding requests. Each run first collects completed embedding batches and writes ES documents, then submits a new `/v1/embeddings` batch for stale or missing topic-card docs and exits without polling. `kb index --collect-only` only collects completed embedding batches and does not submit new requests.
+
 Deletion commands remove ES docs by `item_id` before local note or item deletion. ES connection errors are surfaced instead of falling back to hidden local search.

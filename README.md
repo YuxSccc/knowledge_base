@@ -21,6 +21,7 @@
   - 自动统一 `BV / av` 去重
   - BBDown 自动下载到 `data/tool_cache/bbdown/`
   - 新导入默认保存带音频的视频原件，便于 ASR 和画面信息抽取
+  - 导入前会用当前 BBDown 登录 cookie 调用 Bilibili Web API 做低成本权限预检：免费视频和当前账号可播放的付费/充电/课程视频会继续下载；当前账号无权限的内容会标记为跳过，不进入下载和 ASR
   - 未登录导致试看片段时，会按源视频时长与实际媒体时长校验并报错
 
 - `youtube_video`
@@ -166,7 +167,7 @@ Bilibili 登录：
 ./kb login-bilibili
 ```
 
-Web Console 的 Settings 页面也支持检测 Bilibili 登录状态，并通过二维码登录写入 BBDown cookie。
+Web Console 的 Settings 页面也支持检测 Bilibili 登录状态，并通过二维码登录写入 BBDown cookie。Bilibili 空间页批量导入会复用该 cookie 做账号态权限预检，因此只会下载免费或当前账号有权限观看的付费/充电/课程视频；无权限视频和课程会被内部标记为跳过，后续重复同步同一空间页不会反复尝试下载。课程链接 `https://www.bilibili.com/cheese/play/ep...` 可以直接添加；空间页里识别到的课程条目会优先转换为对应的 cheese 链接再判断权限。
 
 如果 BBDown 未登录或 cookie 过期，部分受限视频可能只能下载试看片段。导入流程会用源视频时长和实际媒体时长做校验，发现明显截断时直接报错，不会静默写入残缺内容。
 
@@ -334,7 +335,7 @@ export KB_NORMALIZE_BACKEND="codex_subagent"
 export KB_CODEX_BIN="codex"
 export KB_CODEX_MODEL="gpt-5.5"
 export KB_CODEX_REASONING_EFFORT="high"
-export KB_CODEX_WORKERS="1"
+export KB_CODEX_WORKERS="8"
 ./kb normalize --batch
 ```
 
@@ -418,10 +419,14 @@ docker restart personal-kb-es
 
 ```bash
 ./kb index
+./kb index --batch
+./kb index --collect-only
 ./kb index "creator_name"
 ./kb index item_44f156d20fefb8ba
 ./kb index --recreate
 ```
+
+`index --batch` 使用 OpenAI-compatible Batch File API 提交 embedding 请求。每次执行会先收集已完成的 embedding batch、写入 ES，然后为需要更新的 topic card 提交新的 `/v1/embeddings` batch 并退出，不轮询等待。`index --collect-only` 只收集已完成的 embedding batch，不提交新请求。`--recreate` 只能用于全量索引。
 
 删除 ES 索引文档：
 

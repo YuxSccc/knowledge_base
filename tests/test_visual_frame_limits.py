@@ -4,6 +4,7 @@ from personal_kb.visual_extraction import (
     _compact_frame,
     _deterministic_downsample,
     _limit_frames_per_minute,
+    _run_ffmpeg_scene_extract,
 )
 
 
@@ -84,3 +85,27 @@ def test_compact_frame_preview_keeps_signal_lines_after_low_signal_prefix() -> N
 
     assert "指标A" in compact["preview"]
     assert "指标B" in compact["preview"]
+
+
+def test_run_ffmpeg_scene_extract_decodes_invalid_utf8_stderr(tmp_path) -> None:
+    fake_ffmpeg = tmp_path / "fake_ffmpeg"
+    fake_ffmpeg.write_text(
+        "#!/usr/bin/env python3\n"
+        "import sys\n"
+        "sys.stderr.buffer.write(b'scene-log-\\xe7')\n",
+        encoding="utf-8",
+    )
+    fake_ffmpeg.chmod(0o755)
+    candidates_dir = tmp_path / "frames"
+    candidates_dir.mkdir()
+
+    stderr = _run_ffmpeg_scene_extract(
+        ffmpeg_path=str(fake_ffmpeg),
+        video_path=tmp_path / "video.mp4",
+        candidates_dir=candidates_dir,
+        threshold=0.1,
+        width=1280,
+    )
+
+    assert "scene-log-" in stderr
+    assert "\ufffd" in stderr

@@ -150,6 +150,27 @@ class AppNormalizeTests(unittest.TestCase):
         self.assertEqual(index_status["note_updated_at"], now)
         self.assertEqual(index_status["error_text"], "es unavailable")
 
+    def test_index_batch_uses_embedding_batch_service(self) -> None:
+        self._upsert_item("item_ready", status="extracted")
+
+        with patch.object(self.app.es_index_service, "index_items_batch", return_value=[{"status": "submitted"}]) as index_mock:
+            result = self.app.index("item_ready", use_batch=True)
+
+        self.assertEqual(result, [{"status": "submitted"}])
+        index_mock.assert_called_once()
+        self.assertFalse(index_mock.call_args.kwargs["recreate"])
+
+    def test_index_collect_only_collects_embedding_batch_without_resolving_items(self) -> None:
+        with patch.object(self.app, "_resolve_items", side_effect=AssertionError("target should not be resolved")), patch.object(
+            self.app.es_index_service,
+            "index_items_batch",
+            return_value=[{"status": "pending_batch"}],
+        ) as index_mock:
+            result = self.app.index(use_batch=True, collect_only=True)
+
+        self.assertEqual(result, [{"status": "pending_batch"}])
+        index_mock.assert_called_once_with([], collect_only=True)
+
 
 if __name__ == "__main__":
     unittest.main()

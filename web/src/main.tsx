@@ -43,7 +43,7 @@ const SETTING_SUGGESTIONS: Record<string, string[]> = {
   KB_CODEX_BIN: ["codex"],
   KB_CODEX_MODEL: ["gpt-5.5", "gpt-5.4"],
   KB_CODEX_REASONING_EFFORT: ["medium", "high", "xhigh"],
-  KB_CODEX_WORKERS: ["1", "2", "3"],
+  KB_CODEX_WORKERS: ["8", "4", "1"],
   KB_EMBEDDING_BASE_URL: [
     "https://dashscope.aliyuncs.com/compatible-mode/v1",
     "https://api.openai.com/v1",

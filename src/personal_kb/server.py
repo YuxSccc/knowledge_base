@@ -88,6 +88,8 @@ class NormalizeRequest(BaseModel):
 class IndexRequest(BaseModel):
     target: str | None = None
     recreate: bool = False
+    batch: bool = False
+    collect_only: bool = False
 
 
 def create_app(root: Path | None = None) -> FastAPI:
@@ -354,20 +356,20 @@ def create_app(root: Path | None = None) -> FastAPI:
         for spec in SETTINGS_CATALOG:
             key = spec["key"]
             row = stored.get(key)
-            value = str((row or {}).get("value") or "")
-            if not value:
-                value = os.environ.get(key, "")
+            env_value = os.environ.get(key, "")
+            value = str((row or {}).get("value") or "") or env_value
             if not value and spec.get("settings_attr"):
                 default_value = getattr(kb.settings, str(spec["settings_attr"]), "")
                 value = "" if default_value is None else str(default_value)
             is_secret = bool(spec.get("is_secret") or (row or {}).get("is_secret"))
+            source = "database" if row else ("environment" if key in os.environ else "default")
             settings.append(
                 {
                     **spec,
                     "value": "" if is_secret else value,
                     "has_value": bool(value),
                     "masked_value": _mask_secret(value) if is_secret and value else "",
-                    "source": "database" if row else ("environment" if key in os.environ else "default"),
+                    "source": source,
                     "updated_at": (row or {}).get("updated_at"),
                 }
             )
@@ -408,7 +410,14 @@ def create_app(root: Path | None = None) -> FastAPI:
 
     @app.post("/api/index")
     def index(request: IndexRequest) -> dict[str, Any]:
-        return {"results": kb.index(request.target, recreate=request.recreate)}
+        return {
+            "results": kb.index(
+                request.target,
+                recreate=request.recreate,
+                use_batch=request.batch,
+                collect_only=request.collect_only,
+            )
+        }
 
     @app.post("/api/retrieve")
     def retrieve(request: AskRequest) -> dict[str, Any]:

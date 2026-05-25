@@ -66,6 +66,16 @@ def build_parser() -> argparse.ArgumentParser:
     index_parser = subparsers.add_parser("index", help="Index normalized topic cards into Elasticsearch")
     index_parser.add_argument("target", nargs="?", help="Item ID, URL, creator name, or omit for all items")
     index_parser.add_argument("--recreate", action="store_true", help="Delete and recreate the ES index before indexing")
+    index_parser.add_argument(
+        "--batch",
+        action="store_true",
+        help="Submit embedding requests with the OpenAI-compatible Batch File API before writing ES documents",
+    )
+    index_parser.add_argument(
+        "--collect-only",
+        action="store_true",
+        help="Only collect completed index embedding batch results; do not submit new requests",
+    )
 
     index_delete_parser = subparsers.add_parser("index-delete", help="Delete Elasticsearch topic card documents")
     index_delete_parser.add_argument("target", nargs="?", help="Item ID, URL, creator name, or omit when using --all")
@@ -194,7 +204,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "index":
-        print(json.dumps(app.index(args.target, recreate=args.recreate), ensure_ascii=False, indent=2))
+        print(
+            json.dumps(
+                app.index(args.target, recreate=args.recreate, use_batch=args.batch, collect_only=args.collect_only),
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
         return 0
 
     if args.command == "index-delete":

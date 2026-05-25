@@ -14,7 +14,7 @@ if str(SRC) not in sys.path:
 
 from personal_kb.config import AppPaths, Settings
 from personal_kb.db import Database
-from personal_kb.storage import item_paths, sha256_file, stable_id
+from personal_kb.storage import item_paths, sha256_file, stable_id, write_json
 from personal_kb.visual_extraction import VISUAL_RECOGNIZE_STAGE, VISUAL_SELECT_STAGE, VideoVisualExtractionService
 
 
@@ -119,12 +119,11 @@ class VisualBatchTests(unittest.TestCase):
                 "table_like_lines": ["收入 10 亿元 利润 2 亿元"],
             }
         ]
-        (visual_dir / "ocr.json").write_text(json.dumps({"summary": {}, "rows": rows}, ensure_ascii=False), encoding="utf-8")
+        raw_video = self.root / str(self.db.get_assets(item_id, "raw_video")[0]["rel_path"])
+        write_json(visual_dir / "scene_frames_manifest.json", {"source_sha256": sha256_file(raw_video), "frame_count": len(rows)})
+        write_json(visual_dir / "ocr.json", {"summary": {}, "rows": rows})
 
-        with (
-            patch.object(self.service, "_is_cache_current", return_value=False),
-            patch.object(self.service, "_ensure_ocr_artifacts", return_value=rows),
-        ):
+        with patch.object(self.service, "_is_cache_current", return_value=False):
             select_state = self.service.batch_state(item)
         self.assertFalse(select_state["ready"])
         self.assertEqual(select_state["stage"], VISUAL_SELECT_STAGE)
@@ -150,10 +149,7 @@ class VisualBatchTests(unittest.TestCase):
         selection_payload = json.loads((visual_dir / "frame_selection.json").read_text(encoding="utf-8"))
         self.assertEqual(selection_payload["selected"][0]["path"], str(frame_path.relative_to(self.root)))
 
-        with (
-            patch.object(self.service, "_is_cache_current", return_value=False),
-            patch.object(self.service, "_ensure_ocr_artifacts", return_value=rows),
-        ):
+        with patch.object(self.service, "_is_cache_current", return_value=False):
             recognize_state = self.service.batch_state(item)
         self.assertFalse(recognize_state["ready"])
         self.assertEqual(recognize_state["stage"], VISUAL_RECOGNIZE_STAGE)
@@ -186,6 +182,46 @@ class VisualBatchTests(unittest.TestCase):
         notes = (visual_dir / "vision_notes.md").read_text(encoding="utf-8")
         self.assertIn("财务摘要", notes)
         self.assertIn("| 收入 | 10 亿元 |", notes)
+
+    def test_visual_batch_state_blocks_when_ocr_artifact_is_missing(self) -> None:
+        item = self._create_video_item()
+
+        with patch.object(self.service, "_extract_and_ocr_frames") as extract_mock:
+            state = self.service.batch_state(item)
+
+        extract_mock.assert_not_called()
+        self.assertFalse(state["ready"])
+        self.assertEqual(state["status"], "needs_visual_extract")
+        self.assertEqual(state["stage"], "visual_extract")
+        self.assertIn("missing visual OCR artifact", state["error"])
+
+    def test_visual_batch_state_skips_video_item_without_raw_video_asset(self) -> None:
+        item = self._create_video_item()
+        item_id = str(item["item_id"])
+        raw_video = self.root / str(self.db.get_assets(item_id, "raw_video")[0]["rel_path"])
+        raw_video.unlink()
+
+        state = self.service.batch_state(item)
+
+        self.assertTrue(state["ready"])
+        self.assertEqual(state["status"], "skipped_no_raw_video")
+        self.assertEqual(state["requests"], [])
+
+    def test_visual_batch_state_continues_when_ocr_found_no_rows(self) -> None:
+        item = self._create_video_item()
+        item_id = str(item["item_id"])
+        visual_dir = item_paths(self.paths, item_id).extracted_dir / "visual"
+        visual_dir.mkdir(parents=True, exist_ok=True)
+        raw_video = self.root / str(self.db.get_assets(item_id, "raw_video")[0]["rel_path"])
+        write_json(visual_dir / "scene_frames_manifest.json", {"source_sha256": sha256_file(raw_video), "frame_count": 0})
+        write_json(visual_dir / "ocr.json", {"summary": {}, "rows": []})
+
+        state = self.service.batch_state(item)
+
+        self.assertTrue(state["ready"])
+        self.assertEqual(state["status"], "no_candidate_frames")
+        notes = (visual_dir / "vision_notes.md").read_text(encoding="utf-8")
+        self.assertIn("No useful visual evidence selected", notes)
 
     def test_visual_selection_batch_rejects_non_json_output(self) -> None:
         item = self._create_video_item()
