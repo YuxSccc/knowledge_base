@@ -23,8 +23,14 @@ async function exportElementAsJpegWithMode(
   const capture = createExportCaptureNode(element, options);
   try {
     await capture.ready;
+    const width = Math.ceil(capture.node.scrollWidth || capture.node.getBoundingClientRect().width);
+    const height = measureVisibleContentHeight(capture.node);
+    capture.node.style.height = `${height}px`;
+    capture.node.style.overflow = "hidden";
     const dataUrl = await toJpeg(capture.node, {
       cacheBust: true,
+      width,
+      height,
       pixelRatio: options.mode === "mobile" ? MOBILE_JPEG_EXPORT_PIXEL_RATIO : JPEG_EXPORT_PIXEL_RATIO,
       quality: options.mode === "mobile" ? MOBILE_JPEG_EXPORT_QUALITY : JPEG_EXPORT_QUALITY,
       filter: (node) => !(node instanceof HTMLElement && node.classList.contains("no-export")),
@@ -57,6 +63,8 @@ export function exportElementAsPdf(element: HTMLElement | null, title: string) {
     .markdown-table-wrap { overflow: visible !important; max-width: none !important; }
     .markdown-table-wrap table { width: 100% !important; min-width: 100% !important; }
     .no-export { display: none !important; }
+    .export-only { display: block !important; }
+    details.token-usage-panel:not([open]), details.visual-diagnostics-panel:not([open]) { display: none !important; }
   </style>
 </head>
 <body>
@@ -71,15 +79,20 @@ function createExportCaptureNode(element: HTMLElement, options: { mode: "desktop
   const clone = element.cloneNode(true) as HTMLElement;
   clone.classList.add("export-capture-root");
   if (options.mode === "mobile") clone.classList.add("export-mobile-capture-root");
+  pruneCollapsedExportContent(clone);
   const width = options.mode === "mobile" ? MOBILE_JPEG_EXPORT_WIDTH : desktopExportWidth(element);
   clone.style.width = `${width}px`;
   clone.style.maxWidth = "none";
+  clone.style.height = "auto";
+  clone.style.minHeight = "0";
+  clone.style.maxHeight = "none";
 
   const host = document.createElement("div");
   host.style.position = "fixed";
   host.style.left = "-100000px";
   host.style.top = "0";
   host.style.width = `${width}px`;
+  host.style.height = "auto";
   host.style.pointerEvents = "none";
   host.appendChild(clone);
   document.body.appendChild(host);
@@ -89,6 +102,26 @@ function createExportCaptureNode(element: HTMLElement, options: { mode: "desktop
     ready,
     cleanup: () => host.remove(),
   };
+}
+
+function pruneCollapsedExportContent(root: HTMLElement) {
+  for (const element of Array.from(root.querySelectorAll<HTMLElement>(".no-export, details.token-usage-panel:not([open]), details.visual-diagnostics-panel:not([open])"))) {
+    element.remove();
+  }
+}
+
+function measureVisibleContentHeight(root: HTMLElement) {
+  const rootTop = root.getBoundingClientRect().top;
+  let bottom = rootTop;
+  for (const child of Array.from(root.children)) {
+    if (!(child instanceof HTMLElement)) continue;
+    const style = getComputedStyle(child);
+    if (style.display === "none" || style.visibility === "hidden") continue;
+    bottom = Math.max(bottom, child.getBoundingClientRect().bottom);
+  }
+  const paddingBottom = Number.parseFloat(getComputedStyle(root).paddingBottom || "0") || 0;
+  const measured = bottom > rootTop ? bottom - rootTop + paddingBottom : root.scrollHeight;
+  return Math.max(1, Math.ceil(measured));
 }
 
 function desktopExportWidth(element: HTMLElement) {

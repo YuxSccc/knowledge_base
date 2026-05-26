@@ -605,6 +605,39 @@ textarea::placeholder {
 .export-header p {
   margin-top: 8px;
 }
+.export-only {
+  display: none;
+}
+.export-capture-root .export-only {
+  display: block;
+}
+.export-disclaimer {
+  margin-top: 26px;
+  padding: 11px 18px 16px;
+  border: 1px solid rgba(39, 47, 42, .1);
+  border-radius: 18px;
+  background:
+    linear-gradient(135deg, rgba(255, 255, 255, .54), rgba(247, 241, 231, .42));
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.72;
+}
+:root[data-theme="dark"] .export-disclaimer {
+  border-color: rgba(255, 255, 255, .09);
+  background:
+    linear-gradient(135deg, rgba(255, 255, 255, .045), rgba(255, 255, 255, .018));
+}
+.export-disclaimer-kicker {
+  margin-bottom: 2px;
+  color: var(--clay);
+  font-size: 10px;
+  font-weight: 920;
+  letter-spacing: .13em;
+  text-transform: uppercase;
+}
+.export-disclaimer-copy {
+  margin: 0;
+}
 .export-citations {
   border-top: 1px solid var(--line);
   margin-top: 16px;
@@ -787,6 +820,13 @@ textarea::placeholder {
 .export-mobile-capture-root .note-header p {
   font-size: 12px;
   line-height: 1.45;
+}
+.export-mobile-capture-root .export-disclaimer {
+  margin-top: 18px;
+  padding: 10px 13px 13px;
+  border-radius: 16px;
+  font-size: 10.8px;
+  line-height: 1.38;
 }
 .export-mobile-capture-root .note-header {
   margin: 0 0 14px;
