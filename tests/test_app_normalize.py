@@ -171,6 +171,31 @@ class AppNormalizeTests(unittest.TestCase):
         self.assertEqual(result, [{"status": "pending_batch"}])
         index_mock.assert_called_once_with([], collect_only=True)
 
+    def test_delete_note_removes_local_note_when_es_cleanup_fails(self) -> None:
+        now = "2026-05-03T00:00:00+00:00"
+        self._upsert_item("item_delete_note", status="extracted")
+        self.app.db.upsert_normalized_note(
+            {
+                "note_id": "note:item_delete_note",
+                "item_id": "item_delete_note",
+                "provider": "test",
+                "model_name": "test",
+                "status": "succeeded",
+                "note_json": {"schema_version": 3, "topic_cards": [{"topic": "A", "summary": "B"}]},
+                "generated_at": now,
+                "updated_at": now,
+                "error_text": None,
+            }
+        )
+
+        with patch.object(self.app.es_index_service, "delete_items", side_effect=RuntimeError("Bad Gateway")):
+            result = self.app.delete_note("item_delete_note")
+
+        self.assertEqual(result["notes"]["count"], 1)
+        self.assertEqual(result["es_cleanup"]["status"], "failed")
+        self.assertEqual(result["es_cleanup"]["error_text"], "Bad Gateway")
+        self.assertIsNone(self.app.db.get_normalized_note("item_delete_note"))
+
 
 if __name__ == "__main__":
     unittest.main()

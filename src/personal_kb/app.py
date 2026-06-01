@@ -87,6 +87,9 @@ class KnowledgeBaseApp:
                 values[key] = value
         return Settings.from_mapping(self.root, values)
 
+    def check_index_connection(self) -> dict[str, Any]:
+        return self.es_index_service.check_connection()
+
     def add(self, target: str) -> list[dict[str, object]]:
         if is_tencent_meeting_curl_recipe(target):
             logger.info("dispatching tencent meeting add from curl recipe")
@@ -310,8 +313,8 @@ class KnowledgeBaseApp:
     def delete_note(self, target: str | None = None) -> dict[str, Any]:
         items = self._resolve_items(target)
         item_ids = [str(item["item_id"]) for item in items]
-        es_cleanup = self.es_index_service.delete_items(items, delete_all=False) if item_ids else None
         note_result = self.normalizer.delete_notes(item_ids)
+        es_cleanup = self._delete_index_best_effort(items) if item_ids else None
         return {"notes": note_result, "es_cleanup": es_cleanup}
 
     def delete_item(self, target: str | None = None) -> dict[str, Any]:
@@ -323,7 +326,7 @@ class KnowledgeBaseApp:
                 deleted = self.zsxq.delete_sync_state(target)
                 return {"status": "deleted", "item_ids": [], "count": 0, "sync_cleanup": {"deleted": deleted}}
             return {"status": "deleted", "item_ids": [], "count": 0}
-        es_cleanup = self.es_index_service.delete_items(items, delete_all=False)
+        es_cleanup = self._delete_index_best_effort(items)
         note_result = self.normalizer.delete_notes(item_ids)
         removed_dirs: list[str] = []
         for item_id in item_ids:
@@ -343,6 +346,17 @@ class KnowledgeBaseApp:
             "es_cleanup": es_cleanup,
             "sync_cleanup": sync_cleanup,
         }
+
+    def _delete_index_best_effort(self, items: list[dict[str, Any]]) -> dict[str, Any]:
+        try:
+            return self.es_index_service.delete_items(items, delete_all=False)
+        except Exception as exc:
+            item_ids = [str(item["item_id"]) for item in items]
+            return {
+                "status": "failed",
+                "item_ids": item_ids,
+                "error_text": str(exc),
+            }
 
     def classify_series(self, target: str | None = None) -> list[dict[str, Any]]:
         items = self._resolve_items(target)

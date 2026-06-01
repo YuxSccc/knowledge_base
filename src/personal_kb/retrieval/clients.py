@@ -220,6 +220,31 @@ class ElasticsearchClient:
         if settings.es_username or settings.es_password:
             self.auth = (settings.es_username, settings.es_password)
 
+    def check_connection(self) -> dict[str, Any]:
+        try:
+            response = httpx.get(f"{self.base_url}/{self.index}", headers=self.headers, auth=self.auth, timeout=min(self.timeout, 3))
+        except Exception as exc:
+            return {
+                "ok": False,
+                "url": self.base_url,
+                "index": self.index,
+                "error_text": str(exc),
+            }
+        if response.status_code in {200, 404}:
+            return {
+                "ok": True,
+                "url": self.base_url,
+                "index": self.index,
+                "status_code": response.status_code,
+            }
+        return {
+            "ok": False,
+            "url": self.base_url,
+            "index": self.index,
+            "status_code": response.status_code,
+            "error_text": response.text[:500],
+        }
+
     def ensure_index(self) -> None:
         response = httpx.get(f"{self.base_url}/{self.index}", headers=self.headers, auth=self.auth, timeout=self.timeout)
         if response.status_code == 200:

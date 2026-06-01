@@ -27,6 +27,9 @@ class ElasticsearchIndexService:
         self.builder = ElasticsearchDocumentBuilder(db=db)
         self.embedding_client = DashScopeEmbeddingClient(settings=settings)
 
+    def check_connection(self) -> dict[str, Any]:
+        return ElasticsearchClient(settings=self.settings).check_connection()
+
     def index_items(
         self,
         items: list[dict[str, Any]],

@@ -17,6 +17,7 @@ from personal_kb.config import AppPaths, Settings
 from personal_kb.db import Database
 from personal_kb.elasticsearch import (
     DashScopeEmbeddingClient,
+    ElasticsearchClient,
     ElasticsearchDocumentBuilder,
     ElasticsearchIndexService,
     ElasticsearchRetrievalService,
@@ -162,6 +163,26 @@ def _seed(db: Database, paths: AppPaths, *, item_id: str = "item_a", v2: bool = 
 
 
 class ElasticsearchTests(unittest.TestCase):
+    def test_elasticsearch_connection_check_accepts_missing_index(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            response = MagicMock(status_code=404, text="")
+            with patch("personal_kb.retrieval.clients.httpx.get", return_value=response) as get_mock:
+                result = ElasticsearchClient(settings=_settings(Path(tmp))).check_connection()
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["status_code"], 404)
+        get_mock.assert_called_once()
+
+    def test_elasticsearch_connection_check_reports_unavailable_index(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            response = MagicMock(status_code=502, text="Bad Gateway")
+            with patch("personal_kb.retrieval.clients.httpx.get", return_value=response):
+                result = ElasticsearchClient(settings=_settings(Path(tmp))).check_connection()
+
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["status_code"], 502)
+        self.assertEqual(result["error_text"], "Bad Gateway")
+
     def test_index_body_uses_configured_text_analyzer(self) -> None:
         body = _index_body(text_analyzer="smartcn", embedding_dimension=1024)
         properties = body["mappings"]["properties"]

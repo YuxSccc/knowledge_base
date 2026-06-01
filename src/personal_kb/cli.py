@@ -8,6 +8,8 @@ from pathlib import Path
 
 from .app import KnowledgeBaseApp
 
+LOGGER = logging.getLogger(__name__)
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="kb", description="Personal knowledge base CLI")
@@ -135,6 +137,20 @@ def _read_add_target() -> str:
     return target
 
 
+def _warn_if_index_unavailable(app: KnowledgeBaseApp) -> None:
+    health = app.check_index_connection()
+    if health.get("ok"):
+        return
+    LOGGER.warning(
+        "Elasticsearch index is not reachable before web startup url=%s index=%s status_code=%s error=%s. "
+        "Search, ask, and index actions may fail until the Elasticsearch Docker service is running.",
+        health.get("url"),
+        health.get("index"),
+        health.get("status_code"),
+        health.get("error_text"),
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     configure_logging()
     parser = build_parser()
@@ -228,6 +244,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "web":
         import uvicorn
 
+        _warn_if_index_unavailable(app)
         uvicorn.run(
             "personal_kb.server:create_app",
             factory=True,
