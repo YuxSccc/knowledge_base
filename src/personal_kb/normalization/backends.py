@@ -180,10 +180,29 @@ class CodexSubagentStageRunner:
             check=False,
         )
         raw_text = raw_output_path.read_text(encoding="utf-8") if raw_output_path.exists() else completed.stdout
+        accepted_nonzero_exit = False
         if completed.returncode != 0:
-            raise RuntimeError(
-                f"codex normalize {stage} failed exit={completed.returncode}: {completed.stderr.strip()[-1200:]}"
-            )
+            try:
+                _extract_marked_markdown(raw_text, marker=marker)
+                accepted_nonzero_exit = True
+            except Exception:
+                failure_payload = {
+                    "provider": self.provider,
+                    "stage": stage,
+                    "item_id": item_id,
+                    "exit_code": completed.returncode,
+                    "run_dir": str(run_dir),
+                    "raw_output_path": str(raw_output_path),
+                    "stdout_tail": completed.stdout[-4000:],
+                    "stderr_tail": completed.stderr[-4000:],
+                    "raw_output_tail": raw_text[-4000:],
+                    "prompt_meta": prompt_meta,
+                }
+                (run_dir / "failure.json").write_text(json.dumps(failure_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+                diagnostic = _codex_failure_diagnostic(completed.stdout, completed.stderr, raw_text)
+                raise RuntimeError(
+                    f"codex normalize {stage} failed exit={completed.returncode} run_dir={run_dir}: {diagnostic}"
+                )
         content = _extract_marked_markdown(raw_text, marker=marker)
         prompt_tokens = _estimate_tokens(prompt_text)
         parsed_usage = parse_codex_token_usage(completed.stdout, completed.stderr, raw_text)
@@ -198,6 +217,8 @@ class CodexSubagentStageRunner:
             "estimated_prompt_tokens": prompt_tokens,
             "usage_estimated": not bool(parsed_usage),
         }
+        if accepted_nonzero_exit:
+            metadata_json["accepted_nonzero_exit"] = completed.returncode
         raw_payload = {
             "provider": self.provider,
             "model": f"{self.provider}:{self.settings.codex_model}",
@@ -253,6 +274,14 @@ def _extract_marked_markdown(raw_text: str, *, marker: str) -> str:
     if index < 0:
         raise ValueError(f"Codex output missing required marker: {marker}")
     return raw_text[index:].strip() + "\n"
+
+
+def _codex_failure_diagnostic(stdout: str, stderr: str, raw_text: str) -> str:
+    for text in (stderr, stdout, raw_text):
+        cleaned = text.strip()
+        if cleaned:
+            return cleaned[-1200:]
+    return "no stdout/stderr/raw output"
 
 
 def _estimate_tokens(text: str) -> int:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import threading
 import time
@@ -18,7 +19,7 @@ if str(SRC) not in sys.path:
 from personal_kb.config import AppPaths, Settings
 from personal_kb.db import Database
 from personal_kb.normalize import NormalizationService, PROMPT_PLACEHOLDER, STAGE1_TEXT, STAGE2_MERGE, _sanitize_source_text_for_prompt
-from personal_kb.normalization.backends import StageExecutionResult, parse_codex_token_usage
+from personal_kb.normalization.backends import CodexSubagentStageRunner, StageExecutionResult, parse_codex_token_usage
 from personal_kb.note_adapter import MarkdownNoteParseError, canonicalize_model_note, parse_model_note_markdown
 from personal_kb.storage import item_paths, stable_id, write_json
 from personal_kb.visual_extraction import VISUAL_RECOGNIZE_STAGE, VISUAL_SELECT_STAGE
@@ -359,6 +360,55 @@ class NormalizeBatchTests(unittest.TestCase):
     def test_parse_codex_token_usage_from_cli_tail(self) -> None:
         self.assertEqual(parse_codex_token_usage("anything\ntokens used\n42,007\n"), {"total_tokens": 42007})
         self.assertEqual(parse_codex_token_usage("no usage here"), {})
+
+    def test_codex_runner_accepts_marked_output_from_nonzero_exit(self) -> None:
+        runner = CodexSubagentStageRunner(
+            root=self.root,
+            paths=self.paths,
+            settings=replace(self.settings, codex_bin="/bin/echo", codex_model="gpt-5.5", codex_reasoning_effort="high"),
+        )
+
+        def fake_run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            output_path = Path(command[command.index("-o") + 1])
+            output_path.write_text("# Stage1 Chunk Note\n\n## Chunk Summary\n已生成。\n", encoding="utf-8")
+            return subprocess.CompletedProcess(command, 1, stdout="tokens used\n123\n", stderr="transient shutdown")
+
+        with patch("personal_kb.normalization.backends.subprocess.run", side_effect=fake_run):
+            result = runner.run_stage1(
+                item_id="item_codex_nonzero",
+                prompt_text="prompt",
+                prompt_meta={"prompt_sha256": "abc"},
+                output_path=self.root / "unused.md",
+            )
+
+        self.assertIn("# Stage1 Chunk Note", result.content)
+        self.assertEqual(result.metadata_json["accepted_nonzero_exit"], 1)
+        self.assertEqual(result.usage_json, {"total_tokens": 123})
+
+    def test_codex_runner_failure_records_run_dir(self) -> None:
+        runner = CodexSubagentStageRunner(
+            root=self.root,
+            paths=self.paths,
+            settings=replace(self.settings, codex_bin="/bin/echo", codex_model="gpt-5.5", codex_reasoning_effort="high"),
+        )
+        completed = subprocess.CompletedProcess(["codex"], 1, stdout="", stderr="Transport channel closed")
+
+        with patch("personal_kb.normalization.backends.subprocess.run", return_value=completed):
+            with self.assertRaisesRegex(RuntimeError, r"run_dir=.*codex_normalize_runs") as raised:
+                runner.run_stage1(
+                    item_id="item_codex_failure",
+                    prompt_text="prompt",
+                    prompt_meta={"prompt_sha256": "def"},
+                    output_path=self.root / "unused.md",
+                )
+
+        message = str(raised.exception)
+        run_dir = Path(message.split("run_dir=", 1)[1].split(":", 1)[0])
+        failure_path = run_dir / "failure.json"
+        self.assertTrue(failure_path.exists())
+        failure = json.loads(failure_path.read_text(encoding="utf-8"))
+        self.assertEqual(failure["exit_code"], 1)
+        self.assertEqual(failure["stderr_tail"], "Transport channel closed")
 
     def test_stage2_prompt_excludes_ads_and_personal_chatter_cards(self) -> None:
         item = self._create_item("item_stage2_prompt_rules")
