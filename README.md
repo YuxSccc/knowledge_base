@@ -56,6 +56,12 @@
   - 支持单文件或目录递归导入
   - 本地文档按文件 sha256 去重
 
+- 本地视频
+  - `mp4 / mkv / mov / m4v / webm / avi`
+  - Web Console 的 Add 页面支持选择或拖入上传；上传时可填写标题、作者和组织
+  - 原文件会复制到 item 的 `raw/` 目录，再复用 ffprobe、ASR、视觉抽帧和 OCR 流程
+  - 本地视频按文件 sha256 去重
+
 ## 安装
 
 核心要求：
@@ -615,7 +621,7 @@ http://127.0.0.1:5173
 - `Retrieval`: 分层查看 grouped hits、reranked cards、BM25 hits、vector hits
 - `Schema`: 查看 query parser 输出和 answerability
 - `Library`: 独立浏览 item，按来源过滤，查看 normalize 状态和 topic card 数量
-- `Add`: 粘贴 URL、本地路径或腾讯会议 `Copy as cURL (bash)`，后台执行 `add -> normalize -> classify-series -> index`
+- `Add`: 粘贴 URL、本地路径、上传文档/视频或腾讯会议 `Copy as cURL (bash)`，后台执行 `add -> normalize -> classify-series -> index`
 - `Series`: 管理 series 定义，并手动触发全量 series 重扫
 - `Settings`: 管理常用运行配置，检测 Bilibili / 知识星球登录状态，并支持 Bilibili 二维码登录；数据库配置优先于环境变量，保存后立即重载服务运行时
 - `Normalized Note`: 美化展示 doc summary、terms、topic cards；V3 card 内可展开 details 和 tables，raw JSON 默认折叠

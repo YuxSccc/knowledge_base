@@ -4,8 +4,10 @@ import json
 import logging
 import threading
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
+from .local_video import is_supported_local_video_path
 from .tencent_meeting import is_tencent_meeting_curl_recipe
 
 if TYPE_CHECKING:
@@ -282,7 +284,18 @@ class AddJobManager:
                 organization_name=metadata.get("organization_name"),
                 author_name=metadata.get("author_name"),
             )
-        if _has_local_document_metadata(metadata):
+        if _has_local_file_metadata(metadata):
+            local_path = Path(target).expanduser()
+            if is_supported_local_video_path(local_path):
+                return self.kb.add_local_video(
+                    target,
+                    display_title=metadata.get("display_title"),
+                    title_mode=metadata.get("title_mode"),
+                    organization_name=metadata.get("organization_name"),
+                    author_name=metadata.get("author_name"),
+                    published_at_iso=metadata.get("published_at_iso"),
+                    published_at_raw=metadata.get("published_at_raw"),
+                )
             return self.kb.add_local_document(
                 target,
                 display_title=metadata.get("display_title"),
@@ -387,7 +400,7 @@ def _item_ids_from_add_result(add_result: Any) -> list[str]:
     return item_ids
 
 
-def _has_local_document_metadata(metadata: dict[str, str]) -> bool:
+def _has_local_file_metadata(metadata: dict[str, str]) -> bool:
     return any(
         str(metadata.get(key) or "").strip()
         for key in ("display_title", "title_mode", "author_name", "organization_name", "published_at_iso", "published_at_raw")

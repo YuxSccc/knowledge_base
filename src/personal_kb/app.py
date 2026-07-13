@@ -17,6 +17,7 @@ from .elasticsearch import ElasticsearchIndexService, ElasticsearchRetrievalServ
 from .extract import ExtractionService
 from .exporter import Exporter
 from .ingest_common import is_ready_item_status, is_skip_reingest_item_status
+from .local_video import LocalVideoIngestor, LocalVideoUserMeta, is_supported_local_video_path
 from .normalize import NormalizationService
 from .series import SeriesClassifier
 from .storage import item_paths
@@ -45,6 +46,7 @@ class KnowledgeBaseApp:
         self.settings = self._load_settings()
         self.bilibili = BilibiliIngestor(self.root, self.paths, self.settings, self.db)
         self.documents = LocalDocumentIngestor(self.root, self.paths, self.settings, self.db)
+        self.local_video = LocalVideoIngestor(self.root, self.paths, self.settings, self.db)
         self.xiaohongshu = XiaohongshuReplayIngestor(self.root, self.paths, self.settings, self.db)
         self.youtube = YouTubeIngestor(self.root, self.paths, self.settings, self.db)
         self.tencent_meeting = TencentMeetingRecordingIngestor(self.root, self.paths, self.settings, self.db)
@@ -67,6 +69,7 @@ class KnowledgeBaseApp:
         self.settings = self._load_settings()
         self.bilibili = BilibiliIngestor(self.root, self.paths, self.settings, self.db)
         self.documents = LocalDocumentIngestor(self.root, self.paths, self.settings, self.db)
+        self.local_video = LocalVideoIngestor(self.root, self.paths, self.settings, self.db)
         self.xiaohongshu = XiaohongshuReplayIngestor(self.root, self.paths, self.settings, self.db)
         self.youtube = YouTubeIngestor(self.root, self.paths, self.settings, self.db)
         self.tencent_meeting = TencentMeetingRecordingIngestor(self.root, self.paths, self.settings, self.db)
@@ -143,6 +146,32 @@ class KnowledgeBaseApp:
                 display_title=(display_title or "").strip() or None,
                 organization_name=(organization_name or "").strip() or None,
                 author_name=(author_name or "").strip() or None,
+            ),
+        )
+
+    def add_local_video(
+        self,
+        target: str,
+        *,
+        display_title: str | None = None,
+        title_mode: str | None = None,
+        organization_name: str | None = None,
+        author_name: str | None = None,
+        published_at_iso: str | None = None,
+        published_at_raw: str | None = None,
+    ) -> list[dict[str, object]]:
+        path = self._resolve_existing_local_path(target)
+        if path is None or path.is_dir() or not is_supported_local_video_path(path):
+            raise ValueError(f"target is not a supported local video file: {target}")
+        return self.local_video.add(
+            path,
+            user_meta=LocalVideoUserMeta(
+                title=(display_title or "").strip() or None,
+                title_mode=(title_mode or "").strip() or None,
+                creator_name=(author_name or "").strip() or None,
+                organization_name=(organization_name or "").strip() or None,
+                published_at_iso=(published_at_iso or "").strip() or None,
+                published_at_raw=(published_at_raw or "").strip() or None,
             ),
         )
 
@@ -449,6 +478,8 @@ class KnowledgeBaseApp:
             self.xiaohongshu.media.ensure_rendered_transcript_files(item, transcript_json_path)
         elif item.get("source_type") == "tencent_meeting_recording":
             self.tencent_meeting.media.ensure_rendered_transcript_files(item, transcript_json_path)
+        elif item.get("source_type") == "local_video":
+            self.local_video.media.ensure_rendered_transcript_files(item, transcript_json_path)
 
     def _resolve_items(self, target: str | None) -> list[dict[str, Any]]:
         if target is None:
@@ -459,9 +490,13 @@ class KnowledgeBaseApp:
             if path.is_dir():
                 items: list[dict[str, Any]] = []
                 for candidate in sorted(path.rglob("*")):
-                    if not is_supported_document_path(candidate):
+                    if not (is_supported_document_path(candidate) or is_supported_local_video_path(candidate)):
                         continue
-                    canonical_key = self.documents.canonical_key_for_path(candidate)
+                    canonical_key = (
+                        self.documents.canonical_key_for_path(candidate)
+                        if is_supported_document_path(candidate)
+                        else self.local_video.canonical_key_for_path(candidate)
+                    )
                     if not canonical_key:
                         continue
                     record = self.db.get_item_by_key(canonical_key)
@@ -471,7 +506,13 @@ class KnowledgeBaseApp:
                     if item:
                         items.append(item)
                 return items
-            canonical_key = self.documents.canonical_key_for_path(path)
+            canonical_key = (
+                self.documents.canonical_key_for_path(path)
+                if is_supported_document_path(path)
+                else self.local_video.canonical_key_for_path(path)
+                if is_supported_local_video_path(path)
+                else None
+            )
             if canonical_key:
                 record = self.db.get_item_by_key(canonical_key)
                 if record:
@@ -627,7 +668,7 @@ class KnowledgeBaseApp:
         for candidate in sorted(path.rglob("*")):
             if not candidate.is_file():
                 continue
-            if not is_supported_document_path(candidate):
+            if not (is_supported_document_path(candidate) or is_supported_local_video_path(candidate)):
                 continue
             for row in self._add_file(candidate):
                 results.append({"input": str(candidate), **row})
@@ -637,4 +678,7 @@ class KnowledgeBaseApp:
         if is_supported_document_path(path):
             logger.info("dispatching local document add for %s", path)
             return self.documents.add(path)
+        if is_supported_local_video_path(path):
+            logger.info("dispatching local video add for %s", path)
+            return self.local_video.add(path)
         raise ValueError(f"unsupported local file: {path}")

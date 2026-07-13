@@ -20,6 +20,7 @@ from .app import KnowledgeBaseApp
 from .auth import BilibiliAuthService, BilibiliQrSession, ZsxqAuthService
 from .config import AppPaths
 from .documents import SUPPORTED_DOCUMENT_SUFFIXES
+from .local_video import SUPPORTED_LOCAL_VIDEO_SUFFIXES
 from .item_status import item_health
 from .server_jobs import AddJobManager
 from .server_settings import SETTINGS_CATALOG, settings_catalog_keys
@@ -200,7 +201,7 @@ def create_app(root: Path | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail="at least one file is required")
         for upload in files:
             suffix = Path(upload.filename or "").suffix.lower()
-            if suffix not in SUPPORTED_DOCUMENT_SUFFIXES:
+            if suffix not in SUPPORTED_DOCUMENT_SUFFIXES | SUPPORTED_LOCAL_VIDEO_SUFFIXES:
                 raise HTTPException(
                     status_code=400,
                     detail=f"unsupported file type: {upload.filename or 'unnamed file'}",
@@ -581,6 +582,7 @@ def _source_type_label(source_type: str) -> str:
         "youtube_video": "YouTube 视频",
         "xiaohongshu_live_replay": "小红书回放",
         "tencent_meeting_recording": "腾讯会议",
+        "local_video": "本地视频",
         "zsxq_pdf_document": "知识星球 PDF",
         "zsxq_talk": "知识星球长文",
         "pdf_document": "PDF 文档",

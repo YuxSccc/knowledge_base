@@ -605,9 +605,9 @@ function AddPage({
   }
 
   function uploadFiles(files: File[]) {
-    const supported = files.filter((file) => /\.(pdf|md|markdown|txt)$/i.test(file.name));
+    const supported = files.filter(isSupportedLocalUploadFile);
     if (!supported.length) {
-      setError("只支持 PDF、Markdown 和 TXT 文件。");
+      setError("只支持 PDF、Markdown、TXT 和常见视频文件。");
       return;
     }
     setError("");
@@ -744,14 +744,14 @@ function AddPage({
           >
             <div>
               <strong>Drop files here</strong>
-              <span>PDF / Markdown / TXT 会上传后进入 Add pipeline。</span>
+              <span>文档或视频会上传后进入 Add pipeline。</span>
             </div>
             <button className="secondary compact" onClick={() => fileInputRef.current?.click()}>Choose files</button>
             <input
               ref={fileInputRef}
               type="file"
               multiple
-              accept=".pdf,.md,.markdown,.txt"
+              accept=".pdf,.md,.markdown,.txt,.mp4,.mkv,.mov,.m4v,.webm,.avi,video/*"
               hidden
               onChange={(event) => {
                 const files = Array.from(event.target.files || []);
@@ -875,7 +875,11 @@ function FileMetadataDialog(props: {
   onSave: (metadata: AddTargetMetadata) => void;
 }) {
   const [displayTitle, setDisplayTitle] = useState("");
-  const [titleMode, setTitleMode] = useState<"parsed" | "manual" | "filename" | "normalize">("parsed");
+  const containsVideo = props.files.some(isLocalVideoUploadFile);
+  const canUseParsedTitle = !containsVideo;
+  const [titleMode, setTitleMode] = useState<"parsed" | "manual" | "filename" | "normalize">(
+    () => canUseParsedTitle ? "parsed" : "filename"
+  );
   const [organizationName, setOrganizationName] = useState("");
   const [authorName, setAuthorName] = useState("");
   const isSingleFile = props.files.length === 1;
@@ -897,7 +901,10 @@ function FileMetadataDialog(props: {
         </div>
         <div className="modal-body">
           <p className="modal-help file-modal-help">
-            {props.files.length} 个文件会使用上传时间作为发布时间。标题可用文档内标题、文件名、手动输入或 Normalize 后标题。
+            {props.files.length} 个文件会使用上传时间作为发布时间。
+            {canUseParsedTitle
+              ? "标题可用文档内标题、文件名、手动输入或 Normalize 后标题。"
+              : "视频默认使用文件名，也可手动填写或在 Normalize 后使用模型标题。"}
           </p>
           <div className="upload-file-list">
             {props.files.slice(0, 5).map((file) => <span key={`${file.name}-${file.size}`}>{file.name}</span>)}
@@ -905,7 +912,7 @@ function FileMetadataDialog(props: {
           </div>
           <label>标题来源
             <div className="segmented-control">
-              <button className={titleMode === "parsed" ? "active" : ""} onClick={() => setTitleMode("parsed")} type="button">文档标题</button>
+              {canUseParsedTitle && <button className={titleMode === "parsed" ? "active" : ""} onClick={() => setTitleMode("parsed")} type="button">文档标题</button>}
               <button className={titleMode === "filename" ? "active" : ""} onClick={() => setTitleMode("filename")} type="button">文件名</button>
               <button className={titleMode === "normalize" ? "active" : ""} onClick={() => setTitleMode("normalize")} type="button">Normalize 标题</button>
               {isSingleFile && <button className={titleMode === "manual" ? "active" : ""} onClick={() => setTitleMode("manual")} type="button">手动填写</button>}
@@ -956,6 +963,14 @@ function FileMetadataDialog(props: {
       </div>
     </div>
   );
+}
+
+function isLocalVideoUploadFile(file: File) {
+  return /\.(avi|m4v|mkv|mov|mp4|webm)$/i.test(file.name);
+}
+
+function isSupportedLocalUploadFile(file: File) {
+  return /\.(avi|m4v|mkv|mov|mp4|webm|pdf|md|markdown|txt)$/i.test(file.name);
 }
 
 function TencentMeetingMetaDialog(props: {

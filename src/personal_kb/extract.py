@@ -10,6 +10,7 @@ from .config import AppPaths, Settings
 from .db import Database
 from .documents import LocalDocumentIngestor
 from .ingest_common import register_file_asset
+from .local_video import LocalVideoIngestor
 from .media_common import MediaItemPipeline
 from .normalize import NormalizationService
 from .pdf_images import PdfImageExtractionService
@@ -24,7 +25,7 @@ from .youtube import YouTubeIngestor
 
 logger = logging.getLogger(__name__)
 
-MEDIA_SOURCE_TYPES = {"bilibili_video", "xiaohongshu_live_replay", "tencent_meeting_recording", "youtube_video"}
+MEDIA_SOURCE_TYPES = {"bilibili_video", "local_video", "xiaohongshu_live_replay", "tencent_meeting_recording", "youtube_video"}
 DOCUMENT_SOURCE_TYPES = {"pdf_document", "markdown_document", "text_document", "zsxq_pdf_document", "zsxq_talk"}
 
 
@@ -44,6 +45,7 @@ class ExtractionService:
         self.transcriber = Transcriber(settings)
         self.bilibili = BilibiliIngestor(root, paths, settings, db)
         self.documents = LocalDocumentIngestor(root, paths, settings, db)
+        self.local_video = LocalVideoIngestor(root, paths, settings, db)
         self.xiaohongshu = XiaohongshuReplayIngestor(root, paths, settings, db)
         self.youtube = YouTubeIngestor(root, paths, settings, db)
         self.tencent_meeting = TencentMeetingRecordingIngestor(root, paths, settings, db)
@@ -231,6 +233,8 @@ class ExtractionService:
             return self.xiaohongshu.media
         if source_type == "tencent_meeting_recording":
             return self.tencent_meeting.media
+        if source_type == "local_video":
+            return self.local_video.media
         if source_type == "youtube_video":
             return self.youtube.media
         if source_type == "bilibili_video":

@@ -81,6 +81,27 @@ def test_add_file_upload_creates_add_job_target(tmp_path: Path) -> None:
     assert metadata["published_at_raw"].startswith("web_upload:")
 
 
+def test_add_file_upload_accepts_supported_local_video(tmp_path: Path) -> None:
+    client = TestClient(create_app(tmp_path))
+
+    response = client.post(
+        "/api/add-files",
+        files=[("files", ("recording.mp4", b"video-bytes", "video/mp4"))],
+        data={
+            "metadata_json": '{"author_name":"Analyst","title_mode":"filename"}',
+            "normalize": "false",
+            "classify_series": "false",
+            "index": "false",
+        },
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    uploaded = Path(payload["targets"][0])
+    assert uploaded.name == "recording.mp4"
+    assert uploaded.read_bytes() == b"video-bytes"
+
+
 def test_add_job_extracts_before_normalize() -> None:
     class FakeKb:
         def __init__(self) -> None:
