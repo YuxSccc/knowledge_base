@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import logging
 from typing import Any
+
+import httpx
 
 from ..config import AppPaths, Settings
 from ..db import Database
@@ -29,6 +32,8 @@ from .ranking import (
     normalize_hits,
     rerank_text,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class ElasticsearchRetrievalService:
@@ -84,8 +89,19 @@ class ElasticsearchRetrievalService:
 
         candidates = self._merge_candidates(bm25_hits, vector_hits, limit=self.settings.retrieval_rerank_candidates)
         rerank_documents = [self._rerank_text(hit) for hit in candidates]
-        rerank_raw = self.rerank_client.rerank(query=query, documents=rerank_documents)
-        hits = self._apply_rerank(candidates=candidates, rerank_raw=rerank_raw)
+        rerank_status = "succeeded"
+        try:
+            rerank_raw = self.rerank_client.rerank(query=query, documents=rerank_documents)
+            hits = self._apply_rerank(candidates=candidates, rerank_raw=rerank_raw)
+        except (httpx.HTTPError, RuntimeError, ValueError) as exc:
+            rerank_status = "degraded"
+            rerank_raw = self._rerank_failure_artifact(exc)
+            hits = self._rrf_fallback_hits(candidates)
+            logger.warning(
+                "rerank unavailable; using RRF candidate order error_type=%s status_code=%s",
+                type(exc).__name__,
+                rerank_raw.get("status_code"),
+            )
         grouped_card_limit = self._grouped_card_limit(canonical)
         grouped = self._group_by_item(
             hits,
@@ -122,6 +138,7 @@ class ElasticsearchRetrievalService:
                     "top_n": self.settings.rerank_top_n,
                     "candidate_doc_ids": [hit.get("doc_id") for hit in candidates],
                 },
+                "rerank_status": rerank_status,
                 "grouped_card_limit": grouped_card_limit,
                 "embedding_usage": embedding_usage,
                 "embedding_model": self.settings.embedding_model,
@@ -198,6 +215,25 @@ class ElasticsearchRetrievalService:
 
     def _apply_rerank(self, *, candidates: list[dict[str, Any]], rerank_raw: dict[str, Any]) -> list[dict[str, Any]]:
         return apply_rerank(candidates=candidates, rerank_raw=rerank_raw)
+
+    def _rrf_fallback_hits(self, candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        hits: list[dict[str, Any]] = []
+        for candidate in candidates:
+            hit = dict(candidate)
+            hit["score"] = float(hit.get("rrf_score") or 0.0)
+            hit["ranking_source"] = "rrf_fallback"
+            hits.append(hit)
+        return hits
+
+    def _rerank_failure_artifact(self, exc: Exception) -> dict[str, Any]:
+        status_code = None
+        if isinstance(exc, httpx.HTTPStatusError):
+            status_code = exc.response.status_code
+        return {
+            "status": "unavailable",
+            "error_type": type(exc).__name__,
+            "status_code": status_code,
+        }
 
     def _rerank_text(self, hit: dict[str, Any]) -> str:
         return rerank_text(hit)

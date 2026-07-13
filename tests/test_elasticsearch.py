@@ -8,6 +8,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import httpx
+
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
 if str(SRC) not in sys.path:
@@ -653,6 +655,86 @@ class ElasticsearchTests(unittest.TestCase):
                     self.assertEqual(len(events), 1)
                     self.assertEqual(events[0]["usage_json"]["total_tokens"], 3)
                     self.assertEqual(result["rerank_raw_response"]["output"]["results"][0]["relevance_score"], 0.9)
+            finally:
+                db.close()
+
+    def test_retrieve_falls_back_to_rrf_when_rerank_is_forbidden(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = AppPaths.from_root(root)
+            paths.ensure()
+            db = Database(paths.meta_db)
+            try:
+                settings = _settings(root)
+                artifact = SimpleNamespace(
+                    validated_schema={
+                        "mode": "topic_summary",
+                        "creators": [],
+                        "organizations": [],
+                        "time_range": {},
+                        "source_types": [],
+                        "series": [],
+                        "topics": ["石油"],
+                        "focus_types": [],
+                        "sort": [{"field": "relevance", "order": "desc"}],
+                        "limit_items": None,
+                    },
+                    catalog={},
+                    to_dict=lambda: {},
+                )
+                raw = {
+                    "hits": {
+                        "hits": [
+                            {
+                                "_id": "item_a::card::1",
+                                "_score": 9.0,
+                                "_source": {
+                                    "item_id": "item_a",
+                                    "card_index": 1,
+                                    "topic": "石油",
+                                    "canonical_title": "Weekly",
+                                    "creator": "Ariston",
+                                    "published_at": _now(),
+                                    "summary": "石油观点",
+                                    "details": ["供需"],
+                                    "canonical_terms": ["原油"],
+                                    "surface_terms": ["石油"],
+                                },
+                            }
+                        ]
+                    }
+                }
+                request = httpx.Request("POST", settings.rerank_url)
+                response = httpx.Response(403, request=request)
+                forbidden = httpx.HTTPStatusError(
+                    "rerank forbidden",
+                    request=request,
+                    response=response,
+                )
+                with patch("personal_kb.retrieval.search.RemoteOneShotQuerySchemaParser") as parser_cls, patch(
+                    "personal_kb.retrieval.search.ElasticsearchClient"
+                ) as client_cls, patch("personal_kb.retrieval.search.DashScopeEmbeddingClient") as embedding_cls, patch(
+                    "personal_kb.retrieval.search.DashScopeRerankClient"
+                ) as rerank_cls:
+                    parser_cls.return_value.parse.return_value = artifact
+                    embedding_cls.return_value.embed_query.return_value = [0.1] * 1024
+                    embedding_cls.return_value.last_usage = {}
+                    embedding_cls.return_value.last_usage_events = []
+                    rerank_cls.return_value.rerank.side_effect = forbidden
+                    client_cls.return_value.search = MagicMock(side_effect=[raw, raw])
+
+                    result = ElasticsearchRetrievalService(
+                        root=root,
+                        paths=paths,
+                        settings=settings,
+                        db=db,
+                    ).retrieve("石油")
+
+                self.assertEqual(result["hits"][0]["item_id"], "item_a")
+                self.assertEqual(result["hits"][0]["ranking_source"], "rrf_fallback")
+                self.assertEqual(result["retrieval_plan"]["rerank_status"], "degraded")
+                self.assertEqual(result["rerank_raw_response"]["status_code"], 403)
+                self.assertEqual(result["answerability"]["status"], "ok")
             finally:
                 db.close()
 
