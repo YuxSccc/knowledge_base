@@ -103,11 +103,12 @@ class Settings:
     @classmethod
     def from_mapping(cls, root: Path, values: Mapping[str, str]) -> "Settings":
         bbdown_path_value = values.get("KB_BBDOWN_PATH", "").strip()
-        llm_base_url = values.get("KB_LLM_BASE_URL", "").strip().rstrip("/")
+        default_llm_base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+        llm_base_url = values.get("KB_LLM_BASE_URL", "").strip().rstrip("/") or default_llm_base_url
         llm_api_key = values.get("KB_LLM_API_KEY", "").strip()
         embedding_base_url = values.get(
             "KB_EMBEDDING_BASE_URL",
-            llm_base_url or "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            llm_base_url,
         ).strip().rstrip("/")
         embedding_api_key = values.get("KB_EMBEDDING_API_KEY", llm_api_key).strip()
         rerank_api_key = values.get("KB_RERANK_API_KEY", llm_api_key).strip()

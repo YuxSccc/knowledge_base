@@ -16,6 +16,22 @@ from personal_kb.config import Settings
 
 
 class SettingsTests(unittest.TestCase):
+    def test_llm_base_url_defaults_to_openai_compatible_dashscope_url(self) -> None:
+        with TemporaryDirectory() as tempdir:
+            settings = Settings.from_mapping(Path(tempdir), {})
+
+        self.assertEqual(settings.llm_base_url, "https://dashscope.aliyuncs.com/compatible-mode/v1")
+        self.assertEqual(
+            settings.embedding_base_url,
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        )
+
+    def test_blank_llm_base_url_uses_default_not_relative_v1_url(self) -> None:
+        with TemporaryDirectory() as tempdir:
+            settings = Settings.from_mapping(Path(tempdir), {"KB_LLM_BASE_URL": "   "})
+
+        self.assertEqual(settings.llm_base_url, "https://dashscope.aliyuncs.com/compatible-mode/v1")
+
     def test_embedding_and_rerank_default_to_llm_credentials_and_top30_candidates(self) -> None:
         with TemporaryDirectory() as tempdir:
             env = {
