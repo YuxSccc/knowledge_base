@@ -37,7 +37,7 @@ Relevant settings:
 ```bash
 export KB_NORMALIZE_BACKEND="openai_compatible"   # or codex_subagent
 export KB_CODEX_BIN="codex"
-export KB_CODEX_MODEL="gpt-5.5"
+export KB_CODEX_MODEL="gpt-6.1-sol"
 export KB_CODEX_REASONING_EFFORT="high"
 export KB_CODEX_WORKERS="8"
 ```

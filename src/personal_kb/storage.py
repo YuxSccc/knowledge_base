@@ -57,4 +57,28 @@ def write_json(path: Path, payload: Any) -> None:
 
 
 def rel_path(root: Path, path: Path) -> str:
-    return path.resolve().relative_to(root.resolve()).as_posix()
+    """Return a stable project-relative asset path.
+
+    Managed storage can be relocated by making a top-level project directory,
+    such as ``data/``, a symlink to another filesystem.  Resolving both paths
+    first would lose that logical path and incorrectly reject valid assets.
+    Preserve the symlink name in the stored path while still rejecting files
+    outside the project and its managed symlink targets.
+    """
+    root = root.resolve()
+    resolved_path = path.resolve()
+    try:
+        return resolved_path.relative_to(root).as_posix()
+    except ValueError:
+        pass
+
+    for child in root.iterdir():
+        if not child.is_symlink() or not child.is_dir():
+            continue
+        try:
+            relative_to_target = resolved_path.relative_to(child.resolve())
+        except ValueError:
+            continue
+        return (Path(child.name) / relative_to_target).as_posix()
+
+    raise ValueError(f"asset path is not inside project root or a managed symlink: {path}")

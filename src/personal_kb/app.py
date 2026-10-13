@@ -58,6 +58,7 @@ class KnowledgeBaseApp:
         self._es_retrieval_service: ElasticsearchRetrievalService | None = None
         self._answer_service: AnswerService | None = None
         self._url_routes = [
+            UrlRoute("bilibili_collection", self._is_bilibili_collection_url, self._add_bilibili_collection),
             UrlRoute("bilibili_space", self._is_bilibili_space_url, self._add_bilibili_space),
             UrlRoute("bilibili_video", self._is_bilibili_video_url, self._add_bilibili_video),
             UrlRoute("youtube_video", is_youtube_video_url, self._add_youtube_video),
@@ -226,6 +227,13 @@ class KnowledgeBaseApp:
 
     def _add_bilibili_space(self, url: str) -> list[dict[str, object]]:
         video_urls = self.bilibili.list_creator_videos(url)
+        return self._add_bilibili_video_urls(video_urls)
+
+    def _add_bilibili_collection(self, url: str) -> list[dict[str, object]]:
+        video_urls = self.bilibili.list_collection_videos(url)
+        return self._add_bilibili_video_urls(video_urls)
+
+    def _add_bilibili_video_urls(self, video_urls: list[str]) -> list[dict[str, object]]:
         results: list[dict[str, object]] = []
         total = len(video_urls)
         for index, video_url in enumerate(video_urls, start=1):
@@ -601,6 +609,9 @@ class KnowledgeBaseApp:
 
     def _is_bilibili_space_url(self, url: str) -> bool:
         return "space.bilibili.com/" in url
+
+    def _is_bilibili_collection_url(self, url: str) -> bool:
+        return self.bilibili.parse_collection_identity(url) is not None
 
     def _is_bilibili_video_url(self, url: str) -> bool:
         return "bilibili.com/video/" in url or "bilibili.com/cheese/play/" in url or "b23.tv/" in url

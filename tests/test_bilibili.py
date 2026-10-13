@@ -317,6 +317,90 @@ def test_space_lesson_urls_are_converted_to_cheese_urls(monkeypatch, tmp_path: P
     ]
 
 
+def test_collection_url_identity_is_parsed_only_for_space_lists(tmp_path: Path) -> None:
+    ingestor = _ingestor(tmp_path)
+
+    assert ingestor.parse_collection_identity(
+        "https://space.bilibili.com/3461580035459135/lists/1861028?type=season"
+    ) == ("3461580035459135", "1861028")
+    assert ingestor.parse_collection_identity("https://space.bilibili.com/3461580035459135") is None
+    assert ingestor.parse_collection_identity("https://space.bilibili.com/3461580035459135/lists/not-a-number") is None
+
+
+def test_collection_listing_paginates_and_returns_only_collection_archives(monkeypatch, tmp_path: Path) -> None:
+    ingestor = _ingestor(tmp_path)
+    requested_urls: list[str] = []
+    monkeypatch.setattr("personal_kb.bilibili.COLLECTION_PAGE_SIZE", 2)
+    monkeypatch.setattr(ingestor, "_wbi_mixin_key", lambda: "test-mixin-key")
+    payloads = [
+        {
+            "code": 0,
+            "data": {
+                "archives": [
+                    {"bvid": "BV1collection01"},
+                    {"aid": 123456},
+                ],
+                "page": {"total": 3},
+            },
+        },
+        {
+            "code": 0,
+            "data": {
+                "archives": [{"bvid": "BV1collection03"}],
+                "page": {"total": 3},
+            },
+        },
+    ]
+
+    monkeypatch.setattr(
+        ingestor,
+        "_wbi_signed_url",
+        lambda base_url, params, **kwargs: f"{base_url}?page_num={params['page_num']}",
+    )
+
+    def fake_fetch(url: str) -> dict[str, Any]:
+        requested_urls.append(url)
+        return payloads.pop(0)
+
+    monkeypatch.setattr(ingestor, "_fetch_json_api", fake_fetch)
+
+    assert ingestor.list_collection_videos(
+        "https://space.bilibili.com/3461580035459135/lists/1861028?type=season"
+    ) == [
+        "https://www.bilibili.com/video/BV1collection01",
+        "https://www.bilibili.com/video/av123456",
+        "https://www.bilibili.com/video/BV1collection03",
+    ]
+    assert requested_urls == [
+        "https://api.bilibili.com/x/polymer/web-space/seasons_archives_list?page_num=1",
+        "https://api.bilibili.com/x/polymer/web-space/seasons_archives_list?page_num=2",
+    ]
+
+
+def test_collection_listing_never_falls_back_to_creator_videos(monkeypatch, tmp_path: Path) -> None:
+    ingestor = _ingestor(tmp_path)
+    monkeypatch.setattr(ingestor, "_wbi_mixin_key", lambda: "test-mixin-key")
+    monkeypatch.setattr(
+        ingestor,
+        "_fetch_json_api",
+        lambda url: {"code": -352, "message": "risk control"},
+    )
+    monkeypatch.setattr(
+        ingestor,
+        "list_creator_videos",
+        lambda url: (_ for _ in ()).throw(AssertionError("must not fall back to the creator space")),
+    )
+
+    try:
+        ingestor.list_collection_videos(
+            "https://space.bilibili.com/3461580035459135/lists/1861028?type=season"
+        )
+    except RuntimeError as exc:
+        assert "collection" in str(exc)
+    else:
+        raise AssertionError("collection API failure should be reported")
+
+
 def test_cheese_identity_and_canonical_url(tmp_path: Path) -> None:
     ingestor = _ingestor(tmp_path)
 

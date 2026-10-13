@@ -83,7 +83,7 @@ class Settings:
     normalize_backend: str = "openai_compatible"
     normalize_chunk_chars: int = 48000
     codex_bin: str = "codex"
-    codex_model: str = "gpt-5.5"
+    codex_model: str = "gpt-6.1-sol"
     codex_reasoning_effort: str = "high"
     codex_workers: int = 8
     visual_enabled: bool = True
@@ -178,7 +178,7 @@ class Settings:
             normalize_backend=normalize_backend,
             normalize_chunk_chars=int(values.get("KB_NORMALIZE_CHUNK_CHARS", "48000")),
             codex_bin=values.get("KB_CODEX_BIN", "codex").strip(),
-            codex_model=values.get("KB_CODEX_MODEL", "gpt-5.5").strip(),
+            codex_model=values.get("KB_CODEX_MODEL", "gpt-6.1-sol").strip(),
             codex_reasoning_effort=values.get("KB_CODEX_REASONING_EFFORT", "high").strip(),
             codex_workers=max(1, int(values.get("KB_CODEX_WORKERS", "8"))),
             visual_enabled=values.get("KB_VISUAL_ENABLED", "1").lower() not in {"0", "false", "no"},

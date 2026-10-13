@@ -5,6 +5,7 @@ import time
 
 from fastapi.testclient import TestClient
 
+from personal_kb.app import KnowledgeBaseApp, UrlRoute
 from personal_kb.server import AddJobManager, create_app
 
 
@@ -51,6 +52,27 @@ def test_add_job_waiting_for_lock_is_pending_and_cancelable() -> None:
         assert canceled["finished_at"]
     finally:
         manager._execution_lock.release()  # noqa: SLF001
+
+
+def test_collection_url_is_dispatched_before_the_creator_space_route(tmp_path: Path) -> None:
+    kb = KnowledgeBaseApp(tmp_path)
+    collection_url = "https://space.bilibili.com/3461580035459135/lists/1861028?type=season"
+    calls: list[str] = []
+    kb._url_routes = [
+        UrlRoute(
+            "bilibili_collection",
+            kb._is_bilibili_collection_url,
+            lambda url: calls.append(url) or [{"status": "collection"}],
+        ),
+        UrlRoute(
+            "bilibili_space",
+            kb._is_bilibili_space_url,
+            lambda url: (_ for _ in ()).throw(AssertionError("must not import the full creator space")),
+        ),
+    ]
+
+    assert kb.add_url(collection_url) == [{"status": "collection"}]
+    assert calls == [collection_url]
 
 
 def test_add_file_upload_creates_add_job_target(tmp_path: Path) -> None:

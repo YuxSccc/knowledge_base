@@ -4,6 +4,8 @@
 
 个人投研知识库工具。当前项目仍在开发中，不保留旧命令兼容。
 
+当前版本：`0.1.1`。版本变更见 [CHANGELOG.md](CHANGELOG.md)。
+
 正式链路：
 
 1. `add` 采集原始来源并抽取文本。
@@ -18,6 +20,7 @@
 - `bilibili_video`
   - 单视频 URL
   - 作者空间页 URL
+  - 作者空间的合集 URL（`https://space.bilibili.com/<mid>/lists/<season_id>?type=season`）；只导入该合集成员，不会回退为导入整个空间
   - 自动统一 `BV / av` 去重
   - BBDown 自动下载到 `data/tool_cache/bbdown/`
   - 新导入默认保存带音频的视频原件，便于 ASR 和画面信息抽取
@@ -165,6 +168,12 @@ Bilibili 作者空间页：
 
 ```bash
 ./kb add "https://space.bilibili.com/1039025435"
+```
+
+Bilibili 作者空间合集（仅导入该合集的视频）：
+
+```bash
+./kb add "https://space.bilibili.com/3461580035459135/lists/1861028?type=season"
 ```
 
 Bilibili 登录：
@@ -339,7 +348,7 @@ Batch mode：
 ```bash
 export KB_NORMALIZE_BACKEND="codex_subagent"
 export KB_CODEX_BIN="codex"
-export KB_CODEX_MODEL="gpt-5.5"
+export KB_CODEX_MODEL="gpt-6.1-sol"
 export KB_CODEX_REASONING_EFFORT="high"
 export KB_CODEX_WORKERS="8"
 ./kb normalize --batch

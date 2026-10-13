@@ -366,6 +366,15 @@ class TencentMeetingRecordingIngestor:
                 logger.info("reusing raw meeting video item_id=%s path=%s", item["item_id"], path)
                 return path
 
+        destination = item_paths(self.paths, item["item_id"]).raw_dir / f"video{Path(inspection.raw_filename).suffix.lower() or '.mp4'}"
+        metadata_path = item_paths(self.paths, item["item_id"]).raw_dir / "source_metadata.json"
+        if destination.exists() and metadata_path.is_file():
+            logger.info("recovering completed meeting download item_id=%s path=%s", item["item_id"], destination)
+            self.media.register_asset(item["item_id"], "raw_video", destination, {"kind": "video"})
+            self.media.register_asset(item["item_id"], "raw_metadata", metadata_path, {"kind": "metadata"})
+            self.db.set_item_status(item["item_id"], "downloaded", utc_now_iso())
+            return destination
+
         logger.info("downloading tencent meeting video item_id=%s", item["item_id"])
         run_id = stable_id("run", f"{item['item_id']}:download:{utc_now_iso()}")
         self.db.create_run(
@@ -383,7 +392,6 @@ class TencentMeetingRecordingIngestor:
             }
         )
         try:
-            destination = item_paths(self.paths, item["item_id"]).raw_dir / f"video{Path(inspection.raw_filename).suffix.lower() or '.mp4'}"
             destination.parent.mkdir(parents=True, exist_ok=True)
             timeout = httpx.Timeout(connect=30.0, read=None, write=30.0, pool=30.0)
             with httpx.Client(follow_redirects=True, timeout=timeout) as client:
@@ -398,7 +406,6 @@ class TencentMeetingRecordingIngestor:
                             if chunk:
                                 handle.write(chunk)
 
-            metadata_path = item_paths(self.paths, item["item_id"]).raw_dir / "source_metadata.json"
             write_json(
                 metadata_path,
                 {

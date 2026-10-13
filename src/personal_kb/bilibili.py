@@ -42,6 +42,8 @@ VARIANT_PATTERNS = [
 logger = logging.getLogger(__name__)
 DEFAULT_BBDOWN_RELEASE_API = "https://api.github.com/repos/nilaoda/BBDown/releases/latest"
 VIDEO_EXTENSIONS = (".mp4", ".flv", ".mkv", ".webm", ".avi", ".mov", ".m4s")
+COLLECTION_ARCHIVES_API = "https://api.bilibili.com/x/polymer/web-space/seasons_archives_list"
+COLLECTION_PAGE_SIZE = 30
 WBI_MIXIN_KEY_TABLE = (
     46,
     47,
@@ -306,6 +308,102 @@ class BilibiliIngestor:
         lines = self._apply_space_lesson_url_overrides(space_url, lines)
         logger.info("listed %s video urls for %s", len(lines), space_url)
         return lines
+
+    def parse_collection_identity(self, url: str) -> tuple[str, str] | None:
+        """Return the creator and season IDs for a Bilibili space collection URL."""
+        parsed = urllib.parse.urlparse(url)
+        if parsed.hostname not in {"space.bilibili.com", "www.space.bilibili.com"}:
+            return None
+        match = re.fullmatch(r"/(\d+)/lists/(\d+)/?", parsed.path)
+        if not match:
+            return None
+        query = urllib.parse.parse_qs(parsed.query)
+        collection_type = query.get("type", ["season"])[0].lower()
+        if collection_type != "season":
+            return None
+        return match.group(1), match.group(2)
+
+    def list_collection_videos(self, collection_url: str) -> list[str]:
+        """List only the video URLs belonging to a Bilibili space collection.
+
+        This intentionally uses Bilibili's collection endpoint instead of BBDown's
+        space listing, because BBDown treats collection URLs as creator-space URLs.
+        """
+        identity = self.parse_collection_identity(collection_url)
+        if identity is None:
+            raise ValueError(f"unsupported bilibili collection url: {collection_url}")
+        mid, season_id = identity
+        mixin_key = self._wbi_mixin_key()
+        if not mixin_key:
+            raise RuntimeError("unable to obtain Bilibili WBI signing key for collection listing")
+
+        video_urls: list[str] = []
+        seen_urls: set[str] = set()
+        total: int | None = None
+        for page_no in range(1, 1_001):
+            api_url = self._wbi_signed_url(
+                COLLECTION_ARCHIVES_API,
+                {
+                    "mid": mid,
+                    "season_id": season_id,
+                    "page_num": str(page_no),
+                    "page_size": str(COLLECTION_PAGE_SIZE),
+                    "sort_reverse": "false",
+                    "web_location": "333.1387",
+                },
+                mixin_key=mixin_key,
+            )
+            if api_url is None:
+                raise RuntimeError("unable to sign Bilibili collection listing request")
+            try:
+                payload = self._fetch_json_api(api_url)
+            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+                raise RuntimeError(f"failed to fetch Bilibili collection listing: {collection_url}") from exc
+            result = self._api_result_from_payload(payload)
+            if result.code != 0 or result.data is None:
+                message = result.message or "unknown API error"
+                raise RuntimeError(f"Bilibili collection listing failed (code={result.code}): {message}")
+
+            page = result.data.get("page") if isinstance(result.data.get("page"), dict) else {}
+            if total is None:
+                try:
+                    total = int(page.get("total"))
+                except (TypeError, ValueError):
+                    total = None
+            archives = result.data.get("archives") if isinstance(result.data.get("archives"), list) else []
+            for archive in archives:
+                if not isinstance(archive, dict):
+                    continue
+                video_url = self._collection_archive_url(archive)
+                if video_url and video_url not in seen_urls:
+                    seen_urls.add(video_url)
+                    video_urls.append(video_url)
+
+            if total is not None and page_no * COLLECTION_PAGE_SIZE >= total:
+                break
+            if len(archives) < COLLECTION_PAGE_SIZE:
+                break
+        else:
+            raise RuntimeError(f"Bilibili collection listing exceeded 1000 pages: {collection_url}")
+
+        if not video_urls:
+            raise RuntimeError(f"Bilibili collection contains no playable video entries: {collection_url}")
+        logger.info(
+            "listed %s video url(s) from bilibili collection season_id=%s mid=%s",
+            len(video_urls),
+            season_id,
+            mid,
+        )
+        return video_urls
+
+    def _collection_archive_url(self, archive: dict[str, Any]) -> str | None:
+        bvid = str(archive.get("bvid") or "").strip()
+        if bvid:
+            return f"https://www.bilibili.com/video/{bvid}"
+        aid = archive.get("aid")
+        if aid is not None and str(aid).strip():
+            return f"https://www.bilibili.com/video/av{aid}"
+        return None
 
     def _apply_space_lesson_url_overrides(self, space_url: str, video_urls: list[str]) -> list[str]:
         overrides = self._space_lesson_url_overrides(space_url, expected_count=len(video_urls))

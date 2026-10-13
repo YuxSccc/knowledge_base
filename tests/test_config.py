@@ -61,7 +61,7 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(settings.answer_backend, "openai_compatible")
         self.assertEqual(settings.normalize_backend, "openai_compatible")
         self.assertEqual(settings.codex_bin, "codex")
-        self.assertEqual(settings.codex_model, "gpt-5.5")
+        self.assertEqual(settings.codex_model, "gpt-6.1-sol")
         self.assertEqual(settings.codex_reasoning_effort, "high")
         self.assertEqual(settings.codex_workers, 8)
 
