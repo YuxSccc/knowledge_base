@@ -2,6 +2,12 @@
 
 ## 0.1.1 - 2026-10-13
 
+### Release scope
+
+- First local release tag for this repository, following the existing `0.1.0`
+  package version. The functional changes below were reviewed against commit
+  `af2f3b5`; previously committed features are not new changes in this patch.
+
 ### Added
 
 - Support Bilibili season collection URLs with pagination and deduplication.
@@ -19,6 +25,39 @@
 
 - Default Codex model to `gpt-6.1-sol` with `high` reasoning effort, and update
   settings suggestions and configuration examples.
+- Record the release version in `VERSION` alongside Python and frontend package
+  metadata. Maintain unreleased changes in the locally ignored
+  `docs/release_pending.md`, using the tracked template
+  `docs/release_pending.example.md`.
+
+### Configuration and compatibility
+
+- The Codex backend uses `KB_CODEX_MODEL` and `KB_CODEX_REASONING_EFFORT` for both
+  normalization and answer synthesis. Stored application settings and explicit
+  environment overrides still take precedence over code defaults.
+- Existing asset paths remain project-relative (`data/items/...`) after moving
+  `data/` behind a top-level directory symlink. No database schema migration or
+  storage migration is performed by this release.
+
+### Verification
+
+- `pytest -q`: 172 tests passed during preparation of this patch.
+- `npm --prefix web run build`: TypeScript checks and production build passed.
+- Python wheel and source distribution builds passed; package version metadata
+  was checked for consistency.
+- These checks do not establish live Codex model access or completion of any
+  background ingestion job. The live model failure below remains unresolved.
+
+### Rollback
+
+- For the reviewed functional changes, the prior source commit is `af2f3b5`
+  (package version `0.1.0`). Restoring it requires the operator to retain the
+  current data directory and separately review stored application settings.
+- If the new model cannot be called, change `KB_CODEX_MODEL` in application
+  settings to an account-supported model. Prior successful normalization used
+  `gpt-5.6-terra` with `high`; current availability must be verified.
+- No remote publication, deployment, service restart or production migration
+  is included in local release preparation.
 
 ### Known limitation
 

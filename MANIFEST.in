@@ -1,0 +1,3 @@
+include VERSION
+include CHANGELOG.md
+include docs/release_pending.example.md

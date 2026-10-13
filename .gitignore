@@ -25,6 +25,9 @@ data/
 exports/
 backups/
 
+# Local unreleased change index
+docs/release_pending.md
+
 # Local tool state / credentials
 BBDown.data
 .zsxq_credentials.json
