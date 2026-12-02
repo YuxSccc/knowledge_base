@@ -161,6 +161,14 @@ class VideoAccessPreflight:
         return self.skip_reason is not None
 
 
+def is_bilibili_creator_url(url: str) -> bool:
+    parsed = urllib.parse.urlparse(url)
+    return (
+        parsed.hostname in {"space.bilibili.com", "www.space.bilibili.com"}
+        and re.fullmatch(r"/\d+(?:/(?:upload/)?video)?/?", parsed.path) is not None
+    )
+
+
 class BilibiliIngestor:
     def __init__(self, root: Path, paths: AppPaths, settings: Settings, db: Database) -> None:
         self.root = root
@@ -182,6 +190,15 @@ class BilibiliIngestor:
         if preflight and preflight.should_skip:
             logger.info("skipping bilibili video before BBDown url=%s reason=%s", url, preflight.skip_reason)
             return self._mark_skipped_from_preflight(preflight)
+        # The access check already lists current parts for most single-part videos.
+        # Reuse that list to avoid launching BBDown for each completed season member.
+        api_pages = (preflight.api_payload or {}).get("pages") if preflight else None
+        if isinstance(api_pages, list) and len(api_pages) == 1 and isinstance(api_pages[0], dict):
+            page = self._api_pages(preflight.api_payload)[0]
+            key = self._canonical_item_key_from_identity(bvid=preflight.bvid, aid=preflight.aid, source_url=url, page=page)
+            cached = self._completed_page_result(self.db.get_item_by_key(key))
+            if cached:
+                return [cached]
         try:
             inspection = self.inspect(url)
         except RuntimeError as exc:
@@ -205,7 +222,15 @@ class BilibiliIngestor:
         )
         results: list[dict[str, Any]] = []
         for page_info, variant_label, variant_meta in kept_pages:
-            result = self._ingest_page(inspection, creator_id, page_info, variant_label, variant_meta)
+            try:
+                result = self._ingest_page(inspection, creator_id, page_info, variant_label, variant_meta)
+            except Exception as exc:  # One unavailable part must not discard its siblings' results.
+                logger.exception("Bilibili ingestion failed for %s part %s", url, page_info.page)
+                result = {"source_url": self._part_url(inspection, page_info), "status": "failed", "error": str(exc)}
+                existing = self.db.get_item_by_key(self._canonical_item_key(inspection, page_info))
+                if existing:
+                    result["item_id"] = existing["item_id"]
+                    self.db.set_item_status(existing["item_id"], "failed", utc_now_iso())
             results.append(result)
         return results
 
@@ -276,6 +301,8 @@ class BilibiliIngestor:
         )
 
     def list_creator_videos(self, space_url: str) -> list[str]:
+        if not is_bilibili_creator_url(space_url):
+            raise ValueError(f"unsupported Bilibili creator URL: {space_url}")
         logger.info("listing creator videos for %s", space_url)
         with tmpdir() as temp_root:
             temp_dir = Path(temp_root)
@@ -999,6 +1026,26 @@ class BilibiliIngestor:
             )
         return kept
 
+    @staticmethod
+    def _completed_page_result(item: dict[str, Any] | None) -> dict[str, Any] | None:
+        if not item:
+            return None
+        status = item["status"]
+        if is_skip_reingest_item_status(status):
+            reason = "marked_unavailable"
+        elif status in {"transcribed", "extracted", "normalized"}:
+            reason = "already_ingested"
+        else:
+            return None
+        return {
+            "item_id": item["item_id"],
+            "title": item["title"],
+            "status": "skipped",
+            "reason": reason,
+            "source_url": item["source_url"],
+            "group_key": item["group_key"],
+        }
+
     def _ingest_page(
         self,
         inspection: VideoInspection,
@@ -1009,6 +1056,9 @@ class BilibiliIngestor:
     ) -> dict[str, Any]:
         canonical_key = self._canonical_item_key(inspection, page)
         existing = self.db.get_item_by_key(canonical_key)
+        cached = self._completed_page_result(existing)
+        if cached:
+            return cached
         item_id = existing["item_id"] if existing else stable_id("item", canonical_key)
         item_dir = item_paths(self.paths, item_id)
         item_dir.ensure()
@@ -1037,16 +1087,6 @@ class BilibiliIngestor:
             }
         )
         item = self.db.get_item(item_id)
-        if existing and is_skip_reingest_item_status(existing.get("status")):
-            logger.info("skipping bilibili unavailable item_id=%s title=%s", item_id, title)
-            return {
-                "item_id": item_id,
-                "title": item["title"],
-                "status": "skipped",
-                "reason": "marked_unavailable",
-                "source_url": item["source_url"],
-                "group_key": item["group_key"],
-            }
         logger.info("prepared item item_id=%s title=%s", item_id, title)
         raw_video_path = self._ensure_video_downloaded(item, inspection, page, source_native)
         self.media.ensure_probe(

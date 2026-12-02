@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.4 - 2026-12-03
+
+- Reconcile current Bilibili parts for every imported video, including collection members. Resume unfinished parts, discover new parts, and report individual failures while continuing with siblings.
+- Known single-part members still use the inexpensive permission preflight to skip completed work. Only recognized creator pages can list a whole space. Unsupported collection URLs are rejected.
+- Verification passed for 188 tests, the production web build, and the Python wheel and source distribution.
+- Roll back the code to `v0.1.3`. Existing media, part IDs and collections retain their format.
+
 ## 0.1.3 - 2026-12-03
 
 - Report returned extraction, normalization, classification and indexing failures in the Web job and stop downstream steps for the affected item. Other collection members continue through the selected stages.

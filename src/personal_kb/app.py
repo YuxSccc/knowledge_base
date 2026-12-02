@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .answer import AnswerService
-from .bilibili import BilibiliIngestor
+from .bilibili import BilibiliIngestor, is_bilibili_creator_url
 from .config import AppPaths, Settings
 from .db import Database
 from .documents import LocalDocumentIngestor, LocalDocumentUserMeta, is_supported_document_path
@@ -177,7 +177,8 @@ class KnowledgeBaseApp:
         )
 
     def add_url(self, url: str) -> list[dict[str, object]]:
-        direct = self.db.get_item_by_source_url(url)
+        # A Bilibili URL can gain parts after its first item was saved.
+        direct = None if self._is_bilibili_video_url(url) else self.db.get_item_by_source_url(url)
         if direct and (is_ready_item_status(direct.get("status")) or is_skip_reingest_item_status(direct.get("status"))):
             return [
                 {
@@ -188,20 +189,6 @@ class KnowledgeBaseApp:
                     "source_url": direct["source_url"],
                     "group_key": direct["group_key"],
                 }
-            ]
-
-        bilibili_existing = self._existing_bilibili_items_for_url(url)
-        if bilibili_existing:
-            return [
-                {
-                    "item_id": item["item_id"],
-                    "title": item["title"],
-                    "status": "skipped",
-                    "reason": "already_ingested",
-                    "source_url": item["source_url"],
-                    "group_key": item["group_key"],
-                }
-                for item in bilibili_existing
             ]
 
         if is_xiaohongshu_replay_url(url):
@@ -238,20 +225,6 @@ class KnowledgeBaseApp:
         total = len(video_urls)
         for index, video_url in enumerate(video_urls, start=1):
             logger.info("bulk ingest progress %s/%s url=%s", index, total, video_url)
-            existing_items = self._existing_bilibili_items_for_url(video_url)
-            if existing_items:
-                results.extend(
-                    {
-                        "item_id": item["item_id"],
-                        "title": item["title"],
-                        "status": "skipped",
-                        "reason": "already_ingested" if is_ready_item_status(item.get("status")) else "marked_unavailable",
-                        "source_url": item["source_url"],
-                        "group_key": item["group_key"],
-                    }
-                    for item in existing_items
-                )
-                continue
             try:
                 batch_results = self.bilibili.add(video_url)
                 results.extend(batch_results)
@@ -611,27 +584,13 @@ class KnowledgeBaseApp:
         return ready, skipped
 
     def _is_bilibili_space_url(self, url: str) -> bool:
-        return "space.bilibili.com/" in url
+        return is_bilibili_creator_url(url)
 
     def _is_bilibili_collection_url(self, url: str) -> bool:
         return self.bilibili.parse_collection_identity(url) is not None
 
     def _is_bilibili_video_url(self, url: str) -> bool:
         return "bilibili.com/video/" in url or "bilibili.com/cheese/play/" in url or "b23.tv/" in url
-
-    def _existing_bilibili_items_for_url(self, url: str) -> list[dict[str, Any]]:
-        if not self._is_bilibili_video_url(url):
-            return []
-        bvid, aid = self.bilibili._parse_video_identity(url)
-        items = self.db.list_bilibili_items_by_video_identity(
-            bvid=bvid,
-            aid=aid,
-        )
-        return [
-            item
-            for item in items
-            if is_ready_item_status(item.get("status")) or is_skip_reingest_item_status(item.get("status"))
-        ]
 
     @property
     def es_index_service(self) -> ElasticsearchIndexService:
