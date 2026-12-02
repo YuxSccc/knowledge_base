@@ -9,7 +9,7 @@ from typing import Any
 from .config import AppPaths
 from .db import Database
 from .ingest_common import register_file_asset
-from .storage import item_paths, sha256_file, write_json
+from .storage import item_paths, rel_path, sha256_file, write_json
 from .utils import utc_now_iso
 
 logger = logging.getLogger(__name__)
@@ -121,7 +121,7 @@ class PdfImageExtractionService:
                         {
                             **meta,
                             "selected_index": selected_index,
-                            "path": str(path.relative_to(self.root)),
+                            "path": rel_path(self.root, path),
                             "size_bytes": path.stat().st_size,
                             "extension": extension,
                             "sha256": sha256_file(path),
@@ -132,7 +132,7 @@ class PdfImageExtractionService:
 
         return {
             "item_id": item_id,
-            "source_path": str(raw_pdf_path.relative_to(self.root)),
+            "source_path": rel_path(self.root, raw_pdf_path),
             "source_sha256": source_hash,
             "generated_at": utc_now_iso(),
             "page_count": page_count,

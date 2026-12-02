@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.5 - 2026-12-03
+
+- Write source and extracted image paths in PDF manifests using the shared managed-storage path resolver. PDF extraction now works when the project data directory links to an external volume.
+- Existing project-relative manifests and caches remain readable. No data migration or extraction job runs during release.
+- Verification passed for 190 tests, the production web build, and the Python wheel and source distribution.
+- Roll back the code to `v0.1.4`. Manifests use the existing data/items path format. The previous version can still encounter the external path error when rebuilding.
+
 ## 0.1.4 - 2026-12-03
 
 - Reconcile current Bilibili parts for every imported video, including collection members. Resume unfinished parts, discover new parts, and report individual failures while continuing with siblings.
