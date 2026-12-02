@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import multiprocessing
 import subprocess
 import sys
 import threading
@@ -9,6 +10,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -80,6 +82,74 @@ Details:
 Tables:
 None.
 """
+
+
+def _normalize_in_process(
+    root: Path,
+    settings: Settings,
+    item: dict[str, object],
+    *,
+    use_batch: bool,
+    batch_id: str,
+    provider_called: Any,
+    release: Any,
+    results: Any,
+) -> None:
+    paths = AppPaths.from_root(root)
+    db = Database(paths.meta_db)
+    service = NormalizationService(root=root, paths=paths, settings=settings, db=db)
+
+    def vendor_call() -> None:
+        provider_called.set()
+        if release is not None and not release.wait(timeout=20):
+            raise RuntimeError("test did not release the first process")
+
+    def upload(_request_file: Path) -> str:
+        vendor_call()
+        return "input-file"
+
+    def complete(_prompt: str, *, model: str) -> dict[str, object]:
+        vendor_call()
+        return {"choices": [{"message": {"content": MODEL_MARKDOWN}}]}
+
+    try:
+        with (
+            patch.object(service, "_upload_batch_file", side_effect=upload),
+            patch.object(service, "_create_batch", return_value={"id": batch_id, "status": "queued"}),
+            patch.object(service, "_get_batch", return_value={"status": "queued"}),
+            patch.object(service, "_chat_completion", side_effect=complete),
+        ):
+            results.put((batch_id, service.normalize_items([item], use_batch=use_batch)))
+    finally:
+        db.close()
+
+
+def _collect_in_process(
+    root: Path, settings: Settings, item_id: str, download_started: Any, release: Any, results: Any
+) -> None:
+    paths = AppPaths.from_root(root)
+    db = Database(paths.meta_db)
+    service = NormalizationService(root=root, paths=paths, settings=settings, db=db)
+
+    def download(_file_id: str) -> str:
+        download_started.set()
+        if not release.wait(timeout=20):
+            raise RuntimeError("test did not release download")
+        return json.dumps(
+            {
+                "custom_id": f"{item_id}::{STAGE2_MERGE}",
+                "response": {"body": {"choices": [{"message": {"content": MODEL_MARKDOWN}}]}},
+            }
+        )
+
+    try:
+        with (
+            patch.object(service, "_get_batch", return_value={"status": "completed", "output_file_id": "output"}),
+            patch.object(service, "_download_file_text", side_effect=download),
+        ):
+            results.put(service.collect_batch_updates())
+    finally:
+        db.close()
 
 
 class FakeStageRunner:
@@ -202,23 +272,17 @@ class NormalizeBatchTests(unittest.TestCase):
         return loaded
 
     def _write_ready_stage1(self, item_id: str, *, content: str = "# Stage1 Chunk Note\n\n## Chunk Summary\n已完成第一阶段。\n") -> None:
-        paths = item_paths(self.paths, item_id)
-        stage1_dir = paths.normalized_dir / "stage1_text"
-        stage1_dir.mkdir(parents=True, exist_ok=True)
-        write_json(
-            stage1_dir / "manifest.json",
+        item = self.db.get_item(item_id)
+        requests = self.service._build_stage1_batch_requests(item)
+        manifest = {"model": self.settings.llm_model, "batch_id": "fixture-stage1", "items": requests}
+        output = [
             {
-                "schema_version": 3,
-                "stage": STAGE1_TEXT,
-                "item_id": item_id,
-                "input_path": str(paths.extracted_dir / "transcript_sparse.md"),
-                "input_hash": "ready_hash",
-                "chunk_count": 1,
-                "status": "ready",
-                "updated_at": "2026-03-29T10:00:00+08:00",
-            },
-        )
-        (stage1_dir / "chunk_0001.md").write_text(content, encoding="utf-8")
+                "custom_id": request["custom_id"],
+                "response": {"body": {"choices": [{"message": {"content": content}}]}},
+            }
+            for request in requests
+        ]
+        self.service._process_completed_stage1_batch(manifest, output, [])
 
     def _write_pending_manifest(self, batch_id: str, items: list[dict[str, object]], *, stage: str = STAGE2_MERGE) -> Path:
         batch_root = self.service._batch_root()
@@ -699,11 +763,7 @@ class NormalizeBatchTests(unittest.TestCase):
             ensure_ascii=False,
         )
 
-        with patch.object(self.service, "_download_file_text", return_value=output_text):
-            results = self.service._process_completed_stage1_batch(
-                manifest,
-                {"id": "batch_stage1_completed", "output_file_id": "file_output_1", "error_file_id": None},
-            )
+        results = self.service._process_completed_stage1_batch(manifest, [json.loads(output_text)], [])
 
         self.assertEqual(results[0]["status"], "stage_completed")
         self.assertEqual(results[0]["stage"], STAGE1_TEXT)
@@ -724,10 +784,7 @@ class NormalizeBatchTests(unittest.TestCase):
             "items": requests,
         }
 
-        results = self.service._process_completed_stage1_batch(
-            manifest,
-            {"id": "batch_stage1_missing_output", "output_file_id": None, "error_file_id": None},
-        )
+        results = self.service._process_completed_stage1_batch(manifest, [], [])
 
         self.assertEqual(results[0]["status"], "failed")
         self.assertEqual(results[0]["stage"], STAGE1_TEXT)
@@ -925,11 +982,7 @@ class NormalizeBatchTests(unittest.TestCase):
             ensure_ascii=False,
         )
 
-        with patch.object(self.service, "_download_file_text", return_value=error_text):
-            results = self.service._process_completed_stage1_batch(
-                manifest,
-                {"id": "batch_stage1_error", "output_file_id": None, "error_file_id": "file_error_1"},
-            )
+        results = self.service._process_completed_stage1_batch(manifest, [], [json.loads(error_text)])
 
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["status"], "failed")
@@ -1032,11 +1085,7 @@ class NormalizeBatchTests(unittest.TestCase):
             ensure_ascii=False,
         )
 
-        with patch.object(self.service, "_download_file_text", return_value=output_text):
-            results = self.service._process_completed_visual_select_batch(
-                manifest,
-                {"id": "batch_visual_select_partial", "output_file_id": "file_output_1", "error_file_id": None},
-            )
+        results = self.service._process_completed_visual_select_batch(manifest, [json.loads(output_text)], [])
 
         by_item = {row["item_id"]: row for row in results}
         self.assertEqual(by_item["item_visual_done"]["status"], "stage_completed")
@@ -1086,11 +1135,7 @@ class NormalizeBatchTests(unittest.TestCase):
             ensure_ascii=False,
         )
 
-        with patch.object(self.service, "_download_file_text", return_value=error_text):
-            results = self.service._process_completed_visual_recognize_batch(
-                manifest,
-                {"id": "batch_visual_recognize_error", "output_file_id": None, "error_file_id": "file_error_1"},
-            )
+        results = self.service._process_completed_visual_recognize_batch(manifest, [], [json.loads(error_text)])
 
         self.assertEqual(results[0]["status"], "stage_skipped")
         payload = json.loads(output_path.read_text(encoding="utf-8"))
@@ -1140,6 +1185,423 @@ class NormalizeBatchTests(unittest.TestCase):
             self.assertTrue(manifest_path.exists())
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             self.assertEqual(manifest["status"], status)
+
+    def test_quota_collection_errors_allow_other_batches_and_new_targets_to_progress(self) -> None:
+        get_item = self._create_item("item_unavailable_batch")
+        download_item = self._create_item("item_unavailable_file")
+        completed_item = self._create_item("item_available_batch")
+        new_item = self._create_item("item_new_batch")
+        get_path = self._write_pending_manifest("a_get", [get_item])
+        download_path = self._write_pending_manifest("b_download", [download_item])
+        completed_path = self._write_pending_manifest("c_completed", [completed_item])
+
+        def get_batch(batch_id: str) -> dict[str, object]:
+            if batch_id == "a_get":
+                raise RuntimeError("provider timeout")
+            return {
+                "status": "completed",
+                "output_file_id": batch_id,
+                "error_file_id": "unavailable-errors" if batch_id == "b_download" else None,
+            }
+
+        def download_file(file_id: str) -> str:
+            if file_id == "unavailable-errors":
+                raise RuntimeError("error file unavailable")
+            item = download_item if file_id == "b_download" else completed_item
+            return json.dumps(
+                {
+                    "custom_id": f"{item['item_id']}::{STAGE2_MERGE}",
+                    "response": {"body": {"choices": [{"message": {"content": MODEL_MARKDOWN}}]}},
+                }
+            )
+
+        with (
+            patch.object(self.service, "_get_batch", side_effect=get_batch),
+            patch.object(self.service, "_download_file_text", side_effect=download_file),
+            patch.object(self.service, "_upload_batch_file", return_value="new-file"),
+            patch.object(self.service, "_create_batch", return_value={"id": "new-batch", "status": "queued"}),
+        ):
+            results = self.service.normalize_items([new_item], use_batch=True)
+
+        failures = {row["batch_id"]: row for row in results if row["status"] == "failed"}
+        self.assertEqual(set(failures), {"a_get", "b_download"})
+        self.assertIn("provider timeout", failures["a_get"]["error"])
+        self.assertIn("error file unavailable", failures["b_download"]["error"])
+        self.assertTrue(all(row["retryable"] for row in failures.values()))
+        self.assertTrue(get_path.exists())
+        self.assertTrue(download_path.exists())
+        self.assertFalse(completed_path.exists())
+        self.assertEqual(self.db.get_normalized_note(str(download_item["item_id"]))["status"], "submitted")
+        self.assertEqual(self.db.get_normalized_note(str(completed_item["item_id"]))["status"], "succeeded")
+        self.assertTrue(any(row.get("batch_id") == "new-batch" for row in results))
+
+        with (
+            patch.object(self.service, "_get_batch", side_effect=RuntimeError("provider timeout")),
+            patch.object(self.service, "_chat_completion") as completion,
+        ):
+            results = self.service.normalize_items([get_item])
+        completion.assert_not_called()
+        self.assertTrue(get_path.exists())
+        self.assertTrue(any(row.get("batch_id") == "a_get" and row.get("retryable") for row in results))
+
+    def test_quota_damaged_manifests_do_not_interfere_with_valid_batches(self) -> None:
+        existing = self._create_item("item_healthy_manifest")
+        new_item = self._create_item("item_new_with_damaged_manifest")
+        pending = self._write_pending_manifest("healthy", [existing])
+        damaged = {
+            "a_invalid_json.json": b"{broken",
+            "b_invalid_shape.json": b'{"batch_id": "damaged", "items": ["invalid entry"]}',
+        }
+        for name, content in damaged.items():
+            (self.service._batch_root() / name).write_bytes(content)
+
+        with (
+            patch.object(self.service, "_get_batch", return_value={"status": "queued"}) as get_batch,
+            patch.object(self.service, "_upload_batch_file", return_value="new-file"),
+            patch.object(self.service, "_create_batch", return_value={"id": "new-batch", "status": "queued"}),
+        ):
+            results = self.service.normalize_items([new_item], use_batch=True)
+
+        get_batch.assert_called_once_with("healthy")
+        self.assertTrue(pending.exists())
+        failures = [row for row in results if row["status"] == "failed"]
+        self.assertEqual({Path(row["manifest_path"]).name for row in failures}, set(damaged))
+        self.assertTrue(all(row["reason"] == "invalid_batch_manifest" for row in failures))
+        self.assertEqual(results[-1]["batch_id"], "new-batch")
+        for name, content in damaged.items():
+            self.assertEqual((self.service._batch_root() / name).read_bytes(), content)
+
+    def test_sync_bulk_does_not_lock_items_waiting_for_their_turn(self) -> None:
+        first = self._create_item("item_first_long_video")
+        second = self._create_item("item_later_video")
+        def normalize(item):
+            if item is first:
+                with self.service.batch_store.item_lock(second["item_id"]) as acquired:
+                    self.assertTrue(acquired, "the waiting item should be available to another process")
+            return {"provider": "offline", "model_name": "offline"}
+        with patch.object(self.service, "_normalize_item_sync", side_effect=normalize):
+            rows = self.service.normalize_items([first, second])
+        self.assertEqual([row["status"] for row in rows], ["normalized", "normalized"])
+
+    def test_completed_batch_processing_error_is_isolated_from_new_item(self) -> None:
+        previous = self._create_item("item_bad_visual_response")
+        fresh = self._create_item("item_independent_text")
+        pending = self._write_pending_manifest("bad-results", [previous], stage=VISUAL_SELECT_STAGE)
+        with (
+            patch.object(self.service, "_get_batch", return_value={"status": "completed"}),
+            patch.object(self.service, "_process_completed_batch", side_effect=ValueError("invalid visual response")),
+            patch.object(self.service, "_upload_batch_file", return_value="input"),
+            patch.object(self.service, "_create_batch", return_value={"id": "independent", "status": "queued"}),
+        ):
+            rows = self.service.normalize_items([fresh], use_batch=True)
+        self.assertTrue(pending.exists())
+        self.assertTrue(any(row.get("batch_id") == "bad-results" and row.get("retryable") for row in rows))
+        self.assertTrue(any(row.get("batch_id") == "independent" and row["status"] == "submitted" for row in rows))
+
+    def test_quota_codex_with_unconfigured_remote_batches_normalizes_other_items(self) -> None:
+        video = self._create_item("item_remote_config_video", source_type="tencent_meeting_recording")
+        local_item = self._create_item("item_codex_with_old_remote_batch")
+        pending = self._write_pending_manifest("old-visual-batch", [video], stage=VISUAL_SELECT_STAGE)
+        service = NormalizationService(
+            root=self.root,
+            paths=self.paths,
+            settings=replace(self.settings, normalize_backend="codex_subagent", llm_base_url="", llm_api_key=""),
+            db=self.db,
+        )
+        service.stage_runner = FakeStageRunner()
+        with patch.object(service, "_get_batch") as get_batch:
+            results = service.normalize_items([video, local_item], use_batch=True)
+
+        get_batch.assert_not_called()
+        self.assertTrue(pending.exists())
+        error = next(row for row in results if row["item_id"] == video["item_id"] and row["status"] == "failed")
+        self.assertTrue(error["retryable"])
+        self.assertIn("KB_LLM_BASE_URL", error["error"])
+        self.assertEqual(results[-1]["item_id"], local_item["item_id"])
+        self.assertEqual(results[-1]["status"], "normalized")
+
+    def test_quota_codex_missing_visual_configuration_fails_only_the_video_item(self) -> None:
+        video = self._create_item("item_new_video_missing_config", source_type="tencent_meeting_recording")
+        text = self._create_item("item_codex_with_new_video")
+        service = NormalizationService(
+            root=self.root,
+            paths=self.paths,
+            settings=replace(self.settings, normalize_backend="codex_subagent", llm_base_url="", llm_api_key="", codex_workers=1),
+            db=self.db,
+        )
+        service.stage_runner = FakeStageRunner()
+
+        def visual_state(item: dict[str, object]) -> dict[str, object]:
+            if item["item_id"] == video["item_id"]:
+                return {"ready": False, "stage": VISUAL_SELECT_STAGE, "requests": [{"item_id": video["item_id"]}]}
+            return {"ready": True, "status": "skipped_no_video", "content": "", "path": None}
+
+        with (
+            patch.object(service, "_visual_batch_state", side_effect=visual_state),
+            patch.object(service, "_submit_batch_requests", side_effect=RuntimeError("remote unavailable")) as submit,
+        ):
+            results = service.normalize_items([video, text], use_batch=True)
+
+        submit.assert_not_called()
+        by_item = {row["item_id"]: row for row in results}
+        self.assertIn("KB_LLM_BASE_URL", by_item[video["item_id"]]["error"])
+        self.assertEqual(by_item[video["item_id"]]["status"], "failed")
+        self.assertEqual(by_item[text["item_id"]]["status"], "normalized")
+
+    def test_quota_legacy_stage1_is_recomputed_once_without_verified_provenance(self) -> None:
+        item = self._create_item("item_legacy_stage1")
+        with patch.object(
+            self.service, "_chat_completion", return_value={"choices": [{"message": {"content": "old paid content"}}]}
+        ):
+            self.service._run_stage1_sync(item)
+
+        run, = self.db.list_normalize_stage_runs(str(item["item_id"]))
+        metadata = dict(run["metadata_json"])
+        metadata.pop("stage1_cache_key")
+        metadata.pop("stage1_content_sha256")
+        self.db.upsert_normalize_stage_run({**run, "metadata_json": metadata})
+
+        service = NormalizationService(
+            root=self.root,
+            paths=self.paths,
+            settings=replace(self.settings, llm_base_url="https://new-provider.invalid/v1"),
+            db=self.db,
+        )
+        with patch.object(
+            service, "_chat_completion", return_value={"choices": [{"message": {"content": "new verified content"}}]}
+        ) as completion:
+            notes = service._run_stage1_sync(item)
+            retried_notes = service._run_stage1_sync(item)
+
+        self.assertEqual(notes[0]["content"].strip(), "new verified content")
+        self.assertEqual(retried_notes, notes)
+        completion.assert_called_once()
+
+    def test_quota_sync_leaves_batch_created_after_collection_pending(self) -> None:
+        item = self._create_item("item_batch_created_concurrently")
+        collect = self.service._collect_batch_updates
+
+        def collect_before_other_process_submits(*args: object, **kwargs: object) -> list[dict[str, object]]:
+            results = collect(*args, **kwargs)
+            self._write_pending_manifest("batch_created_concurrently", [item])
+            return results
+
+        with (
+            patch.object(self.service, "_collect_batch_updates", side_effect=collect_before_other_process_submits),
+            patch.object(self.service, "_chat_completion", return_value={"choices": [{"message": {"content": MODEL_MARKDOWN}}]}) as completion,
+        ):
+            results = self.service.normalize_items([item])
+
+        completion.assert_not_called()
+        self.assertEqual(results[-1]["reason"], "pending_batch")
+        self.assertTrue((self.service._batch_root() / "batch_created_concurrently.json").exists())
+
+    def test_quota_sync_retry_reuses_stage1_after_stage2_failure(self) -> None:
+        item = self._create_item("item_sync_stage2_retry")
+        stage1 = {"choices": [{"message": {"content": "# Stage1 Chunk Note\n\n用于重试的内容。"}}]}
+        stage2 = {"choices": [{"message": {"content": MODEL_MARKDOWN}}]}
+        with patch.object(
+            self.service, "_chat_completion", side_effect=[stage1, RuntimeError("merge unavailable"), stage2]
+        ) as completion:
+            first_attempt = self.service.normalize_items([item])
+            second_attempt = self.service.normalize_items([item])
+
+        self.assertEqual(first_attempt[-1]["status"], "failed")
+        self.assertEqual(second_attempt[-1]["status"], "normalized")
+        self.assertEqual(completion.call_count, 3)
+        self.assertIn("用于重试的内容", completion.call_args.args[0])
+
+    def test_quota_stage1_cache_requires_matching_prompt_execution_and_artifact(self) -> None:
+        for change in ("input", "prompt", "model", "endpoint", "backend", "artifact"):
+            with self.subTest(change=change):
+                item_id = f"item_stage1_cache_{change}"
+                item = self._create_item(item_id)
+                settings = self.settings
+                cached = "# Stage1 Chunk Note: paid content"
+                fresh = "# Stage1 Chunk Note: fresh content"
+                with patch.object(
+                    self.service, "_chat_completion", return_value={"choices": [{"message": {"content": cached}}]}
+                ) as completion:
+                    self.service._run_stage1_sync(item)
+                    self.assertEqual(self.service._run_stage1_sync(item)[0]["content"].strip(), cached)
+                self.assertEqual(completion.call_count, 1)
+
+                if change == "input":
+                    self.service._normalize_input_path(item_id).write_text("changed source material", encoding="utf-8")
+                elif change == "prompt":
+                    item = {**item, "title": "新的提示词上下文"}
+                elif change == "model":
+                    settings = replace(settings, llm_model="new-model")
+                elif change == "endpoint":
+                    settings = replace(settings, llm_base_url="https://other.invalid/v1")
+                elif change == "backend":
+                    settings = replace(settings, normalize_backend="codex_subagent", codex_model="gpt-5.5")
+                elif change == "artifact":
+                    self.service._stage1_chunk_path(item_id, 1).write_bytes(b"damaged")
+
+                service = NormalizationService(root=self.root, paths=self.paths, settings=settings, db=self.db)
+                if change == "backend":
+                    service.stage_runner = FakeStageRunner()
+                    notes = service._run_stage1_sync(item)
+                    self.assertEqual(service.stage_runner.stage1_calls, 1)
+                    self.assertNotIn(cached, notes[0]["content"])
+                else:
+                    with patch.object(
+                        service, "_chat_completion", return_value={"choices": [{"message": {"content": fresh}}]}
+                    ) as next_completion:
+                        notes = service._run_stage1_sync(item)
+                    next_completion.assert_called_once()
+                    self.assertEqual(notes[0]["content"].strip(), fresh)
+
+    def test_quota_batch_retry_submits_only_failed_stage1_chunks(self) -> None:
+        item_id = "item_batch_chunk_retry"
+        item = self._create_item(item_id)
+        chunks = ["first source segment", "second source segment"]
+        submitted_payloads = []
+
+        def upload(request_file: Path) -> str:
+            submitted_payloads.append([json.loads(line) for line in request_file.read_text(encoding="utf-8").splitlines()])
+            return f"file-{len(submitted_payloads)}"
+
+        def create(file_id: str) -> dict[str, object]:
+            return {"id": f"batch-{file_id}", "status": "queued"}
+
+        def get_batch(batch_id: str) -> dict[str, object]:
+            return {
+                "id": batch_id,
+                "status": "completed",
+                "output_file_id": batch_id,
+                "error_file_id": "errors" if batch_id == "batch-file-1" else None,
+            }
+
+        def output_payload(index: int, content: str) -> str:
+            return json.dumps(
+                {
+                    "custom_id": f"{item_id}::{STAGE1_TEXT}::{index:04d}",
+                    "response": {"body": {"choices": [{"message": {"content": f"# Stage1 Chunk Note: {content}"}}]}},
+                }
+            )
+
+        outputs = {
+            "batch-file-1": output_payload(1, "First paid chunk."),
+            "batch-file-2": output_payload(2, "Second paid chunk."),
+            "errors": json.dumps({"custom_id": f"{item_id}::{STAGE1_TEXT}::0002", "error": {"message": "quota exceeded"}}),
+        }
+        with (
+            patch.object(self.service, "_split_text", return_value=chunks),
+            patch.object(self.service, "_upload_batch_file", side_effect=upload),
+            patch.object(self.service, "_create_batch", side_effect=create),
+            patch.object(self.service, "_get_batch", side_effect=get_batch),
+            patch.object(self.service, "_download_file_text", side_effect=outputs.__getitem__),
+        ):
+            self.service.normalize_items([item], use_batch=True)
+            retry_result = self.service.normalize_items([item], use_batch=True)
+            merge_result = self.service.normalize_items([item], use_batch=True)
+
+        self.assertEqual(
+            [[row["custom_id"] for row in batch] for batch in submitted_payloads],
+            [
+                [f"{item_id}::{STAGE1_TEXT}::0001", f"{item_id}::{STAGE1_TEXT}::0002"],
+                [f"{item_id}::{STAGE1_TEXT}::0002"],
+                [f"{item_id}::{STAGE2_MERGE}"],
+            ],
+        )
+        merge_prompt = submitted_payloads[-1][0]["body"]["messages"][0]["content"]
+        self.assertIn("First paid chunk.", merge_prompt)
+        self.assertIn("Second paid chunk.", merge_prompt)
+        self.assertTrue(any(row["status"] == "failed" for row in retry_result))
+        self.assertEqual(merge_result[-1]["stage"], STAGE2_MERGE)
+
+    def test_quota_independent_processes_do_not_duplicate_batch_or_sync_calls(self) -> None:
+        ctx = multiprocessing.get_context("spawn")
+        for use_batch in (False, True):
+            with self.subTest(use_batch=use_batch):
+                item = self._create_item(f"item_concurrent_{use_batch}")
+                first_provider_call, second_provider_call, release = (ctx.Event() for _ in range(3))
+                results = ctx.Queue()
+                first_process = ctx.Process(
+                    target=_normalize_in_process,
+                    args=(self.root, self.settings, item),
+                    kwargs={
+                        "use_batch": use_batch,
+                        "batch_id": "first",
+                        "provider_called": first_provider_call,
+                        "release": release,
+                        "results": results,
+                    },
+                )
+                second_process = ctx.Process(
+                    target=_normalize_in_process,
+                    args=(self.root, self.settings, item),
+                    kwargs={
+                        "use_batch": use_batch,
+                        "batch_id": "second",
+                        "provider_called": second_provider_call,
+                        "release": None,
+                        "results": results,
+                    },
+                )
+                first_process.start()
+                try:
+                    self.assertTrue(first_provider_call.wait(timeout=10))
+                    second_process.start()
+                    second_process.join(timeout=10)
+                    self.assertFalse(second_process.is_alive())
+                    self.assertFalse(second_provider_call.is_set())
+                finally:
+                    release.set()
+                    for process in (first_process, second_process):
+                        if process.pid is not None:
+                            process.join(timeout=10)
+                            if process.is_alive():
+                                process.kill()
+                                process.join()
+
+                self.assertEqual(first_process.exitcode, 0)
+                self.assertEqual(second_process.exitcode, 0)
+                rows = dict([results.get(timeout=2), results.get(timeout=2)])
+                self.assertEqual(rows["first"][-1]["status"], "submitted" if use_batch else "normalized")
+                self.assertEqual(rows["second"][-1]["reason"], "normalize_in_progress")
+                self.assertEqual(len(self.service.batch_store.pending_manifest_paths()), int(use_batch))
+                results.close()
+
+    def test_quota_collect_lock_allows_an_independent_item_to_submit(self) -> None:
+        ctx = multiprocessing.get_context("spawn")
+        collecting_item = self._create_item("item_concurrent_collect")
+        new_item = self._create_item("item_concurrent_unrelated")
+        manifest_path = self._write_pending_manifest("batch_collect", [collecting_item])
+        download_started, release = ctx.Event(), ctx.Event()
+        results = ctx.Queue()
+        process = ctx.Process(
+            target=_collect_in_process,
+            args=(self.root, self.settings, str(collecting_item["item_id"]), download_started, release, results),
+        )
+        process.start()
+        try:
+            self.assertTrue(download_started.wait(timeout=10))
+            with (
+                patch.object(self.service, "_get_batch") as get_batch,
+                patch.object(self.service, "_upload_batch_file", return_value="new-file"),
+                patch.object(self.service, "_create_batch", return_value={"id": "new-batch", "status": "queued"}),
+            ):
+                normalize_results = self.service.normalize_items([collecting_item, new_item], use_batch=True)
+            get_batch.assert_not_called()
+            self.assertEqual(
+                [(row["item_id"], row["status"]) for row in normalize_results],
+                [(collecting_item["item_id"], "blocked"), (new_item["item_id"], "submitted")],
+            )
+        finally:
+            release.set()
+            process.join(timeout=10)
+            if process.is_alive():
+                process.kill()
+                process.join()
+
+        self.assertEqual(process.exitcode, 0)
+        self.assertEqual(results.get(timeout=2)[0]["status"], "normalized")
+        self.assertFalse(manifest_path.exists())
+        self.assertEqual(self.db.get_normalized_note(str(collecting_item["item_id"]))["status"], "succeeded")
+        results.close()
 
     def test_sync_normalize_abandons_pending_batch_and_keeps_sync_result(self) -> None:
         item = self._create_item("item_sync_wins")

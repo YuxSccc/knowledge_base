@@ -29,6 +29,7 @@ def write_stage1_manifest(
     input_path: Path,
     input_hash: str,
     chunk_count: int,
+    ready: bool = False,
 ) -> None:
     write_json(
         stage1_manifest_path(paths, item_id),
@@ -39,6 +40,7 @@ def write_stage1_manifest(
             "input_path": str(input_path),
             "input_hash": input_hash,
             "chunk_count": chunk_count,
+            "status": "ready" if ready else "pending",
             "updated_at": utc_now_iso(),
         },
     )

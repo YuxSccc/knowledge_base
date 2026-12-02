@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.6 - 2026-12-03
+
+- Isolate pending batch collection failures and resume verified Stage1 chunks after sync or batch failures. Per-item process locks keep concurrent Web and CLI callers from submitting the same active work.
+- Install the declared filelock dependency. Existing final V3 notes remain usable. Unverified legacy intermediate chunks are regenerated once. A provider accepting a submission before the client persists its ID can still require manual reconciliation after a crash.
+- Verification passed for 203 tests, the production web build, and the Python wheel and source distribution.
+- Roll back the code to `v0.1.5`. The previous version can read final V3 notes and pending batches but may repeat intermediate work.
+
 ## 0.1.5 - 2026-12-03
 
 - Write source and extracted image paths in PDF manifests using the shared managed-storage path resolver. PDF extraction now works when the project data directory links to an external volume.

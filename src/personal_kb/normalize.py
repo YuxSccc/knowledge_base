@@ -5,9 +5,11 @@ import logging
 import shutil
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
+from uuid import uuid4
 
 from .config import AppPaths, Settings
 from .db import Database
@@ -34,9 +36,9 @@ from .normalization.artifacts import (
     write_ready_stage1_manifests,
     write_stage1_manifest,
 )
-from .normalization.batch_store import NormalizeBatchStore
+from .normalization.batch_store import InvalidBatchManifest, NormalizeBatchStore
 from .normalization.backends import StageRunner, build_stage_runner, stage_result_to_raw_payload
-from .storage import item_paths, stable_id, write_json
+from .storage import item_paths, sha256_file, stable_id, write_json
 from .utils import utc_now_iso
 from .visual_extraction import VIDEO_SOURCE_TYPES, VideoVisualExtractionService, VISUAL_RECOGNIZE_STAGE, VISUAL_SELECT_STAGE
 
@@ -45,6 +47,7 @@ logger = logging.getLogger(__name__)
 _sanitize_source_text_for_prompt = sanitize_source_text_for_prompt
 _sha256_text = sha256_text
 _VISUAL_BATCH_STATE_LOCK = threading.Lock()
+_MAX_LOCKED_BATCH_ITEMS = 256
 
 
 class NormalizationService:
@@ -66,13 +69,42 @@ class NormalizationService:
 
     def normalize_items(self, items: list[dict[str, Any]], *, use_batch: bool = False) -> list[dict[str, Any]]:
         self._validate_config()
-        results = self.collect_batch_updates()
+        observed_pending: set[str] = set()
+        results = self._collect_batch_updates(observed_pending=observed_pending)
+        # A synchronous call owns only its current item. Bound the number of
+        # open file locks for bulk submissions and large libraries.
+        group_size = _MAX_LOCKED_BATCH_ITEMS if use_batch else 1
+        unique_items = list({item["item_id"]: item for item in items}.values())
+        for start in range(0, len(unique_items), group_size):
+            with ExitStack() as locks:
+                locked_items = []
+                for item in unique_items[start : start + group_size]:
+                    item_id = str(item["item_id"])
+                    if locks.enter_context(self.batch_store.item_lock(item_id)):
+                        locked_items.append(item)
+                    else:
+                        results.append({"item_id": item_id, "status": "blocked", "reason": "normalize_in_progress"})
+                if locked_items:
+                    self._normalize_locked_items(
+                        locked_items, results=results, use_batch=use_batch, observed_pending=observed_pending
+                    )
+        return results
+
+    def _normalize_locked_items(
+        self,
+        items: list[dict[str, Any]],
+        *,
+        results: list[dict[str, Any]],
+        use_batch: bool,
+        observed_pending: set[str],
+    ) -> list[dict[str, Any]]:
         updated_final_item_ids = {
             str(row["item_id"])
             for row in results
             if row.get("item_id") and row.get("status") in {"normalized", "recovered"}
         }
         pending = self._pending_item_stages()
+        collection_retry_item_ids = {row["item_id"] for row in results if row.get("retryable") and row.get("item_id")}
 
         if use_batch and self.settings.normalize_backend == "codex_subagent":
             return self._normalize_items_codex_queue(
@@ -116,7 +148,15 @@ class NormalizationService:
 
             if not use_batch:
                 try:
-                    if item_id in pending:
+                    item_pending = pending.get(item_id, {})
+                    if item_pending:
+                        if item_id in collection_retry_item_ids:
+                            continue
+                        # A different process may have submitted this batch since
+                        # collection. Only take over a batch we verified this run.
+                        if any(row["manifest_path"] not in observed_pending for row in item_pending.values()):
+                            results.extend(self._pending_batch_rows(item_id, item_pending))
+                            continue
                         self._remove_items_from_pending_manifests([item_id])
                     note = self._normalize_item_sync(item)
                     results.append(
@@ -137,23 +177,16 @@ class NormalizationService:
             try:
                 item_pending = pending.get(item_id, {})
                 if item_pending:
-                    for row in item_pending.values():
-                        results.append(
-                            {
-                                "item_id": item_id,
-                                "status": "submitted",
-                                "stage": row["stage"],
-                                "batch_id": row["batch_id"],
-                                "reason": "pending_batch",
-                            }
-                        )
+                    results.extend(self._pending_batch_rows(item_id, item_pending))
                     if STAGE2_MERGE in item_pending:
                         continue
-                stage1_state = (
-                    {"ready": False, "status": "pending_batch"}
-                    if STAGE1_TEXT in item_pending
-                    else self._stage1_state(item)
-                )
+                requests = []
+                if STAGE1_TEXT in item_pending:
+                    stage1_state = {"ready": False, "status": "pending_batch"}
+                else:
+                    requests = self._build_stage1_batch_requests(item)
+                    stage1_state = self._stage1_state(item)
+                stage1_requests.extend(requests)
                 pending_visual_stage = next(
                     (
                         stage
@@ -170,11 +203,7 @@ class NormalizationService:
                 # Pending work has already been reported above. Treat it as
                 # queued for output purposes so we do not emit a redundant
                 # "blocked: pending_batch" row for the same stage.
-                queued_for_item = bool(item_pending)
-                if not stage1_state["ready"] and STAGE1_TEXT not in item_pending:
-                    requests = self._build_stage1_batch_requests(item)
-                    stage1_requests.extend(requests)
-                    queued_for_item = queued_for_item or bool(requests)
+                queued_for_item = bool(item_pending or requests)
                 if not visual_state["ready"] and visual_state.get("stage") == VISUAL_SELECT_STAGE and VISUAL_SELECT_STAGE not in item_pending:
                     requests = list(visual_state.get("requests") or [])
                     visual_select_requests.extend(requests)
@@ -320,16 +349,7 @@ class NormalizationService:
                 )
                 continue
             if item_id in pending:
-                for row in pending[item_id].values():
-                    results.append(
-                        {
-                            "item_id": item_id,
-                            "status": "submitted",
-                            "stage": row["stage"],
-                            "batch_id": row["batch_id"],
-                            "reason": "pending_batch",
-                        }
-                    )
+                results.extend(self._pending_batch_rows(item_id, pending[item_id]))
                 continue
             runnable_items.append(item)
 
@@ -415,14 +435,13 @@ class NormalizationService:
     def _run_codex_queue_item(self, item: dict[str, Any]) -> list[dict[str, Any]]:
         item_id = str(item["item_id"])
         try:
-            stage1_state = self._stage1_state(item)
-            if not stage1_state["ready"]:
-                self._run_stage1_sync(item)
+            stage1_notes = self._run_stage1_sync(item)
             with _VISUAL_BATCH_STATE_LOCK:
                 visual_state = self._visual_batch_state(item)
             if not visual_state["ready"]:
                 requests = list(visual_state.get("requests") or [])
                 if requests:
+                    self._validate_openai_compatible_config(context="submit Codex visual batch")
                     return [
                         {
                             "item_id": item_id,
@@ -442,7 +461,7 @@ class NormalizationService:
                 ]
             note = self._run_stage2_sync(
                 item,
-                stage1_notes=self._read_stage1_notes(item_id),
+                stage1_notes=stage1_notes,
                 visual_state=visual_state,
             )
             return [
@@ -462,13 +481,6 @@ class NormalizationService:
             return [{"item_id": item_id, "status": "failed", "error": str(exc), "queue": "codex_subagent"}]
 
     def collect_batch_updates(self) -> list[dict[str, Any]]:
-        if self.settings.normalize_backend == "codex_subagent":
-            if not self.batch_store.pending_manifest_paths():
-                return []
-            self._validate_openai_compatible_config(
-                context="collect pending visual/openai-compatible batch results"
-            )
-            return self._collect_batch_updates()
         self._validate_config()
         return self._collect_batch_updates()
 
@@ -479,59 +491,34 @@ class NormalizationService:
 
     def _run_stage1_sync(self, item: dict[str, Any]) -> list[dict[str, Any]]:
         item_id = str(item["item_id"])
-        input_path = self._normalize_input_path(item_id)
-        source_text = _sanitize_source_text_for_prompt(input_path.read_text(encoding="utf-8"))
-        chunks = self._split_text(source_text)
-        stage1_notes: list[dict[str, Any]] = []
-        stage1_dir = self._stage1_dir(item_id)
-        if stage1_dir.exists():
-            shutil.rmtree(stage1_dir)
-        stage1_dir.mkdir(parents=True, exist_ok=True)
-        for index, chunk_text in enumerate(chunks, start=1):
-            prompt_text, prompt_meta = self._build_stage1_prompt(
-                item=item,
-                input_path=input_path,
-                chunk_text=chunk_text,
-                chunk_index=index,
-                chunk_count=len(chunks),
-            )
+        requests = self._prepare_stage1(item, use_batch=False)
+        for request in requests:
+            prompt_meta = request["prompt_meta"]
             logger.info(
                 "normalize stage1 sync item_id=%s chunk=%s/%s chars=%s sha256=%s",
                 item_id,
-                index,
-                len(chunks),
+                request["chunk_index"],
+                request["chunk_count"],
                 prompt_meta["prompt_chars"],
                 prompt_meta["prompt_sha256"],
             )
-            output_path = self._stage1_chunk_path(item_id, index)
             stage_result = self.stage_runner.run_stage1(
                 item_id=item_id,
-                prompt_text=prompt_text,
+                prompt_text=request["prompt_text"],
                 prompt_meta=prompt_meta,
-                output_path=output_path,
+                output_path=request["output_path"],
             )
-            content = stage_result.content
-            output_path.parent.mkdir(parents=True, exist_ok=True)
-            output_path.write_text(content.strip() + "\n", encoding="utf-8")
-            self._upsert_stage_run(
-                item_id=item_id,
-                stage=STAGE1_TEXT,
-                status="succeeded",
+            self._record_stage1_chunk(
+                request,
+                content=stage_result.content,
                 model=stage_result.model_name,
-                input_hash=prompt_meta["prompt_sha256"],
-                output_path=output_path,
                 usage_json=stage_result.usage_json,
                 metadata_json=stage_result.metadata_json,
             )
-            stage1_notes.append({"chunk_index": index, "path": output_path, "content": content})
 
-        self._write_stage1_manifest(
-            item_id=item_id,
-            input_path=input_path,
-            input_hash=_sha256_text(source_text),
-            chunk_count=len(chunks),
-        )
-        return stage1_notes
+        if requests:
+            self._write_ready_stage1_manifests({"items": requests})
+        return self._read_stage1_notes(item_id)
 
     def _run_stage2_sync(
         self,
@@ -616,6 +603,17 @@ class NormalizationService:
 
     def delete_notes(self, item_ids: list[str]) -> dict[str, Any]:
         removed = 0
+        ordered = sorted(set(item_ids))
+        for start in range(0, len(ordered), _MAX_LOCKED_BATCH_ITEMS):
+            group = ordered[start : start + _MAX_LOCKED_BATCH_ITEMS]
+            with ExitStack() as locks:
+                for item_id in group:
+                    locks.enter_context(self.batch_store.item_lock(item_id, blocking=True))
+                removed += self._delete_locked_notes(group)["count"]
+        return {"status": "deleted", "item_ids": item_ids, "count": removed}
+
+    def _delete_locked_notes(self, item_ids: list[str]) -> dict[str, Any]:
+        removed = 0
         for item_id in item_ids:
             paths = item_paths(self.paths, item_id)
             for name in ["structured_note.json", "raw_model_output.json", "model_note.md"]:
@@ -635,7 +633,7 @@ class NormalizationService:
     def _submit_batch_requests(self, *, requests: list[dict[str, Any]], stage: str, model: str) -> tuple[str, Path]:
         batch_root = self._batch_root()
         submitted_at = utc_now_iso()
-        batch_request_id = stable_id("batchreq", f"{submitted_at}:{stage}:{len(requests)}", length=24)
+        batch_request_id = f"batchreq_{uuid4().hex}"
         request_file = batch_root / f"{batch_request_id}.jsonl"
         manifest_file = batch_root / f"{batch_request_id}.json"
 
@@ -728,308 +726,367 @@ class NormalizationService:
                 request_file.unlink(missing_ok=True)
             raise
 
-    def _collect_batch_updates(self) -> list[dict[str, Any]]:
+    def _collect_batch_updates(self, *, observed_pending: set[str] | None = None) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
         for manifest_path in self.batch_store.pending_manifest_paths():
-            manifest = self.batch_store.read_manifest(manifest_path)
-            batch_id = str(manifest["batch_id"])
+            try:
+                manifest = self.batch_store.read_manifest(manifest_path)
+                if manifest is None:
+                    continue
+                # The item set can only shrink. Re-read after claiming it so collection
+                # cannot restore a detached item or process a batch another caller moved.
+                item_ids = sorted({str(row["item_id"]) for row in manifest.get("items", [])})
+                with ExitStack() as locks:
+                    if not all(locks.enter_context(self.batch_store.item_lock(item_id)) for item_id in item_ids):
+                        continue
+                    manifest = self.batch_store.read_manifest(manifest_path)
+                    if manifest is None:
+                        continue
+                    results.extend(self._collect_locked_batch(manifest_path, manifest, observed_pending=observed_pending))
+            except InvalidBatchManifest as exc:
+                error = f"unable to read normalize batch manifest {manifest_path}: {exc}"
+                logger.warning("%s", error)
+                results.append(
+                    {
+                        "status": "failed",
+                        "reason": "invalid_batch_manifest",
+                        "manifest_path": str(manifest_path),
+                        "retryable": True,
+                        "error": error,
+                    }
+                )
+        return results
+
+    def _collect_locked_batch(
+        self,
+        manifest_path: Path,
+        manifest: dict[str, Any],
+        *,
+        observed_pending: set[str] | None,
+    ) -> list[dict[str, Any]]:
+        batch_id = str(manifest["batch_id"])
+        operation = "check batch status"
+        try:
+            if self.settings.normalize_backend == "codex_subagent":
+                self._validate_openai_compatible_config(context="collect pending visual/openai-compatible batch results")
             batch_payload = self._get_batch(batch_id)
             self._log_batch_payload("collect", batch_id, batch_payload)
             status = str(batch_payload.get("status") or "")
-            if status in {"validating", "queued", "running", "in_progress", "finalizing", "cancelling"}:
-                updated = dict(manifest)
-                updated["status"] = status
-                self.batch_store.write_manifest(manifest_path, updated)
-                continue
+            output_payloads: list[dict[str, Any]] = []
+            error_payloads: list[dict[str, Any]] = []
             if status == "completed":
-                results.extend(self._process_completed_batch(manifest_path, manifest, batch_payload))
-                continue
-            if status in {"failed", "cancelled", "expired"}:
-                results.extend(self._process_failed_batch(manifest_path, manifest, batch_payload))
-                continue
-        return results
+                # Read both remote files before modifying local state, so that a
+                # failed download leaves the whole batch available for retry.
+                for field, payloads in (("output_file_id", output_payloads), ("error_file_id", error_payloads)):
+                    if file_id := batch_payload.get(field):
+                        operation = f"download {field}"
+                        payloads.extend(self._iter_batch_output_payloads(str(file_id)))
+            operation = "apply batch results"
+            if status in {"validating", "queued", "running", "in_progress", "finalizing", "cancelling"}:
+                self.batch_store.write_manifest(manifest_path, {**manifest, "status": status})
+                if observed_pending is not None:
+                    observed_pending.add(str(manifest_path))
+            elif status == "completed":
+                return self._process_completed_batch(manifest_path, manifest, output_payloads, error_payloads)
+            elif status in {"failed", "cancelled", "expired"}:
+                return self._process_failed_batch(manifest_path, manifest, batch_payload)
+            return []
+        except Exception as exc:  # noqa: BLE001
+            error = f"unable to {operation} for normalize batch {batch_id}: {exc}"
+            logger.warning("%s", error)
+            return [
+                {
+                    "item_id": item_id,
+                    "status": "failed",
+                    "stage": str(manifest.get("stage") or STAGE2_MERGE),
+                    "batch_id": batch_id,
+                    "reason": "batch_collection_error",
+                    "retryable": True,
+                    "error": error,
+                }
+                for item_id in sorted({str(row["item_id"]) for row in manifest.get("items", [])})
+            ]
 
     def _process_completed_batch(
         self,
         manifest_path: Path,
         manifest: dict[str, Any],
-        batch_payload: dict[str, Any],
+        output_payloads: list[dict[str, Any]],
+        error_payloads: list[dict[str, Any]],
     ) -> list[dict[str, Any]]:
         stage = str(manifest.get("stage") or STAGE2_MERGE)
         if stage == STAGE1_TEXT:
-            results = self._process_completed_stage1_batch(manifest, batch_payload)
+            results = self._process_completed_stage1_batch(manifest, output_payloads, error_payloads)
         elif stage == VISUAL_SELECT_STAGE:
-            results = self._process_completed_visual_select_batch(manifest, batch_payload)
+            results = self._process_completed_visual_select_batch(manifest, output_payloads, error_payloads)
         elif stage == VISUAL_RECOGNIZE_STAGE:
-            results = self._process_completed_visual_recognize_batch(manifest, batch_payload)
+            results = self._process_completed_visual_recognize_batch(manifest, output_payloads, error_payloads)
         elif stage == STAGE2_MERGE:
-            results = self._process_completed_stage2_batch(manifest, batch_payload)
+            results = self._process_completed_stage2_batch(manifest, output_payloads, error_payloads)
         else:
             results = self._process_failed_manifest_items(manifest, f"unknown normalize batch stage: {stage}")
         self.batch_store.move_to_completed(manifest_path)
         return results
 
-    def _process_completed_stage1_batch(self, manifest: dict[str, Any], batch_payload: dict[str, Any]) -> list[dict[str, Any]]:
+    def _process_completed_stage1_batch(
+        self,
+        manifest: dict[str, Any],
+        output_payloads: list[dict[str, Any]],
+        error_payloads: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
-        output_file_id = batch_payload.get("output_file_id")
-        error_file_id = batch_payload.get("error_file_id")
         request_by_id = {str(row["custom_id"]): row for row in manifest.get("items", [])}
         processed: set[str] = set()
-        if output_file_id:
-            for payload in self._iter_batch_output_payloads(str(output_file_id)):
-                custom_id = str(payload.get("custom_id") or "")
-                request = request_by_id.get(custom_id)
-                if not request:
-                    continue
-                processed.add(custom_id)
-                item_id = str(request["item_id"])
-                try:
-                    content = self._message_content(payload["response"]["body"])
-                    output_path = Path(str(request["output_path"]))
-                    output_path.parent.mkdir(parents=True, exist_ok=True)
-                    output_path.write_text(content.strip() + "\n", encoding="utf-8")
-                    self._upsert_stage_run(
-                        item_id=item_id,
-                        stage=STAGE1_TEXT,
-                        status="succeeded",
-                        model=str(manifest.get("model") or self.settings.llm_model),
-                        batch_id=str(manifest["batch_id"]),
-                        input_hash=str(request["input_hash"]),
-                        output_path=output_path,
-                        usage_json=((payload.get("response") or {}).get("body") or {}).get("usage") or {},
-                        metadata_json=request.get("prompt_meta") or {},
-                    )
-                    results.append(
-                        {
-                            "item_id": item_id,
-                            "status": "stage_completed",
-                            "stage": STAGE1_TEXT,
-                            "chunk_index": request.get("chunk_index"),
-                            "batch_id": manifest["batch_id"],
-                        }
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    logger.exception("failed to process normalize stage1 output item_id=%s", item_id)
-                    self._mark_stage_failed(item_id, STAGE1_TEXT, str(exc), request=request, manifest=manifest, payload=payload)
-                    results.append({"item_id": item_id, "status": "failed", "stage": STAGE1_TEXT, "error": str(exc), "batch_id": manifest["batch_id"]})
-        if error_file_id:
-            for payload in self._iter_batch_output_payloads(str(error_file_id)):
-                custom_id = str(payload.get("custom_id") or "")
-                request = request_by_id.get(custom_id)
-                if not request or custom_id in processed:
-                    continue
-                processed.add(custom_id)
-                error_text = json.dumps(payload.get("error"), ensure_ascii=False)
-                item_id = str(request["item_id"])
-                self._mark_stage_failed(item_id, STAGE1_TEXT, error_text, request=request, manifest=manifest, payload=payload)
-                results.append({"item_id": item_id, "status": "failed", "stage": STAGE1_TEXT, "error": error_text, "batch_id": manifest["batch_id"]})
+        for payload in output_payloads:
+            custom_id = str(payload.get("custom_id") or "")
+            request = request_by_id.get(custom_id)
+            if not request:
+                continue
+            processed.add(custom_id)
+            item_id = str(request["item_id"])
+            try:
+                content = self._message_content(payload["response"]["body"])
+                self._record_stage1_chunk(
+                    request,
+                    content=content,
+                    model=str(manifest.get("model") or self.settings.llm_model),
+                    batch_id=str(manifest["batch_id"]),
+                    usage_json=((payload.get("response") or {}).get("body") or {}).get("usage") or {},
+                    metadata_json=request.get("prompt_meta") or {},
+                )
+                results.append(
+                    {
+                        "item_id": item_id,
+                        "status": "stage_completed",
+                        "stage": STAGE1_TEXT,
+                        "chunk_index": request.get("chunk_index"),
+                        "batch_id": manifest["batch_id"],
+                    }
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("failed to process normalize stage1 output item_id=%s", item_id)
+                self._mark_stage_failed(item_id, STAGE1_TEXT, str(exc), request=request, manifest=manifest, payload=payload)
+                results.append({"item_id": item_id, "status": "failed", "stage": STAGE1_TEXT, "error": str(exc), "batch_id": manifest["batch_id"]})
+        for payload in error_payloads:
+            custom_id = str(payload.get("custom_id") or "")
+            request = request_by_id.get(custom_id)
+            if not request or custom_id in processed:
+                continue
+            processed.add(custom_id)
+            error_text = json.dumps(payload.get("error"), ensure_ascii=False)
+            item_id = str(request["item_id"])
+            self._mark_stage_failed(item_id, STAGE1_TEXT, error_text, request=request, manifest=manifest, payload=payload)
+            results.append({"item_id": item_id, "status": "failed", "stage": STAGE1_TEXT, "error": error_text, "batch_id": manifest["batch_id"]})
         results.extend(self._mark_missing_batch_outputs(manifest=manifest, stage=STAGE1_TEXT, request_by_id=request_by_id, processed=processed))
         self._write_ready_stage1_manifests(manifest)
         return results
 
-    def _process_completed_visual_select_batch(self, manifest: dict[str, Any], batch_payload: dict[str, Any]) -> list[dict[str, Any]]:
+    def _process_completed_visual_select_batch(
+        self,
+        manifest: dict[str, Any],
+        output_payloads: list[dict[str, Any]],
+        error_payloads: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
-        output_file_id = batch_payload.get("output_file_id")
-        error_file_id = batch_payload.get("error_file_id")
         request_by_id = {str(row["custom_id"]): row for row in manifest.get("items", [])}
         processed: set[str] = set()
         touched_items: set[str] = set()
-        if output_file_id:
-            for payload in self._iter_batch_output_payloads(str(output_file_id)):
-                custom_id = str(payload.get("custom_id") or "")
-                request = request_by_id.get(custom_id)
-                if not request:
-                    continue
-                processed.add(custom_id)
-                item_id = str(request["item_id"])
-                touched_items.add(item_id)
-                try:
-                    response_body = payload["response"]["body"]
-                    self.visual.process_frame_selection_batch_output(request=request, response_body=response_body)
-                    self._upsert_stage_run(
-                        item_id=item_id,
-                        stage=VISUAL_SELECT_STAGE,
-                        status="succeeded",
-                        model=str(manifest.get("model") or self.settings.visual_frame_selection_model),
-                        batch_id=str(manifest["batch_id"]),
-                        input_hash=str(request["input_hash"]),
-                        output_path=Path(str(request["output_path"])),
-                        usage_json=response_body.get("usage") or {},
-                        metadata_json=request.get("prompt_meta") or {},
-                    )
-                    results.append({"item_id": item_id, "status": "stage_completed", "stage": VISUAL_SELECT_STAGE, "batch_id": manifest["batch_id"]})
-                except Exception as exc:  # noqa: BLE001
-                    logger.exception("failed to process visual selection output item_id=%s", item_id)
-                    self._mark_stage_failed(item_id, VISUAL_SELECT_STAGE, str(exc), request=request, manifest=manifest, payload=payload)
-                    results.append({"item_id": item_id, "status": "failed", "stage": VISUAL_SELECT_STAGE, "error": str(exc), "batch_id": manifest["batch_id"]})
-        if error_file_id:
-            for payload in self._iter_batch_output_payloads(str(error_file_id)):
-                custom_id = str(payload.get("custom_id") or "")
-                request = request_by_id.get(custom_id)
-                if not request or custom_id in processed:
-                    continue
-                processed.add(custom_id)
-                item_id = str(request["item_id"])
-                error_text = json.dumps(payload.get("error"), ensure_ascii=False)
-                self._mark_stage_failed(item_id, VISUAL_SELECT_STAGE, error_text, request=request, manifest=manifest, payload=payload)
-                results.append({"item_id": item_id, "status": "failed", "stage": VISUAL_SELECT_STAGE, "error": error_text, "batch_id": manifest["batch_id"]})
+        for payload in output_payloads:
+            custom_id = str(payload.get("custom_id") or "")
+            request = request_by_id.get(custom_id)
+            if not request:
+                continue
+            processed.add(custom_id)
+            item_id = str(request["item_id"])
+            touched_items.add(item_id)
+            try:
+                response_body = payload["response"]["body"]
+                self.visual.process_frame_selection_batch_output(request=request, response_body=response_body)
+                self._upsert_stage_run(
+                    item_id=item_id,
+                    stage=VISUAL_SELECT_STAGE,
+                    status="succeeded",
+                    model=str(manifest.get("model") or self.settings.visual_frame_selection_model),
+                    batch_id=str(manifest["batch_id"]),
+                    input_hash=str(request["input_hash"]),
+                    output_path=Path(str(request["output_path"])),
+                    usage_json=response_body.get("usage") or {},
+                    metadata_json=request.get("prompt_meta") or {},
+                )
+                results.append({"item_id": item_id, "status": "stage_completed", "stage": VISUAL_SELECT_STAGE, "batch_id": manifest["batch_id"]})
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("failed to process visual selection output item_id=%s", item_id)
+                self._mark_stage_failed(item_id, VISUAL_SELECT_STAGE, str(exc), request=request, manifest=manifest, payload=payload)
+                results.append({"item_id": item_id, "status": "failed", "stage": VISUAL_SELECT_STAGE, "error": str(exc), "batch_id": manifest["batch_id"]})
+        for payload in error_payloads:
+            custom_id = str(payload.get("custom_id") or "")
+            request = request_by_id.get(custom_id)
+            if not request or custom_id in processed:
+                continue
+            processed.add(custom_id)
+            item_id = str(request["item_id"])
+            error_text = json.dumps(payload.get("error"), ensure_ascii=False)
+            self._mark_stage_failed(item_id, VISUAL_SELECT_STAGE, error_text, request=request, manifest=manifest, payload=payload)
+            results.append({"item_id": item_id, "status": "failed", "stage": VISUAL_SELECT_STAGE, "error": error_text, "batch_id": manifest["batch_id"]})
         results.extend(self._mark_missing_batch_outputs(manifest=manifest, stage=VISUAL_SELECT_STAGE, request_by_id=request_by_id, processed=processed))
         for item_id in touched_items:
             self.visual.finalize_frame_selection_if_ready(item_id)
         return results
 
-    def _process_completed_visual_recognize_batch(self, manifest: dict[str, Any], batch_payload: dict[str, Any]) -> list[dict[str, Any]]:
+    def _process_completed_visual_recognize_batch(
+        self,
+        manifest: dict[str, Any],
+        output_payloads: list[dict[str, Any]],
+        error_payloads: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
-        output_file_id = batch_payload.get("output_file_id")
-        error_file_id = batch_payload.get("error_file_id")
         request_by_id = {str(row["custom_id"]): row for row in manifest.get("items", [])}
         processed: set[str] = set()
         touched_items: set[str] = set()
-        if output_file_id:
-            for payload in self._iter_batch_output_payloads(str(output_file_id)):
-                custom_id = str(payload.get("custom_id") or "")
-                request = request_by_id.get(custom_id)
-                if not request:
-                    continue
-                processed.add(custom_id)
-                item_id = str(request["item_id"])
-                touched_items.add(item_id)
-                try:
-                    response_body = payload["response"]["body"]
-                    self.visual.process_vision_recognition_batch_output(request=request, response_body=response_body)
-                    self._upsert_stage_run(
-                        item_id=item_id,
-                        stage=VISUAL_RECOGNIZE_STAGE,
-                        status="succeeded",
-                        model=str(manifest.get("model") or self.settings.visual_vision_model),
-                        batch_id=str(manifest["batch_id"]),
-                        input_hash=str(request["input_hash"]),
-                        output_path=Path(str(request["output_path"])),
-                        usage_json=response_body.get("usage") or {},
-                        metadata_json=request.get("prompt_meta") or {},
-                    )
-                    results.append({"item_id": item_id, "status": "stage_completed", "stage": VISUAL_RECOGNIZE_STAGE, "batch_id": manifest["batch_id"]})
-                except Exception as exc:  # noqa: BLE001
-                    logger.exception("failed to process visual recognition output item_id=%s", item_id)
-                    self._mark_stage_failed(item_id, VISUAL_RECOGNIZE_STAGE, str(exc), request=request, manifest=manifest, payload=payload)
-                    results.append({"item_id": item_id, "status": "failed", "stage": VISUAL_RECOGNIZE_STAGE, "error": str(exc), "batch_id": manifest["batch_id"]})
-        if error_file_id:
-            for payload in self._iter_batch_output_payloads(str(error_file_id)):
-                custom_id = str(payload.get("custom_id") or "")
-                request = request_by_id.get(custom_id)
-                if not request or custom_id in processed:
-                    continue
-                processed.add(custom_id)
-                item_id = str(request["item_id"])
-                touched_items.add(item_id)
-                error = payload.get("error") or {}
-                error_text = json.dumps(error, ensure_ascii=False)
-                self.visual.process_vision_recognition_batch_error(request=request, error=error if isinstance(error, dict) else {"message": error_text})
+        for payload in output_payloads:
+            custom_id = str(payload.get("custom_id") or "")
+            request = request_by_id.get(custom_id)
+            if not request:
+                continue
+            processed.add(custom_id)
+            item_id = str(request["item_id"])
+            touched_items.add(item_id)
+            try:
+                response_body = payload["response"]["body"]
+                self.visual.process_vision_recognition_batch_output(request=request, response_body=response_body)
                 self._upsert_stage_run(
                     item_id=item_id,
                     stage=VISUAL_RECOGNIZE_STAGE,
-                    status="skipped",
+                    status="succeeded",
                     model=str(manifest.get("model") or self.settings.visual_vision_model),
                     batch_id=str(manifest["batch_id"]),
                     input_hash=str(request["input_hash"]),
                     output_path=Path(str(request["output_path"])),
-                    usage_json={},
-                    metadata_json={**(request.get("prompt_meta") or {}), "skip_reason": error},
-                    error_text=error_text,
+                    usage_json=response_body.get("usage") or {},
+                    metadata_json=request.get("prompt_meta") or {},
                 )
-                results.append(
-                    {
-                        "item_id": item_id,
-                        "status": "stage_skipped",
-                        "stage": VISUAL_RECOGNIZE_STAGE,
-                        "error": error_text,
-                        "batch_id": manifest["batch_id"],
-                    }
-                )
+                results.append({"item_id": item_id, "status": "stage_completed", "stage": VISUAL_RECOGNIZE_STAGE, "batch_id": manifest["batch_id"]})
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("failed to process visual recognition output item_id=%s", item_id)
+                self._mark_stage_failed(item_id, VISUAL_RECOGNIZE_STAGE, str(exc), request=request, manifest=manifest, payload=payload)
+                results.append({"item_id": item_id, "status": "failed", "stage": VISUAL_RECOGNIZE_STAGE, "error": str(exc), "batch_id": manifest["batch_id"]})
+        for payload in error_payloads:
+            custom_id = str(payload.get("custom_id") or "")
+            request = request_by_id.get(custom_id)
+            if not request or custom_id in processed:
+                continue
+            processed.add(custom_id)
+            item_id = str(request["item_id"])
+            touched_items.add(item_id)
+            error = payload.get("error") or {}
+            error_text = json.dumps(error, ensure_ascii=False)
+            self.visual.process_vision_recognition_batch_error(request=request, error=error if isinstance(error, dict) else {"message": error_text})
+            self._upsert_stage_run(
+                item_id=item_id,
+                stage=VISUAL_RECOGNIZE_STAGE,
+                status="skipped",
+                model=str(manifest.get("model") or self.settings.visual_vision_model),
+                batch_id=str(manifest["batch_id"]),
+                input_hash=str(request["input_hash"]),
+                output_path=Path(str(request["output_path"])),
+                usage_json={},
+                metadata_json={**(request.get("prompt_meta") or {}), "skip_reason": error},
+                error_text=error_text,
+            )
+            results.append(
+                {
+                    "item_id": item_id,
+                    "status": "stage_skipped",
+                    "stage": VISUAL_RECOGNIZE_STAGE,
+                    "error": error_text,
+                    "batch_id": manifest["batch_id"],
+                }
+            )
         results.extend(self._mark_missing_batch_outputs(manifest=manifest, stage=VISUAL_RECOGNIZE_STAGE, request_by_id=request_by_id, processed=processed))
         for item_id in touched_items:
             self.visual.finalize_vision_notes_if_ready(item_id)
         return results
 
-    def _process_completed_stage2_batch(self, manifest: dict[str, Any], batch_payload: dict[str, Any]) -> list[dict[str, Any]]:
+    def _process_completed_stage2_batch(
+        self,
+        manifest: dict[str, Any],
+        output_payloads: list[dict[str, Any]],
+        error_payloads: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
-        output_file_id = batch_payload.get("output_file_id")
-        error_file_id = batch_payload.get("error_file_id")
         request_by_id = {str(row["custom_id"]): row for row in manifest.get("items", [])}
         processed: set[str] = set()
-        if output_file_id:
-            for payload in self._iter_batch_output_payloads(str(output_file_id)):
-                custom_id = str(payload.get("custom_id") or "")
-                request = request_by_id.get(custom_id)
-                if not request:
+        for payload in output_payloads:
+            custom_id = str(payload.get("custom_id") or "")
+            request = request_by_id.get(custom_id)
+            if not request:
+                continue
+            processed.add(custom_id)
+            item_id = str(request["item_id"])
+            try:
+                content = self._message_content(payload["response"]["body"])
+                item = self.db.get_item(item_id)
+                if not item:
                     continue
-                processed.add(custom_id)
-                item_id = str(request["item_id"])
-                try:
-                    content = self._message_content(payload["response"]["body"])
-                    item = self.db.get_item(item_id)
-                    if not item:
-                        continue
-                    generated_at = utc_now_iso()
-                    canonical = canonicalize_model_note(content, item=item, generated_at=generated_at)
-                    if not is_v3_structured_note(canonical):
-                        raise ValueError("normalize stage2 did not produce schema_version 3")
-                    self._persist_normalized_note(
-                        item_id=item_id,
-                        canonical=canonical,
-                        raw_payload={
-                            "provider": "dashscope_batch_file",
-                            "model": str(manifest.get("model") or self.settings.llm_model),
-                            "generated_at": generated_at,
-                            "stage": STAGE2_MERGE,
-                            "batch_id": manifest["batch_id"],
-                            "request_metadata": request.get("prompt_meta") or {},
-                            "response_payload": payload,
-                        },
-                        provider="dashscope_batch_file",
-                        model_name=str(manifest.get("model") or self.settings.llm_model),
-                        generated_at=generated_at,
-                        model_note_text=content,
-                    )
-                    self._upsert_stage_run(
-                        item_id=item_id,
-                        stage=STAGE2_MERGE,
-                        status="succeeded",
-                        model=str(manifest.get("model") or self.settings.llm_model),
-                        batch_id=str(manifest["batch_id"]),
-                        input_hash=str(request["input_hash"]),
-                        output_path=item_paths(self.paths, item_id).normalized_dir / "model_note.md",
-                        usage_json=((payload.get("response") or {}).get("body") or {}).get("usage") or {},
-                        metadata_json=request.get("prompt_meta") or {},
-                    )
-                    results.append({"item_id": item_id, "status": "normalized", "stage": STAGE2_MERGE, "batch_id": manifest["batch_id"]})
-                except Exception as exc:  # noqa: BLE001
-                    logger.exception("failed to process normalize stage2 output item_id=%s", item_id)
-                    self._write_failed_raw_output(
-                        item_id=item_id,
-                        raw_payload={
-                            "provider": "dashscope_batch_file",
-                            "model": str(manifest.get("model") or self.settings.llm_model),
-                            "generated_at": utc_now_iso(),
-                            "stage": STAGE2_MERGE,
-                            "batch_id": manifest["batch_id"],
-                            "response_payload": payload,
-                            "error": str(exc),
-                        },
-                    )
-                    self._mark_stage_failed(item_id, STAGE2_MERGE, str(exc), request=request, manifest=manifest, payload=payload)
-                    results.append({"item_id": item_id, "status": "failed", "stage": STAGE2_MERGE, "error": str(exc), "batch_id": manifest["batch_id"]})
-        if error_file_id:
-            for payload in self._iter_batch_output_payloads(str(error_file_id)):
-                custom_id = str(payload.get("custom_id") or "")
-                request = request_by_id.get(custom_id)
-                if not request or custom_id in processed:
-                    continue
-                processed.add(custom_id)
-                item_id = str(request["item_id"])
-                error_text = json.dumps(payload.get("error"), ensure_ascii=False)
-                self._mark_stage_failed(item_id, STAGE2_MERGE, error_text, request=request, manifest=manifest, payload=payload)
-                results.append({"item_id": item_id, "status": "failed", "stage": STAGE2_MERGE, "error": error_text, "batch_id": manifest["batch_id"]})
+                generated_at = utc_now_iso()
+                canonical = canonicalize_model_note(content, item=item, generated_at=generated_at)
+                if not is_v3_structured_note(canonical):
+                    raise ValueError("normalize stage2 did not produce schema_version 3")
+                self._persist_normalized_note(
+                    item_id=item_id,
+                    canonical=canonical,
+                    raw_payload={
+                        "provider": "dashscope_batch_file",
+                        "model": str(manifest.get("model") or self.settings.llm_model),
+                        "generated_at": generated_at,
+                        "stage": STAGE2_MERGE,
+                        "batch_id": manifest["batch_id"],
+                        "request_metadata": request.get("prompt_meta") or {},
+                        "response_payload": payload,
+                    },
+                    provider="dashscope_batch_file",
+                    model_name=str(manifest.get("model") or self.settings.llm_model),
+                    generated_at=generated_at,
+                    model_note_text=content,
+                )
+                self._upsert_stage_run(
+                    item_id=item_id,
+                    stage=STAGE2_MERGE,
+                    status="succeeded",
+                    model=str(manifest.get("model") or self.settings.llm_model),
+                    batch_id=str(manifest["batch_id"]),
+                    input_hash=str(request["input_hash"]),
+                    output_path=item_paths(self.paths, item_id).normalized_dir / "model_note.md",
+                    usage_json=((payload.get("response") or {}).get("body") or {}).get("usage") or {},
+                    metadata_json=request.get("prompt_meta") or {},
+                )
+                results.append({"item_id": item_id, "status": "normalized", "stage": STAGE2_MERGE, "batch_id": manifest["batch_id"]})
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("failed to process normalize stage2 output item_id=%s", item_id)
+                self._write_failed_raw_output(
+                    item_id=item_id,
+                    raw_payload={
+                        "provider": "dashscope_batch_file",
+                        "model": str(manifest.get("model") or self.settings.llm_model),
+                        "generated_at": utc_now_iso(),
+                        "stage": STAGE2_MERGE,
+                        "batch_id": manifest["batch_id"],
+                        "response_payload": payload,
+                        "error": str(exc),
+                    },
+                )
+                self._mark_stage_failed(item_id, STAGE2_MERGE, str(exc), request=request, manifest=manifest, payload=payload)
+                results.append({"item_id": item_id, "status": "failed", "stage": STAGE2_MERGE, "error": str(exc), "batch_id": manifest["batch_id"]})
+        for payload in error_payloads:
+            custom_id = str(payload.get("custom_id") or "")
+            request = request_by_id.get(custom_id)
+            if not request or custom_id in processed:
+                continue
+            processed.add(custom_id)
+            item_id = str(request["item_id"])
+            error_text = json.dumps(payload.get("error"), ensure_ascii=False)
+            self._mark_stage_failed(item_id, STAGE2_MERGE, error_text, request=request, manifest=manifest, payload=payload)
+            results.append({"item_id": item_id, "status": "failed", "stage": STAGE2_MERGE, "error": error_text, "batch_id": manifest["batch_id"]})
         results.extend(self._mark_missing_batch_outputs(manifest=manifest, stage=STAGE2_MERGE, request_by_id=request_by_id, processed=processed))
         return results
 
@@ -1073,6 +1130,19 @@ class NormalizationService:
                 }
             )
         return results
+
+    @staticmethod
+    def _pending_batch_rows(item_id: str, stages: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+        return [
+            {
+                "item_id": item_id,
+                "status": "submitted",
+                "stage": row["stage"],
+                "batch_id": row["batch_id"],
+                "reason": "pending_batch",
+            }
+            for row in stages.values()
+        ]
 
     def _pending_item_stages(self) -> dict[str, dict[str, dict[str, Any]]]:
         return self.batch_store.pending_item_stages()
@@ -1209,20 +1279,23 @@ class NormalizationService:
             return {}
 
     def _build_stage1_batch_requests(self, item: dict[str, Any]) -> list[dict[str, Any]]:
+        return self._prepare_stage1(item, use_batch=True)
+
+    def _prepare_stage1(self, item: dict[str, Any], *, use_batch: bool) -> list[dict[str, Any]]:
         item_id = str(item["item_id"])
         input_path = self._normalize_input_path(item_id)
         source_text = _sanitize_source_text_for_prompt(input_path.read_text(encoding="utf-8"))
+        input_hash = _sha256_text(source_text)
         chunks = self._split_text(source_text)
-        stage1_dir = self._stage1_dir(item_id)
-        if stage1_dir.exists():
-            shutil.rmtree(stage1_dir)
-        stage1_dir.mkdir(parents=True, exist_ok=True)
-        self._write_stage1_manifest(
-            item_id=item_id,
-            input_path=input_path,
-            input_hash=_sha256_text(source_text),
-            chunk_count=len(chunks),
-        )
+        provider = "dashscope_batch_file" if use_batch else self._normalize_provider_name()
+        backend_config: list[str | float]
+        if provider == "codex_subagent":
+            model = f"{provider}:{self.settings.codex_model}"
+            backend_config = [provider, self.settings.codex_reasoning_effort]
+        else:
+            model = self.settings.llm_model
+            backend_config = [provider, self._api_base_url(), self.settings.llm_temperature]
+        cache_key = _sha256_text(json.dumps(backend_config))
         requests: list[dict[str, Any]] = []
         for index, chunk_text in enumerate(chunks, start=1):
             prompt_text, prompt_meta = self._build_stage1_prompt(
@@ -1232,7 +1305,19 @@ class NormalizationService:
                 chunk_index=index,
                 chunk_count=len(chunks),
             )
+            prompt_meta["stage1_cache_key"] = cache_key
             output_path = self._stage1_chunk_path(item_id, index)
+            if self._stage1_chunk_matches(
+                item_id=item_id,
+                prompt_hash=prompt_meta["prompt_sha256"],
+                output_path=output_path,
+                model=model,
+                cache_key=cache_key,
+            ):
+                continue
+            # Readiness is derived from the chunk files. Drop only unverified
+            # files so a failed replacement can never be mistaken for success.
+            output_path.unlink(missing_ok=True)
             requests.append(
                 {
                     "custom_id": f"{item_id}::{STAGE1_TEXT}::{index:04d}",
@@ -1246,7 +1331,70 @@ class NormalizationService:
                     "output_path": output_path,
                 }
             )
+        self._write_stage1_manifest(
+            item_id=item_id,
+            input_path=input_path,
+            input_hash=input_hash,
+            chunk_count=len(chunks),
+            ready=not requests,
+        )
         return requests
+
+    def _stage1_chunk_matches(
+        self,
+        *,
+        item_id: str,
+        prompt_hash: str,
+        output_path: Path,
+        model: str,
+        cache_key: str,
+    ) -> bool:
+        run = self.db.get_normalize_stage_run(item_id, STAGE1_TEXT, prompt_hash)
+        if not run or run["status"] != "succeeded" or run["model"] != model or run["output_path"] != str(output_path):
+            return False
+        if not output_path.is_file():
+            return False
+        metadata = run["metadata_json"]
+        # Older artifacts lack a verified execution fingerprint and digest.
+        return (
+            metadata.get("stage1_cache_key") == cache_key
+            and metadata.get("stage1_content_sha256") == sha256_file(output_path)
+        )
+
+    def _record_stage1_chunk(
+        self,
+        request: dict[str, Any],
+        *,
+        content: str,
+        model: str,
+        usage_json: dict[str, Any],
+        metadata_json: dict[str, Any],
+        batch_id: str | None = None,
+    ) -> None:
+        output_path = Path(request["output_path"])
+        stored_content = content.strip() + "\n"
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        temp_path = output_path.with_name(f".{output_path.name}.{uuid4().hex}.tmp")
+        try:
+            temp_path.write_bytes(stored_content.encode("utf-8"))
+            temp_path.replace(output_path)
+        finally:
+            temp_path.unlink(missing_ok=True)
+        self._upsert_stage_run(
+            item_id=str(request["item_id"]),
+            stage=STAGE1_TEXT,
+            status="succeeded",
+            model=model,
+            batch_id=batch_id,
+            input_hash=str(request["input_hash"]),
+            output_path=output_path,
+            usage_json=usage_json,
+            metadata_json={
+                **metadata_json,
+                **(request.get("prompt_meta") or {}),
+                "stage1_content_sha256": _sha256_text(stored_content),
+            },
+        )
 
     def _build_stage2_batch_request(
         self,
@@ -1416,13 +1564,16 @@ class NormalizationService:
     def _stage1_chunk_path(self, item_id: str, index: int) -> Path:
         return stage1_chunk_path(self.paths, item_id, index)
 
-    def _write_stage1_manifest(self, *, item_id: str, input_path: Path, input_hash: str, chunk_count: int) -> None:
+    def _write_stage1_manifest(
+        self, *, item_id: str, input_path: Path, input_hash: str, chunk_count: int, ready: bool
+    ) -> None:
         write_stage1_manifest(
             self.paths,
             item_id=item_id,
             input_path=input_path,
             input_hash=input_hash,
             chunk_count=chunk_count,
+            ready=ready,
         )
 
     def _write_ready_stage1_manifests(self, batch_manifest: dict[str, Any]) -> None:
@@ -1436,7 +1587,10 @@ class NormalizationService:
         rows: list[dict[str, Any]] = []
         for line in text.splitlines():
             if line.strip():
-                rows.append(json.loads(line))
+                payload = json.loads(line)
+                if not isinstance(payload, dict):
+                    raise ValueError(f"invalid JSONL object in normalize batch file {file_id}")
+                rows.append(payload)
         return rows
 
     def _upsert_stage_run(

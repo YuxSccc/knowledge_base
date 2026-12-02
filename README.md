@@ -4,7 +4,7 @@
 
 个人投研知识库工具。当前项目仍在开发中，不保留旧命令兼容。
 
-当前版本：`0.1.5`。版本变更见 [CHANGELOG.md](CHANGELOG.md)。
+当前版本：`0.1.6`。版本变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 正式链路：
 
@@ -344,6 +344,10 @@ Batch mode：
 ./kb normalize --batch
 ./kb normalize --collect-only
 ```
+
+额度恢复后可重跑原来的 normalize 命令。Stage1 会复用提示词、模型、执行配置和文件摘要均匹配的成功分块，只补缺失或失效的部分。升级前缺少这些记录的中间分块会重新生成一次，已有的成功 V3 笔记仍可直接使用。
+
+某个批次查询、下载或处理失败时，结果会标明批次和错误，清单保留供下次收集，其他条目继续执行。Web 与 CLI 同时处理同一条目时，第二个调用会返回 `normalize_in_progress`。
 
 默认 backend 是 `openai_compatible`，`--batch` 使用远程 Batch File。也可以切到本地 Codex backend，让 stage1 text / stage2 merge 通过本机 Codex 子进程执行：
 
