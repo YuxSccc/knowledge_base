@@ -347,14 +347,16 @@ class KnowledgeBaseApp:
             raise ValueError(f"no ingested items found for target: {target}")
         return self.extractor.extract_items(items, force=force, visual=visual)
 
-    def delete_note(self, target: str | None = None) -> dict[str, Any]:
+    def delete_note(self, target: str | None = None, *, delete_all: bool = False) -> dict[str, Any]:
+        _validate_delete_scope(target, delete_all)
         items = self._resolve_items(target)
         item_ids = [str(item["item_id"]) for item in items]
         note_result = self.normalizer.delete_notes(item_ids)
         es_cleanup = self._delete_index_best_effort(items) if item_ids else None
         return {"notes": note_result, "es_cleanup": es_cleanup}
 
-    def delete_item(self, target: str | None = None) -> dict[str, Any]:
+    def delete_item(self, target: str | None = None, *, delete_all: bool = False) -> dict[str, Any]:
+        _validate_delete_scope(target, delete_all)
         items = self._resolve_items(target)
         item_ids = [str(item["item_id"]) for item in items]
         sync_cleanup: dict[str, Any] | None = None
@@ -451,6 +453,7 @@ class KnowledgeBaseApp:
             )
 
     def index_delete(self, target: str | None = None, *, delete_all: bool = False) -> dict[str, Any]:
+        _validate_delete_scope(target, delete_all)
         if delete_all:
             return self.es_index_service.delete_items(delete_all=True)
         items = self._resolve_items(target)
@@ -693,3 +696,11 @@ class KnowledgeBaseApp:
             logger.info("dispatching local video add for %s", path)
             return self.local_video.add(path)
         raise ValueError(f"unsupported local file: {path}")
+
+
+def _validate_delete_scope(target: str | None, delete_all: bool) -> None:
+    if target is None and delete_all:
+        return
+    if target is not None and target.strip() and not delete_all:
+        return
+    raise ValueError("specify exactly one non-empty target or --all")

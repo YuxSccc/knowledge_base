@@ -4,7 +4,7 @@
 
 个人投研知识库工具。当前项目仍在开发中，不保留旧命令兼容。
 
-当前版本：`0.1.1`。版本变更见 [CHANGELOG.md](CHANGELOG.md)。
+当前版本：`0.1.2`。版本变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 正式链路：
 
@@ -640,6 +640,8 @@ http://127.0.0.1:5173
 第一版 Web Console 仍是本地单用户工具。Add pipeline job 当前保存在服务进程内存中；刷新页面不会丢，重启服务会清空 job 历史。
 
 ## 删除
+
+`delete-item`、`delete-note` 和 `index-delete` 都需要指定目标。全库操作须显式传入 `--all`。同时传入目标和 `--all` 会报错。
 
 删除 normalized note：
 

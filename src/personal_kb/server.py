@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from . import __version__
 from .app import KnowledgeBaseApp
 from .auth import BilibiliAuthService, BilibiliQrSession, ZsxqAuthService
 from .config import AppPaths
@@ -98,7 +99,7 @@ def create_app(root: Path | None = None) -> FastAPI:
     kb = KnowledgeBaseApp(resolved_root)
     add_jobs = AddJobManager(kb)
     bilibili_qr_sessions: dict[str, BilibiliQrSession] = {}
-    app = FastAPI(title="Personal Knowledge Base", version="0.1.0")
+    app = FastAPI(title="Personal Knowledge Base", version=__version__)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["http://127.0.0.1:5173", "http://localhost:5173"],

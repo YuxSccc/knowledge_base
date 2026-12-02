@@ -80,8 +80,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     index_delete_parser = subparsers.add_parser("index-delete", help="Delete Elasticsearch topic card documents")
-    index_delete_parser.add_argument("target", nargs="?", help="Item ID, URL, creator name, or omit when using --all")
-    index_delete_parser.add_argument("--all", action="store_true", help="Delete the entire ES index")
+    _add_delete_scope(index_delete_parser, "Delete the entire ES index")
 
     retrieve_parser = subparsers.add_parser("retrieve", help="Parse a natural-language query and retrieve topic cards from Elasticsearch")
     retrieve_parser.add_argument("query", help="Natural-language query")
@@ -97,12 +96,18 @@ def build_parser() -> argparse.ArgumentParser:
     web_parser.add_argument("--reload", action="store_true", help="Enable uvicorn reload")
 
     delete_note_parser = subparsers.add_parser("delete-note", help="Delete normalized notes")
-    delete_note_parser.add_argument("target", nargs="?", help="Item ID, video URL, creator name, creator space URL, or omit for all items")
+    _add_delete_scope(delete_note_parser, "Delete notes for all items")
 
     delete_item_parser = subparsers.add_parser("delete-item", help="Delete item records, files, and normalized notes")
-    delete_item_parser.add_argument("target", nargs="?", help="Item ID, video URL, creator name, creator space URL, local path, or omit for all items")
+    _add_delete_scope(delete_item_parser, "Delete all items and their files")
 
     return parser
+
+
+def _add_delete_scope(parser: argparse.ArgumentParser, all_help: str) -> None:
+    scope = parser.add_mutually_exclusive_group(required=True)
+    scope.add_argument("target", nargs="?", help="Item ID, source URL, creator, or local path")
+    scope.add_argument("--all", action="store_true", help=all_help)
 
 
 def configure_logging() -> None:
@@ -255,11 +260,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "delete-note":
-        print(json.dumps(app.delete_note(args.target), ensure_ascii=False, indent=2))
+        print(json.dumps(app.delete_note(args.target, delete_all=args.all), ensure_ascii=False, indent=2))
         return 0
 
     if args.command == "delete-item":
-        print(json.dumps(app.delete_item(args.target), ensure_ascii=False, indent=2))
+        print(json.dumps(app.delete_item(args.target, delete_all=args.all), ensure_ascii=False, indent=2))
         return 0
 
     parser.error(f"unsupported command: {args.command}")

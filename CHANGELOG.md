@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.2 - 2026-12-03
+
+- Require exactly one target or --all for delete-item, delete-note and index-delete before resolving items.
+- Scripts that intentionally delete the whole library must pass --all. The Web API continues to delete explicitly targeted items.
+- Verification passed for 178 tests, the production web build, and the Python wheel and source distribution.
+- Roll back the code to `v0.1.1`. Older CLI versions interpret a missing target as all items.
+
 ## 0.1.1 - 2026-10-13
 
 ### Release scope
