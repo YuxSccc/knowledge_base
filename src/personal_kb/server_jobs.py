@@ -172,109 +172,78 @@ class AddJobManager:
         job = self.get(job_id)
         if not job:
             return
-        if job.get("mode") == "resume_item":
-            self._run_resume_locked(job_id, job)
-            return
-        targets = list(job.get("targets") or [])
-        options = dict(job.get("options") or {})
-        metadata_by_target = dict(job.get("metadata_by_target") or {})
+        resume = job.get("mode") == "resume_item"
+        options = job["options"]
         had_error = False
         self._mark(job_id, status="running", message="started")
-        for target_index, target in enumerate(targets, start=1):
+        for target_index, target in enumerate(job["targets"], start=1):
             if self._is_canceled(job_id):
                 break
             self._update(job_id, current_target_index=target_index, current_target=target)
-            target_result: dict[str, Any] = {"target": target, "steps": []}
+            target_result: dict[str, Any] = {"target": target, "status": "succeeded", "steps": []}
             try:
-                add_result = self._run_step(
-                    job_id,
-                    target_result,
-                    "add",
-                    lambda target=target: self._add_target(target, metadata_by_target.get(target) or {}),
-                )
-                item_ids = _item_ids_from_add_result(add_result)
-                extract_targets = item_ids or [target]
-                for extract_target in extract_targets:
-                    self._run_step(job_id, target_result, "extract", lambda extract_target=extract_target: self.kb.extract(extract_target))
-                if options.get("normalize", True):
-                    for normalize_target in extract_targets:
-                        self._run_step(job_id, target_result, "normalize", lambda normalize_target=normalize_target: self.kb.normalize(normalize_target))
-                if options.get("classify_series", True):
-                    for classify_target in extract_targets:
-                        self._run_step(
-                            job_id,
-                            target_result,
-                            "classify_series",
-                            lambda classify_target=classify_target: self.kb.classify_series(classify_target),
-                        )
-                if options.get("index", True):
-                    for index_target in extract_targets:
-                        self._run_step(job_id, target_result, "index", lambda index_target=index_target: self.kb.index(index_target))
-                target_result["status"] = "succeeded"
-                target_result["add_results"] = add_result
+                if resume:
+                    target_result["item_id"] = target
+                    item_ids = self._prepare_resume(job_id, target_result, target)
+                else:
+                    metadata = job["metadata_by_target"].get(target) or {}
+                    added = self._run_step(job_id, target_result, "add", lambda: self._add_target(target, metadata))
+                    target_result["add_results"] = added["result"]
+                    item_ids = _item_ids_from_add_result(added["result"])
+
+                # Each stage receives only items whose previous stage completed.
+                for name in ("extract", "normalize", "classify_series", "index"):
+                    if not options.get(name, True):
+                        continue
+                    ready = []
+                    for item_id in item_ids:
+                        action = getattr(self.kb, name)
+                        step = self._run_step(job_id, target_result, name, lambda: action(item_id), item_id=item_id)
+                        if step["status"] == "succeeded":
+                            ready.append(item_id)
+                    item_ids = ready
             except Exception as exc:  # noqa: BLE001
-                had_error = True
-                target_result["status"] = "failed"
-                target_result["error"] = str(exc)
+                target_result.update(status="failed", error=str(exc))
                 self._append_error(job_id, {"target": target, "error": str(exc)})
+            had_error = had_error or target_result["status"] == "failed"
             self._append_result(job_id, target_result)
         status = "completed_with_errors" if had_error else "succeeded"
         if self._is_canceled(job_id):
             status = "canceled"
         self._mark(job_id, status=status, message="finished", finished=True)
 
-    def _run_resume_locked(self, job_id: str, job: dict[str, Any]) -> None:
-        targets = list(job.get("targets") or [])
-        options = dict(job.get("options") or {})
-        had_error = False
-        self._mark(job_id, status="running", message="started")
-        for target_index, item_id in enumerate(targets, start=1):
-            if self._is_canceled(job_id):
-                break
-            self._update(job_id, current_target_index=target_index, current_target=item_id)
-            target_result: dict[str, Any] = {"target": item_id, "item_id": item_id, "steps": []}
-            try:
-                item = self.kb.db.get_item(item_id)
-                if not item:
-                    raise ValueError(f"item not found: {item_id}")
-                if str(item.get("status") or "") == "unavailable":
-                    self._run_step(job_id, target_result, "retry_download", lambda item=item: self._retry_unavailable_item(item))
-                if options.get("extract", True):
-                    self._run_step(job_id, target_result, "extract", lambda item_id=item_id: self.kb.extract(item_id))
-                if options.get("normalize", True):
-                    self._run_step(job_id, target_result, "normalize", lambda item_id=item_id: self.kb.normalize(item_id))
-                if options.get("classify_series", True):
-                    self._run_step(job_id, target_result, "classify_series", lambda item_id=item_id: self.kb.classify_series(item_id))
-                if options.get("index", True):
-                    self._run_step(job_id, target_result, "index", lambda item_id=item_id: self.kb.index(item_id))
-                target_result["status"] = "succeeded"
-            except Exception as exc:  # noqa: BLE001
-                had_error = True
-                target_result["status"] = "failed"
-                target_result["error"] = str(exc)
-                self._append_error(job_id, {"target": item_id, "error": str(exc)})
-            self._append_result(job_id, target_result)
-        status = "completed_with_errors" if had_error else "succeeded"
-        if self._is_canceled(job_id):
-            status = "canceled"
-        self._mark(job_id, status=status, message="finished", finished=True)
+    def _prepare_resume(self, job_id: str, target_result: dict[str, Any], item_id: str) -> list[str]:
+        item = self.kb.db.get_item(item_id)
+        if not item:
+            raise ValueError(f"item not found: {item_id}")
+        if item.get("status") == "unavailable":
+            step = self._run_step(job_id, target_result, "retry_download", lambda: self._retry_unavailable_item(item), item_id=item_id)
+            if step["status"] == "failed":
+                return []
+        return [item_id]
 
-    def _run_step(self, job_id: str, target_result: dict[str, Any], name: str, func: Any) -> Any:
+    def _run_step(
+        self, job_id: str, target_result: dict[str, Any], name: str, func: Any, *, item_id: str | None = None
+    ) -> dict[str, Any]:
         step = {"name": name, "status": "running", "started_at": _now_iso(), "finished_at": None, "result": None, "error": None}
+        if item_id:
+            step["item_id"] = item_id
         self._append_step(job_id, step)
         target_result["steps"].append(step)
         try:
-            result = func()
-            step["status"] = "succeeded"
-            step["result"] = result
-            return result
+            step["result"] = func()
+            step["error"] = _step_error(name, step["result"], item_id)
         except Exception as exc:  # noqa: BLE001
+            step["error"] = str(exc) or type(exc).__name__
+        if step["error"]:
             step["status"] = "failed"
-            step["error"] = str(exc)
-            raise
-        finally:
-            step["finished_at"] = _now_iso()
-            self._replace_last_step(job_id, step)
+            target_result.update(status="failed", error=step["error"])
+            self._append_error(job_id, {"target": item_id or target_result["target"], "step": name, "error": step["error"]})
+        else:
+            step["status"] = "succeeded"
+        step["finished_at"] = _now_iso()
+        self._replace_last_step(job_id, step)
+        return step
 
     def _add_target(self, target: str, metadata: dict[str, str]) -> Any:
         if is_tencent_meeting_curl_recipe(target):
@@ -384,20 +353,38 @@ def _clone_jsonable(value: Any) -> Any:
     return json.loads(json.dumps(value, ensure_ascii=False, default=str))
 
 
+def _step_error(name: str, result: list[dict[str, Any]], item_id: str | None) -> str | None:
+    rows = result
+    if item_id:
+        # normalize also collects older provider batches and returns their rows first.
+        matching = [row for row in rows if row.get("item_id") == item_id]
+        rows = matching[-1:] or [row for row in rows if not row.get("item_id") and not row.get("batch_id")]
+        if not rows:
+            return f"{name} returned no result for {item_id}"
+    errors = []
+    for row in rows:
+        status, reason = row.get("status"), str(row.get("reason") or "")
+        if status in {"failed", "rejected", "blocked", "submitted", "pending_batch"} or (
+            status == "skipped" and (
+                reason in {"item_not_ready", "missing_supported_normalized_note", "missing_normalized_note", "invalid_note_json"}
+                or reason.startswith("unsupported_extract_source_type")
+                or (name == "retry_download" and not _ingested_row(row))
+            )
+        ):
+            message = row.get("error") or row.get("error_text") or reason or status
+            source = row.get("item_id") or row.get("source_url")
+            errors.append(f"{source}: {message}" if source else str(message))
+    return "\n".join(errors) or None
+
+
+def _ingested_row(row: dict[str, Any]) -> bool:
+    if row.get("status") == "skipped":
+        return row.get("reason") in {"already_ingested", "duplicate_content_sha256"}
+    return row.get("status") not in {"failed", "ignored", "unavailable", "skipped_unavailable", "rejected", "blocked"}
+
+
 def _item_ids_from_add_result(add_result: Any) -> list[str]:
-    item_ids: list[str] = []
-    if not isinstance(add_result, list):
-        return item_ids
-    for row in add_result:
-        if not isinstance(row, dict):
-            continue
-        status = str(row.get("status") or "").strip()
-        if status in {"ignored", "unavailable", "skipped_unavailable"}:
-            continue
-        item_id = str(row.get("item_id") or "").strip()
-        if item_id and item_id not in item_ids:
-            item_ids.append(item_id)
-    return item_ids
+    return list(dict.fromkeys(row["item_id"] for row in add_result or [] if row.get("item_id") and _ingested_row(row)))
 
 
 def _has_local_file_metadata(metadata: dict[str, str]) -> bool:

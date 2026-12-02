@@ -1872,6 +1872,7 @@ function buildPipelineStages(job: AddJob): Array<{ name: string; label: string; 
       ]
     : [
         ["add", "Add", true],
+        ["extract", "Extract", true],
         ["normalize", "Normalize", options.normalize !== false],
         ["classify_series", "Series", options.classify_series !== false],
         ["index", "Index", options.index !== false],

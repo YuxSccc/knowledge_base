@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.3 - 2026-12-03
+
+- Report returned extraction, normalization, classification and indexing failures in the Web job and stop downstream steps for the affected item. Other collection members continue through the selected stages.
+- Cached successes remain usable. An empty or unavailable-only import has no downstream targets. Job results retain the original stage response and identify the failed item.
+- Verification passed for 182 tests, the production web build, and the Python wheel and source distribution.
+- Roll back the code to `v0.1.2`. Existing notes, files and schema are compatible.
+
 ## 0.1.2 - 2026-12-03
 
 - Require exactly one target or --all for delete-item, delete-note and index-delete before resolving items.
