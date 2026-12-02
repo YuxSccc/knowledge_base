@@ -12,6 +12,7 @@ from ..query_schema import CanonicalQuery
 from ..storage import stable_id
 from ..utils import utc_now_iso
 from .clients import DashScopeEmbeddingClient, DashScopeRerankClient, ElasticsearchClient
+from .embedding_identity import EmbeddingSpace
 from .query_builder import (
     apply_time_decay,
     build_schema_filtered_candidate_request,
@@ -45,6 +46,7 @@ class ElasticsearchRetrievalService:
         self.settings = settings
         self.db = db
         self.cleanup_target = index_cleanup_target(settings)
+        self.embedding_space = EmbeddingSpace.from_settings(settings)
         self.embedding_client = DashScopeEmbeddingClient(settings=settings)
         self.rerank_client = DashScopeRerankClient(settings=settings)
 
@@ -54,8 +56,28 @@ class ElasticsearchRetrievalService:
         canonical = CanonicalQuery.from_dict(parse_artifact.validated_schema)
         catalog = getattr(parse_artifact, "catalog", {})
         client = ElasticsearchClient(settings=self.settings)
+        vector_status = "rebuild_required"
+        vector_request: dict[str, Any] | None = None
+        vector_raw: dict[str, Any] = {}
+        embedding_usage: dict[str, Any] = {}
+        try:
+            use_vectors = client.has_current_embedding_space()
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 403:
+                raise
+            vector_status = "metadata_unavailable"
+            use_vectors = False
+
+        lexical_query = query
+        if (
+            not use_vectors
+            and canonical.mode in {"discover_recent", "series_slice_summary"}
+            and not canonical.topics
+            and any("range" in clause for clause in self._filters(canonical, catalog=catalog))
+        ):
+            lexical_query = ""
         bm25_request = self._build_search_request(
-            query=query,
+            query=lexical_query,
             canonical=canonical,
             limit=limit,
             catalog=catalog,
@@ -65,31 +87,35 @@ class ElasticsearchRetrievalService:
         self._exclude_pending_cleanup(bm25_request, pending_cleanup)
         bm25_raw = client.search(bm25_request)
 
-        query_vector = self.embedding_client.embed_query(query)
-        embedding_usage = getattr(self.embedding_client, "last_usage", {}) or {}
-        if not isinstance(embedding_usage, dict):
-            embedding_usage = {}
-        embedding_usage_events = getattr(self.embedding_client, "last_usage_events", []) or []
-        if not isinstance(embedding_usage_events, list):
-            embedding_usage_events = []
-        if embedding_usage:
-            self._record_embedding_usage(
-                query=query,
-                usage=embedding_usage,
-                metadata={
-                    "batches": embedding_usage_events,
-                    "embedding_dimension": self.settings.embedding_dimension,
-                    "schema": canonical.to_dict(),
-                },
+        if use_vectors:
+            query_vector = self.embedding_client.embed_query(query)
+            embedding_usage = getattr(self.embedding_client, "last_usage", {}) or {}
+            if not isinstance(embedding_usage, dict):
+                embedding_usage = {}
+            embedding_usage_events = getattr(self.embedding_client, "last_usage_events", []) or []
+            if not isinstance(embedding_usage_events, list):
+                embedding_usage_events = []
+            if embedding_usage:
+                self._record_embedding_usage(
+                    query=query,
+                    usage=embedding_usage,
+                    metadata={
+                        "batches": embedding_usage_events,
+                        "embedding_dimension": self.embedding_space.dimension,
+                        "embedding_space_id": self.embedding_space.id,
+                        "schema": canonical.to_dict(),
+                    },
+                )
+            vector_request = self._build_vector_search_request(
+                canonical=canonical,
+                catalog=catalog,
+                query_vector=query_vector,
+                size=self.settings.retrieval_vector_candidates,
             )
-        vector_request = self._build_vector_search_request(
-            canonical=canonical,
-            catalog=catalog,
-            query_vector=query_vector,
-            size=self.settings.retrieval_vector_candidates,
-        )
-        self._exclude_pending_cleanup(vector_request, pending_cleanup)
-        vector_raw = client.search(vector_request)
+            self._exclude_pending_cleanup(vector_request, pending_cleanup)
+            vector_raw = client.search(vector_request)
+            vector_status = "succeeded"
+
         bm25_raw, vector_raw = self._filter_live_item_hits(bm25_raw, vector_raw)
         bm25_hits = self._normalize_hits(raw=bm25_raw, canonical=canonical, retrieval_source="bm25")
         vector_hits = self._normalize_hits(raw=vector_raw, canonical=canonical, retrieval_source="vector")
@@ -127,9 +153,10 @@ class ElasticsearchRetrievalService:
             "schema": canonical.to_dict(),
             "parser": parse_artifact.to_dict(),
             "retrieval_plan": {
-                "engine": "elasticsearch_hybrid",
+                "engine": "elasticsearch_hybrid" if vector_request is not None else "elasticsearch_bm25",
                 "bm25_request": bm25_request,
-                "vector_request": self._redact_vector_request(vector_request),
+                "vector_request": self._redact_vector_request(vector_request) if vector_request is not None else None,
+                "vector_status": vector_status,
                 "rrf_candidates": [
                     {
                         "doc_id": hit.get("doc_id"),
@@ -148,7 +175,7 @@ class ElasticsearchRetrievalService:
                 "rerank_status": rerank_status,
                 "grouped_card_limit": grouped_card_limit,
                 "embedding_usage": embedding_usage,
-                "embedding_model": self.settings.embedding_model,
+                "embedding_model": self.embedding_space.model,
             },
             "es_raw_response": {"bm25": bm25_raw, "vector": vector_raw},
             "rerank_raw_response": rerank_raw,
@@ -216,7 +243,13 @@ class ElasticsearchRetrievalService:
         query_vector: list[float],
         size: int,
     ) -> dict[str, Any]:
-        return build_vector_search_request(canonical=canonical, catalog=catalog, query_vector=query_vector, size=size)
+        return build_vector_search_request(
+            canonical=canonical,
+            catalog=catalog,
+            query_vector=query_vector,
+            embedding_space_id=self.embedding_space.id,
+            size=size,
+        )
 
     def _redact_vector_request(self, request: dict[str, Any]) -> dict[str, Any]:
         return redact_vector_request(request)
@@ -305,8 +338,8 @@ class ElasticsearchRetrievalService:
                 "scope_type": "query",
                 "scope_id": stable_id("query", query, length=24),
                 "operation": "embedding_query",
-                "provider": "openai_compatible_embedding",
-                "model": self.settings.embedding_model,
+                "provider": self.embedding_space.provider,
+                "model": self.embedding_space.model,
                 "usage_json": usage,
                 "metadata_json": metadata,
                 "created_at": created_at,

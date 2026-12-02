@@ -4,7 +4,7 @@
 
 个人投研知识库工具。当前项目仍在开发中，不保留旧命令兼容。
 
-当前版本：`0.1.7`。版本变更见 [CHANGELOG.md](CHANGELOG.md)。
+当前版本：`0.1.8`。版本变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 正式链路：
 
@@ -447,7 +447,9 @@ docker restart personal-kb-es
 ./kb index --recreate
 ```
 
-`index --batch` 使用 OpenAI-compatible Batch File API 提交 embedding 请求。每次执行会先收集已完成的 embedding batch、写入 ES，然后为需要更新的 topic card 提交新的 `/v1/embeddings` batch 并退出，不轮询等待。`index --collect-only` 只收集已完成的 embedding batch，不提交新请求。`--recreate` 只能用于全量索引。
+`index --batch` 使用 OpenAI-compatible Batch File API 提交 embedding 请求。它先收集与当前 embedding 配置和 ES 索引匹配的已完成批次，再为需要更新的 topic card 提交新请求。`index --collect-only` 只收集兼容批次。`--recreate` 只能用于全量索引，配合 `--batch` 时会为重建的索引提交新请求。
+
+首次升级到记录 embedding 向量空间的版本，或更换 embedding 服务地址、模型、维度后，需要执行全量 `./kb index --recreate`，也可以用新的 `KB_ES_INDEX` 执行 `./kb index`，保留原索引。重建前，旧索引仍可用于 BM25 检索和重排。批处理恢复方式见[运维说明](docs/elasticsearch_retrieval_v1.md#operational-notes)。
 
 删除 ES 索引文档：
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.8 - 2026-12-03
+
+- Bind vector reuse and retrieval to the embedding provider, endpoint, model, and dimension. Pending embedding batches verify the Elasticsearch destination and index UUID before collection. A legacy or mismatched index remains searchable by BM25 with reranking.
+- Enable vector search for existing indices by indexing into a new KB_ES_INDEX or running a full ./kb index --recreate. Existing normalized notes can be reused. Legacy embedding batches without a verifiable target are archived and need resubmission. An isolated Elasticsearch 8.15.3 test verified a same-dimension model switch, keyword retrieval before rebuild, and hybrid retrieval after rebuild.
+- Verification passed for 230 tests, the production web build, and the Python wheel and source distribution.
+- Roll back the code to `v0.1.7`. Use the previous release with its original embedding configuration and index. Building under a new index name preserves the previous index for this switch. Avoid collecting newer pending embedding batches with old code.
+
 ## 0.1.7 - 2026-12-03
 
 - Keep published extracts and notes during replacements, recover interrupted extraction on retry, and persist Elasticsearch cleanup per target when local notes or items are deleted or replaced. Search filters stale cards and delayed embedding results cannot reinstate invalidated items.

@@ -4,6 +4,7 @@ import json
 from typing import Any
 
 from ..query_schema import CanonicalQuery
+from .embedding_identity import EMBEDDING_SPACE_FIELD
 from .utils import DEFAULT_DECAY_SCALE, RECENT_DECAY_SCALE, RECENT_HARD_FILTER_DAYS, _string_list, _to_ts
 
 
@@ -129,9 +130,14 @@ def build_vector_search_request(
     canonical: CanonicalQuery,
     catalog: dict[str, Any] | None,
     query_vector: list[float],
+    embedding_space_id: str,
     size: int,
 ) -> dict[str, Any]:
-    query_filters = [*filters(canonical, catalog=catalog), {"exists": {"field": "embedding"}}]
+    query_filters = [
+        *filters(canonical, catalog=catalog),
+        {"exists": {"field": "embedding"}},
+        {"term": {EMBEDDING_SPACE_FIELD: embedding_space_id}},
+    ]
     return {
         "size": size,
         "query": {

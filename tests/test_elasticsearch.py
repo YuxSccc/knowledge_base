@@ -26,6 +26,7 @@ from personal_kb.elasticsearch import (
     _index_body,
 )
 from personal_kb.query_schema import CanonicalQuery
+from personal_kb.retrieval.embedding_identity import EMBEDDING_SPACE_FIELD, EmbeddingSpace, endpoint_identity
 from personal_kb.retrieval.ranking import group_by_item
 from personal_kb.storage import item_paths, write_json
 
@@ -341,7 +342,15 @@ class ElasticsearchTests(unittest.TestCase):
                 ) as embedding_cls:
                     client = client_cls.return_value
                     client.get_item_documents.return_value = [
-                        {"_id": document.id, "_source": {**document.payload, "embedding": [0.1] * 1024}} for document in existing_docs
+                        {
+                            "_id": document.id,
+                            "_source": {
+                                **document.payload,
+                                EMBEDDING_SPACE_FIELD: EmbeddingSpace.from_settings(settings).id,
+                            },
+                            "fields": {"embedding": [[0.1] * 1024]},
+                        }
+                        for document in existing_docs
                     ]
                     result = ElasticsearchIndexService(paths=paths, settings=settings, db=db).index_items([item])
                     self.assertEqual(result[0], {"item_id": "item_a", "status": "skipped", "reason": "already_indexed", "documents": 2})
@@ -456,6 +465,7 @@ class ElasticsearchTests(unittest.TestCase):
                 ) as embedding_cls:
                     client = client_cls.return_value
                     client.get_item_documents.return_value = []
+                    client.get_current_index_uuid.return_value = "test-index-uuid"
                     embedding = embedding_cls.return_value
                     embedding.upload_batch_file.return_value = "file_input"
                     embedding.create_embedding_batch.return_value = {"id": "batch_embed", "status": "validating"}
@@ -480,6 +490,8 @@ class ElasticsearchTests(unittest.TestCase):
                     manifest = json.loads(manifests[0].read_text(encoding="utf-8"))
                     self.assertEqual(manifest["stage"], "embedding_index")
                     self.assertEqual(manifest["batch_id"], "batch_embed")
+                    self.assertEqual(manifest["embedding_space"], EmbeddingSpace.from_settings(settings).metadata())
+                    self.assertEqual(manifest["es_target"]["index_uuid"], "test-index-uuid")
                     self.assertEqual(len(manifest["documents"]), 2)
             finally:
                 db.close()
@@ -500,15 +512,20 @@ class ElasticsearchTests(unittest.TestCase):
                 )
                 documents = ElasticsearchDocumentBuilder(db=db).build(item)
                 manifest = {
-                    "schema_version": 1,
+                    "schema_version": 2,
                     "stage": "embedding_index",
                     "batch_id": "batch_done",
-                    "model": settings.embedding_model,
-                    "embedding_dimension": 1024,
+                    "embedding_space": EmbeddingSpace.from_settings(settings).metadata(),
+                    "es_target": {
+                        "endpoint_id": endpoint_identity(settings.es_url),
+                        "index": settings.es_index,
+                        "index_uuid": "test-index-uuid",
+                    },
                     "items": [
                         {
                             "item_id": "item_collect",
                             "note_updated_at": db.get_normalized_note("item_collect")["updated_at"],
+                            "index_generation": 0,
                             "document_count": len(documents),
                             "existing_document_ids": ["stale_doc"],
                         }
@@ -547,6 +564,7 @@ class ElasticsearchTests(unittest.TestCase):
                     embedding.get_batch.return_value = {"id": "batch_done", "status": "completed", "output_file_id": "file_output"}
                     embedding.download_file_text.return_value = "\n".join(json.dumps(row) for row in output_rows)
                     client = client_cls.return_value
+                    client.get_current_index_uuid.return_value = "test-index-uuid"
                     client.delete_documents.return_value = {"deleted": 1}
 
                     result = ElasticsearchIndexService(paths=paths, settings=settings, db=db).index_items_batch([], collect_only=True)

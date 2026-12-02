@@ -141,7 +141,7 @@ Known remaining gaps:
 - `secondary_topics` -> lower-weight BM25 expansion terms.
 - `intent_terms` -> low-weight intent words such as `观点`, `计划`, `风险`, or `总结`.
 - `topics` -> compatibility union of `primary_topics + secondary_topics + intent_terms`.
-- empty graded topics -> original user query as BM25 query text
+- empty graded topics -> original user query as BM25 query text. In degraded retrieval, date-only discovery and series queries use the parser's date filters directly.
 - `sort` -> applied in declared order; for ordinary topic queries the parser should emit `relevance desc` before `published_at desc`, while latest/series-slice queries may put `published_at desc` first
 - `limit_items` / CLI `--limit` -> final grouped item count
 
@@ -207,8 +207,12 @@ This design deliberately keeps answer synthesis downstream of retrieval quality.
 
 ## Operational Notes
 
-`kb index --recreate` deletes and recreates the ES index before indexing. It is required after changing the embedding dimension or when upgrading from a pre-vector mapping. Normal indexing writes the current topic-card docs first and only then deletes stale card ids for that item, so a failed rewrite does not remove previously searchable results. If an item no longer has a supported normalized note, indexing deletes any existing docs for that item instead of leaving stale search results.
+The index mapping records the embedding provider, a fingerprint of the endpoint, the model, and the vector dimension. Changing any of these settings requires rebuilding the full index with `./kb index --recreate` or indexing into a new `KB_ES_INDEX` with `./kb index`. The same migration applies to existing indices created before this metadata was recorded. `--recreate` deletes the existing index before rebuilding. Until the index matches the current settings, retrieval uses BM25 and reranking and reports `retrieval_plan.vector_status = rebuild_required`. Vector search scores only documents marked with the current embedding space. Read credentials also need `view_index_metadata` for vector search. Credentials that can search but receive a 403 for index metadata continue with BM25 and report `metadata_unavailable`. Rotating the embedding API key by itself does not require a rebuild.
 
-`kb index --batch` uses the OpenAI-compatible Batch File API for embedding requests. Each run first collects completed embedding batches and writes ES documents, then submits a new `/v1/embeddings` batch for stale or missing topic-card docs and exits without polling. `kb index --collect-only` only collects completed embedding batches and does not submit new requests.
+Normal indexing writes the current topic cards before deleting stale cards for that item. When Elasticsearch is available and an item no longer has a supported normalized note, indexing removes its existing cards.
+
+`./kb index --batch` uses the OpenAI-compatible Batch File API. It collects compatible completed batches before submitting new requests for stale or missing cards. `./kb index --collect-only` collects compatible batches without submitting requests. `./kb index --batch --recreate` rebuilds the index and submits fresh requests.
+
+Each batch is tied to its embedding settings and its Elasticsearch endpoint, index name, and index UUID. An incompatible batch stays in `data/tool_cache/index_batches/pending` and does not block submissions for the current target. Restoring the original settings and index allows collection to resume for items that are still current. Local invalidation and index deletion skip the affected items. If the original index was replaced outside `kb`, archive its obsolete manifests and submit again for the new index. Legacy manifests without a verifiable destination are archived in `completed` without contacting the provider or applying the results. Resubmit the affected items to apply fresh embeddings.
 
 Deleting a note or item records a cleanup request for its Elasticsearch target in SQLite. Local deletion can finish while Elasticsearch is offline. Search excludes deleted items, and a later index run retries the cleanup. Use `./kb index-delete <item_id>` to retry it explicitly, including after deleting the local item.

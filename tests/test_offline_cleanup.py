@@ -17,10 +17,12 @@ if str(SRC) not in sys.path:
 
 from personal_kb.app import KnowledgeBaseApp
 from personal_kb.ingest_common import register_file_asset
+from personal_kb.retrieval.embedding_identity import EmbeddingSpace, endpoint_identity
 from personal_kb.storage import item_paths, write_json
 
 NOW = "2026-06-01T00:00:00+00:00"
 INDEX_CLIENT = "personal_kb.retrieval.indexing.ElasticsearchClient"
+INDEX_UUID = "offline-test-index-uuid"
 
 
 class OfflineCleanupTests(unittest.TestCase):
@@ -170,7 +172,10 @@ class OfflineCleanupTests(unittest.TestCase):
         self.assertEqual(first, 1)
 
     def _pending_batch(self, *item_ids: str) -> None:
-        items = [{"item_id": item_id, "note_updated_at": NOW} for item_id in item_ids]
+        items = [
+            {"item_id": item_id, "note_updated_at": NOW, "index_generation": 0}
+            for item_id in item_ids
+        ]
         documents = [
             {
                 "item_id": item_id,
@@ -183,10 +188,14 @@ class OfflineCleanupTests(unittest.TestCase):
         write_json(
             self.app.paths.tool_cache_dir / "index_batches" / "pending" / "batch_existing.json",
             {
-                "schema_version": 1,
+                "schema_version": 2,
                 "batch_id": "batch_existing",
-                "model": self.app.settings.embedding_model,
-                "embedding_dimension": self.app.settings.embedding_dimension,
+                "embedding_space": EmbeddingSpace.from_settings(self.app.settings).metadata(),
+                "es_target": {
+                    "endpoint_id": endpoint_identity(self.app.settings.es_url),
+                    "index": self.app.settings.es_index,
+                    "index_uuid": INDEX_UUID,
+                },
                 "items": items,
                 "documents": documents,
             },
@@ -221,6 +230,7 @@ class OfflineCleanupTests(unittest.TestCase):
         self._pending_batch("item_removed", "item_current")
         with patch(INDEX_CLIENT) as client:
             client.return_value.delete_items.return_value = {"deleted": 1}
+            client.return_value.get_current_index_uuid.return_value = INDEX_UUID
             self.app.index_delete("item_removed")
             collected = self._collect_batch("item_removed", "item_current")
         written = [call.args[0].item_id for call in client.return_value.index_document.call_args_list]
@@ -234,7 +244,9 @@ class OfflineCleanupTests(unittest.TestCase):
         self._pending_batch("item_removed")
         with patch(INDEX_CLIENT) as client:
             self.app.index_delete(delete_all=True)
-            self._collect_batch("item_removed")
+            collected = self._collect_batch("item_removed")
+        self.assertEqual(collected[0]["reason"], "index_invalidated")
+        client.return_value.get_current_index_uuid.assert_not_called()
         client.return_value.delete_index.assert_called_once_with(ignore_missing=True)
         client.return_value.ensure_index.assert_not_called()
         client.return_value.index_document.assert_not_called()

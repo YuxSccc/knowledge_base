@@ -10,6 +10,7 @@ import httpx
 
 from ..config import Settings
 from .documents import ElasticsearchTopicCardDocument
+from .embedding_identity import EMBEDDING_SPACE_FIELD, EmbeddingSpace
 
 logger = logging.getLogger(__name__)
 
@@ -17,6 +18,7 @@ logger = logging.getLogger(__name__)
 class DashScopeEmbeddingClient:
     def __init__(self, *, settings: Settings) -> None:
         self.settings = settings
+        self.embedding_space = EmbeddingSpace.from_settings(settings)
         self.last_usage: dict[str, int] = {}
         self.last_usage_events: list[dict[str, Any]] = []
 
@@ -64,6 +66,8 @@ class DashScopeEmbeddingClient:
         self.last_usage = _sum_usages([event["usage"] for event in self.last_usage_events])
         if len(vectors) != len(texts):
             raise RuntimeError(f"embedding response count mismatch: expected={len(texts)} actual={len(vectors)}")
+        if any(not self.embedding_space.matches_vector(vector) for vector in vectors):
+            raise RuntimeError(f"embedding response dimension mismatch: expected={self.embedding_space.dimension}")
         return vectors
 
     def embed_query(self, query: str) -> list[float]:
@@ -212,6 +216,7 @@ class ElasticsearchClient:
         self.settings = settings
         self.base_url = settings.es_url.rstrip("/")
         self.index = settings.es_index
+        self.embedding_space = EmbeddingSpace.from_settings(settings)
         self.timeout = settings.es_timeout_seconds
         self.headers = {"Content-Type": "application/json"}
         if settings.es_api_key:
@@ -245,21 +250,45 @@ class ElasticsearchClient:
             "error_text": response.text[:500],
         }
 
-    def ensure_index(self) -> None:
+    def _read_index(self) -> dict[str, Any] | None:
         response = httpx.get(f"{self.base_url}/{self.index}", headers=self.headers, auth=self.auth, timeout=self.timeout)
-        if response.status_code == 200:
-            payload = response.json()
-            properties = ((payload.get(self.index) or {}).get("mappings") or {}).get("properties") or {}
-            embedding = properties.get("embedding") or {}
-            if embedding.get("type") != "dense_vector" or int(embedding.get("dims") or 0) != int(self.settings.embedding_dimension):
-                raise RuntimeError(
-                    "Elasticsearch index mapping is missing the current embedding field; "
-                    "run `./kb index --recreate` to rebuild the index"
-                )
-            return
-        if response.status_code != 404:
-            response.raise_for_status()
-        self.create_index()
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        return response.json().get(self.index) or {}
+
+    def _matches_embedding_space(self, index: dict[str, Any]) -> bool:
+        mappings = index.get("mappings") or {}
+        properties = mappings.get("properties") or {}
+        embedding = properties.get("embedding") or {}
+        space_id = properties.get(EMBEDDING_SPACE_FIELD) or {}
+        return (
+            embedding.get("type") == "dense_vector"
+            and embedding.get("dims") == self.embedding_space.dimension
+            and space_id.get("type") == "keyword"
+            and (mappings.get("_meta") or {}).get("embedding_space") == self.embedding_space.metadata()
+        )
+
+    def has_current_embedding_space(self) -> bool:
+        index = self._read_index()
+        return index is not None and self._matches_embedding_space(index)
+
+    def get_current_index_uuid(self) -> str | None:
+        index = self._read_index()
+        if index is None or not self._matches_embedding_space(index):
+            return None
+        uuid = ((index.get("settings") or {}).get("index") or {}).get("uuid")
+        return uuid if isinstance(uuid, str) and uuid else None
+
+    def ensure_index(self) -> None:
+        index = self._read_index()
+        if index is None:
+            self.create_index()
+        elif not self._matches_embedding_space(index):
+            raise RuntimeError(
+                "Elasticsearch index has a different or unknown embedding space; "
+                "run `./kb index --recreate` to rebuild the index or configure a new KB_ES_INDEX"
+            )
 
     def recreate_index(self) -> None:
         self.delete_index(ignore_missing=True)
@@ -272,7 +301,8 @@ class ElasticsearchClient:
             auth=self.auth,
             json=_index_body(
                 text_analyzer=self.settings.es_text_analyzer,
-                embedding_dimension=self.settings.embedding_dimension,
+                embedding_dimension=self.embedding_space.dimension,
+                embedding_space=self.embedding_space,
             ),
             timeout=self.timeout,
         )
@@ -303,6 +333,7 @@ class ElasticsearchClient:
             auth=self.auth,
             json={
                 "size": 1000,
+                "fields": ["embedding"],
                 "query": {"term": {"item_id": item_id}},
                 "sort": [{"card_index": {"order": "asc"}}],
             },
@@ -362,7 +393,12 @@ class ElasticsearchClient:
         return response.json()
 
 
-def _index_body(*, text_analyzer: str = "smartcn", embedding_dimension: int = 1024) -> dict[str, Any]:
+def _index_body(
+    *,
+    text_analyzer: str = "smartcn",
+    embedding_dimension: int = 1024,
+    embedding_space: EmbeddingSpace | None = None,
+) -> dict[str, Any]:
     keyword_fields = [
         "item_id",
         "creator",
@@ -414,13 +450,14 @@ def _index_body(*, text_analyzer: str = "smartcn", embedding_dimension: int = 10
             },
         }
     )
+    mappings: dict[str, Any] = {"dynamic": "strict", "properties": properties}
+    if embedding_space is not None:
+        properties[EMBEDDING_SPACE_FIELD] = {"type": "keyword"}
+        mappings["_meta"] = {"embedding_space": embedding_space.metadata()}
     return {
         "settings": {
             "number_of_shards": 1,
             "number_of_replicas": 0,
         },
-        "mappings": {
-            "dynamic": "strict",
-            "properties": properties,
-        },
+        "mappings": mappings,
     }
