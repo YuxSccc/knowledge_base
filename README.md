@@ -4,7 +4,7 @@
 
 个人投研知识库工具。当前项目仍在开发中，不保留旧命令兼容。
 
-当前版本：`0.1.6`。版本变更见 [CHANGELOG.md](CHANGELOG.md)。
+当前版本：`0.1.7`。版本变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 正式链路：
 
@@ -242,7 +242,7 @@ Web Console 的 Add 页面支持保存预设。适合 B站空间页、知识星�
 
 适用场景：
 
-- 清理旧 extracted 后重新 ASR
+- 重新生成 ASR 或文档抽取结果
 - 为视频预生成 `extracted/visual/` 的场景帧和 OCR 缓存
 - 为 PDF 预生成 `extracted/pdf_images/` 的图片候选缓存
 - 在进入 V3 normalize 前批量刷新本地抽取产物
@@ -266,7 +266,7 @@ Web Console 的 Add 页面支持保存预设。适合 B站空间页、知识星�
 
 说明：
 
-- `--force` 会删除旧 `extracted/`，并清理对应 normalized note 和 ES topic-card docs，避免后续 normalize 或 search 继续使用旧内容。
+- `--force` 会重新生成抽取产物。普通抽取会在原件或缓存变化时更新。新抽取成功后才替换本地抽取产物并作废对应的 normalized note。ES 不可用时，旧卡片会从检索中排除，待清理任务保留在本地。
 - `--no-visual` 只重建文本/ASR，不生成视频帧和 OCR artifact。
 - 视频会重跑 ASR；有 `raw_video` 的视频会额外做本地抽帧和 OCR。
 - Bilibili 新导入默认保存 `raw_video`；历史条目如果只有 `raw_audio`，可用 `python scripts/backfill_bilibili_raw_video.py` 补齐视频原件。该脚本不会删除音频或 transcript。
@@ -455,6 +455,8 @@ docker restart personal-kb-es
 ./kb index-delete item_44f156d20fefb8ba
 ./kb index-delete --all
 ```
+
+成功删除索引文档后，删除前提交的 embedding batch 不会将这些文档写回 ES。需要再次索引时可以重新运行 `index`。
 
 Elasticsearch 正式检索只索引 Normalize V2/V3 `topic_cards`，不包含 transcript 或 source_text fallback。新 normalize 只产 V3，V2 仅作为迁移期可读可索引格式。
 
@@ -655,7 +657,7 @@ http://127.0.0.1:5173
 ./kb delete-note item_44f156d20fefb8ba
 ```
 
-`delete-note` 会先按 `item_id` 删除 ES 中对应 topic card docs，再删除本地 normalized note。
+`delete-note` 会移除本地 normalized note，并清理对应的 ES topic cards。
 
 删除整个 item：
 
@@ -663,7 +665,7 @@ http://127.0.0.1:5173
 ./kb delete-item item_44f156d20fefb8ba
 ```
 
-`delete-item` 会先按 `item_id` 删除 ES 中对应 topic card docs，再删除本地 item 记录和文件。
+`delete-item` 会移除本地 item 记录和文件，并清理对应的 ES topic cards。ES 不可用时，本地删除照常完成，旧卡片会从检索中排除。恢复后可以运行 `./kb index-delete <item_id>` 重试清理，即使该条目已经删除。常规索引也会重试待清理任务。
 
 ## ASR 配置
 

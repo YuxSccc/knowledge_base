@@ -132,6 +132,7 @@ def register_file_asset(
     path: Path,
     metadata_json: dict[str, Any],
     asset_id_length: int = 16,
+    published_path: Path | None = None,
 ) -> None:
     mime_type = mimetypes.guess_type(path.name)[0]
     db.upsert_asset(
@@ -139,7 +140,7 @@ def register_file_asset(
             "asset_id": stable_id("asset", f"{item_id}:{asset_type}:{path.name}", length=asset_id_length),
             "item_id": item_id,
             "asset_type": asset_type,
-            "rel_path": rel_path(root, path),
+            "rel_path": rel_path(root, published_path or path),
             "sha256": sha256_file(path),
             "size_bytes": path.stat().st_size,
             "mime_type": mime_type,

@@ -186,6 +186,17 @@ class Database:
                 FOREIGN KEY (item_id) REFERENCES items(item_id) ON DELETE CASCADE
             );
 
+            CREATE TABLE IF NOT EXISTS item_index_cleanup (
+                target TEXT NOT NULL,
+                item_id TEXT NOT NULL,
+                generation INTEGER NOT NULL,
+                pending INTEGER NOT NULL,
+                PRIMARY KEY (target, item_id)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_item_index_cleanup_item
+                ON item_index_cleanup(item_id);
+
             CREATE TABLE IF NOT EXISTS sync_states (
                 source_type TEXT NOT NULL,
                 source_key TEXT NOT NULL,
@@ -635,6 +646,61 @@ class Database:
         )
         self.conn.commit()
 
+    def snapshot_extraction(self, item_id: str, extracted_rel_path: str) -> dict[str, Any]:
+        item = self.conn.execute(
+            "SELECT status, updated_at FROM items WHERE item_id = ?", (item_id,)
+        ).fetchone()
+        assets = self.conn.execute(
+            "SELECT * FROM assets WHERE item_id = ? AND rel_path GLOB ?", (item_id, f"{extracted_rel_path}/*")
+        ).fetchall()
+        segments = self.conn.execute(
+            "SELECT * FROM transcript_segments WHERE item_id = ?", (item_id,)
+        ).fetchall()
+        return {
+            "item": dict(item) if item is not None else None,
+            "assets": [dict(asset) for asset in assets],
+            "segments": [dict(segment) for segment in segments],
+        }
+
+    def restore_extraction(self, item_id: str, extracted_rel_path: str, snapshot: dict[str, Any]) -> None:
+        with self.conn:
+            item = snapshot["item"]
+            if item is not None:
+                self.conn.execute(
+                    "UPDATE items SET status = ?, updated_at = ? WHERE item_id = ?",
+                    (item["status"], item["updated_at"], item_id),
+                )
+            self.conn.execute(
+                "DELETE FROM assets WHERE item_id = ? AND rel_path GLOB ?", (item_id, f"{extracted_rel_path}/*")
+            )
+            self.conn.executemany(
+                """
+                INSERT INTO assets (
+                    asset_id, item_id, asset_type, rel_path, sha256, size_bytes, mime_type, metadata_json, created_at
+                ) VALUES (
+                    :asset_id, :item_id, :asset_type, :rel_path, :sha256, :size_bytes, :mime_type, :metadata_json, :created_at
+                )
+                """,
+                snapshot["assets"],
+            )
+            self.conn.execute("DELETE FROM transcript_segments WHERE item_id = ?", (item_id,))
+            self.conn.executemany(
+                """
+                INSERT INTO transcript_segments (
+                    segment_id, item_id, segment_index, start_ms, end_ms, text,
+                    avg_logprob, no_speech_prob, compression_ratio, language
+                ) VALUES (
+                    :segment_id, :item_id, :segment_index, :start_ms, :end_ms, :text,
+                    :avg_logprob, :no_speech_prob, :compression_ratio, :language
+                )
+                """,
+                snapshot["segments"],
+            )
+
+    def delete_assets(self, asset_ids: Iterable[str]) -> None:
+        with self.conn:
+            self.conn.executemany("DELETE FROM assets WHERE asset_id = ?", ((asset_id,) for asset_id in asset_ids))
+
     def load_transcript_segments(self, item_id: str) -> list[dict[str, Any]]:
         rows = self.conn.execute(
             """
@@ -759,6 +825,83 @@ class Database:
     def clear_item_index_statuses(self) -> None:
         self.conn.execute("DELETE FROM item_index_status")
         self.conn.commit()
+
+    def remember_index_target(self, target: str, item_id: str) -> None:
+        with self.conn:
+            self.conn.execute(
+                "INSERT OR IGNORE INTO item_index_cleanup (target, item_id, generation, pending) VALUES (?, ?, 0, 0)",
+                (target, item_id),
+            )
+
+    def index_targets_for_item(self, item_id: str) -> set[str]:
+        rows = self.conn.execute("SELECT target FROM item_index_cleanup WHERE item_id = ?", (item_id,))
+        return {str(row["target"]) for row in rows}
+
+    def queue_index_cleanup(
+        self, target: str, item_ids: Iterable[str], *, include_known_targets: bool = False
+    ) -> None:
+        ids = set(item_ids)
+        with self.conn:
+            self.conn.executemany(
+                """
+                INSERT INTO item_index_cleanup (target, item_id, generation, pending)
+                VALUES (?, ?, 1, 1)
+                ON CONFLICT(target, item_id) DO UPDATE SET
+                    generation = generation + 1,
+                    pending = 1
+                WHERE pending = 0
+                """,
+                ((target, item_id) for item_id in ids),
+            )
+            if include_known_targets:
+                self.conn.executemany(
+                    """
+                    UPDATE item_index_cleanup
+                    SET generation = generation + 1, pending = 1
+                    WHERE item_id = ? AND pending = 0
+                    """,
+                    ((item_id,) for item_id in ids),
+                )
+            self.conn.executemany("DELETE FROM item_index_status WHERE item_id = ?", ((item_id,) for item_id in ids))
+
+    def get_index_generation(self, target: str, item_id: str) -> int:
+        row = self.conn.execute(
+            "SELECT generation FROM item_index_cleanup WHERE target = ? AND item_id = ?", (target, item_id)
+        ).fetchone()
+        return int(row["generation"]) if row is not None else 0
+
+    def pending_index_cleanup(self, target: str) -> list[str]:
+        rows = self.conn.execute(
+            "SELECT item_id FROM item_index_cleanup WHERE target = ? AND pending = 1 ORDER BY item_id",
+            (target,),
+        ).fetchall()
+        return [str(row["item_id"]) for row in rows]
+
+    def complete_index_cleanup(self, target: str, item_ids: Iterable[str]) -> None:
+        with self.conn:
+            self.conn.executemany(
+                "UPDATE item_index_cleanup SET pending = 0 WHERE target = ? AND item_id = ?",
+                ((target, item_id) for item_id in item_ids),
+            )
+
+    def searchable_item_ids(self, target: str, item_ids: Iterable[str]) -> set[str]:
+        ids = list(set(item_ids))
+        if not ids:
+            return set()
+        placeholders = ", ".join("?" for _ in ids)
+        rows = self.conn.execute(
+            f"""
+            SELECT normalized_notes.item_id
+            FROM normalized_notes
+            LEFT JOIN item_index_cleanup
+                ON item_index_cleanup.item_id = normalized_notes.item_id AND item_index_cleanup.target = ?
+            WHERE normalized_notes.item_id IN ({placeholders})
+              AND normalized_notes.status = 'succeeded'
+              AND COALESCE(item_index_cleanup.pending, 0) = 0
+            """,
+            [target, *ids],
+        ).fetchall()
+        return {str(row["item_id"]) for row in rows}
 
     def upsert_normalize_stage_run(self, row: dict[str, Any]) -> None:
         self.conn.execute(

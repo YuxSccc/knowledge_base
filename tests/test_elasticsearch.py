@@ -665,6 +665,7 @@ class ElasticsearchTests(unittest.TestCase):
             paths.ensure()
             db = Database(paths.meta_db)
             try:
+                _seed(db, paths)
                 settings = _settings(root)
                 artifact = SimpleNamespace(
                     validated_schema={
@@ -971,6 +972,7 @@ class ElasticsearchTests(unittest.TestCase):
             paths.ensure()
             db = Database(paths.meta_db)
             try:
+                _seed(db, paths)
                 settings = _settings(root)
                 artifact = SimpleNamespace(
                     validated_schema={

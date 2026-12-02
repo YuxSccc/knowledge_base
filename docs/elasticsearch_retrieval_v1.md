@@ -211,4 +211,4 @@ This design deliberately keeps answer synthesis downstream of retrieval quality.
 
 `kb index --batch` uses the OpenAI-compatible Batch File API for embedding requests. Each run first collects completed embedding batches and writes ES documents, then submits a new `/v1/embeddings` batch for stale or missing topic-card docs and exits without polling. `kb index --collect-only` only collects completed embedding batches and does not submit new requests.
 
-Deletion commands remove ES docs by `item_id` before local note or item deletion. ES connection errors are surfaced instead of falling back to hidden local search.
+Deleting a note or item records a cleanup request for its Elasticsearch target in SQLite. Local deletion can finish while Elasticsearch is offline. Search excludes deleted items, and a later index run retries the cleanup. Use `./kb index-delete <item_id>` to retry it explicitly, including after deleting the local item.

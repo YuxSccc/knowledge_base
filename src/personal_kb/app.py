@@ -324,8 +324,10 @@ class KnowledgeBaseApp:
         _validate_delete_scope(target, delete_all)
         items = self._resolve_items(target)
         item_ids = [str(item["item_id"]) for item in items]
-        note_result = self.normalizer.delete_notes(item_ids)
-        es_cleanup = self._delete_index_best_effort(items) if item_ids else None
+        with self.es_index_service.index_lock():
+            self.es_index_service.queue_local_index_cleanup(item_ids)
+            note_result = self.normalizer.delete_notes(item_ids)
+        es_cleanup = self.es_index_service.delete_items_best_effort(items) if item_ids else None
         return {"notes": note_result, "es_cleanup": es_cleanup}
 
     def delete_item(self, target: str | None = None, *, delete_all: bool = False) -> dict[str, Any]:
@@ -338,15 +340,17 @@ class KnowledgeBaseApp:
                 deleted = self.zsxq.delete_sync_state(target)
                 return {"status": "deleted", "item_ids": [], "count": 0, "sync_cleanup": {"deleted": deleted}}
             return {"status": "deleted", "item_ids": [], "count": 0}
-        es_cleanup = self._delete_index_best_effort(items)
-        note_result = self.normalizer.delete_notes(item_ids)
-        removed_dirs: list[str] = []
-        for item_id in item_ids:
-            item_dir = item_paths(self.paths, item_id).item_dir
-            if item_dir.exists():
-                shutil.rmtree(item_dir, ignore_errors=True)
-                removed_dirs.append(str(item_dir))
-        deleted_count = self.db.delete_items(item_ids)
+        with self.es_index_service.index_lock():
+            self.es_index_service.queue_local_index_cleanup(item_ids)
+            note_result = self.normalizer.delete_notes(item_ids)
+            removed_dirs: list[str] = []
+            for item_id in item_ids:
+                item_dir = item_paths(self.paths, item_id).item_dir
+                if item_dir.exists():
+                    shutil.rmtree(item_dir, ignore_errors=True)
+                    removed_dirs.append(str(item_dir))
+            deleted_count = self.db.delete_items(item_ids)
+        es_cleanup = self.es_index_service.delete_items_best_effort(items)
         if target is not None and is_zsxq_group_url(target):
             sync_cleanup = {"deleted": self.zsxq.delete_sync_state(target)}
         return {
@@ -358,17 +362,6 @@ class KnowledgeBaseApp:
             "es_cleanup": es_cleanup,
             "sync_cleanup": sync_cleanup,
         }
-
-    def _delete_index_best_effort(self, items: list[dict[str, Any]]) -> dict[str, Any]:
-        try:
-            return self.es_index_service.delete_items(items, delete_all=False)
-        except Exception as exc:
-            item_ids = [str(item["item_id"]) for item in items]
-            return {
-                "status": "failed",
-                "item_ids": item_ids,
-                "error_text": str(exc),
-            }
 
     def classify_series(self, target: str | None = None) -> list[dict[str, Any]]:
         items = self._resolve_items(target)
@@ -389,7 +382,7 @@ class KnowledgeBaseApp:
         if collect_only:
             return self.es_index_service.index_items_batch([], collect_only=True)
         items = self._resolve_items(target)
-        if not items:
+        if not items and (target is not None or not self.es_index_service.pending_index_cleanup()):
             return []
         if use_batch:
             return self.es_index_service.index_items_batch(items, recreate=recreate)
@@ -430,6 +423,11 @@ class KnowledgeBaseApp:
         if delete_all:
             return self.es_index_service.delete_items(delete_all=True)
         items = self._resolve_items(target)
+        # Older releases could delete the local row before recording ES cleanup.
+        if not items and target is not None and target.startswith("item_"):
+            known_targets = self.db.index_targets_for_item(target)
+            if not known_targets or self.es_index_service.cleanup_target in known_targets:
+                items = [{"item_id": target}]
         return self.es_index_service.delete_items(items, delete_all=False)
 
     def retrieve(self, query: str, *, limit: int | None = None) -> dict[str, Any]:

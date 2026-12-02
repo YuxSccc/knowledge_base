@@ -40,6 +40,8 @@ class MediaItemPipeline:
         asset_type: str,
         path: Path,
         metadata_json: dict[str, Any],
+        *,
+        published_path: Path | None = None,
     ) -> None:
         register_file_asset(
             self.db,
@@ -48,6 +50,7 @@ class MediaItemPipeline:
             asset_type=asset_type,
             path=path,
             metadata_json=metadata_json,
+            published_path=published_path,
         )
         logger.info("registered asset item_id=%s asset_type=%s path=%s", item_id, asset_type, path)
 
@@ -107,21 +110,24 @@ class MediaItemPipeline:
             self.db.finish_run(run_id, "failed", utc_now_iso(), str(exc))
             raise
 
-    def ensure_transcript(self, item: dict[str, Any], media_path: Path, *, log_label: str) -> None:
-        extracted_paths = item_paths(self.paths, item["item_id"])
-        transcript_json_path = extracted_paths.extracted_dir / "transcript.json"
+    def ensure_transcript(
+        self, item: dict[str, Any], media_path: Path, *, log_label: str, extracted_dir: Path | None = None
+    ) -> None:
+        extracted_dir = extracted_dir or item_paths(self.paths, item["item_id"]).extracted_dir
+        transcript_json_path = extracted_dir / "transcript.json"
         if transcript_json_path.exists():
             logger.info("reusing existing transcript json for item_id=%s", item["item_id"])
             self.ensure_rendered_transcript_files(item, transcript_json_path)
             self.db.set_item_status(item["item_id"], "transcribed", utc_now_iso())
             return
-        self._transcribe_item(item, media_path, log_label=log_label)
+        self._transcribe_item(item, media_path, log_label=log_label, transcript_json_path=transcript_json_path)
 
     def ensure_rendered_transcript_files(self, item: dict[str, Any], transcript_json_path: Path) -> None:
-        extracted_paths = item_paths(self.paths, item["item_id"])
-        transcript_md_path = extracted_paths.extracted_dir / "transcript.md"
-        transcript_sparse_md_path = extracted_paths.extracted_dir / "transcript_sparse.md"
-        transcript_txt_path = extracted_paths.extracted_dir / "transcript.txt"
+        extracted_dir = transcript_json_path.parent
+        published_dir = item_paths(self.paths, item["item_id"]).extracted_dir
+        transcript_md_path = extracted_dir / "transcript.md"
+        transcript_sparse_md_path = extracted_dir / "transcript_sparse.md"
+        transcript_txt_path = extracted_dir / "transcript.txt"
         creator_name = item.get("creator_name")
         transcript = json.loads(transcript_json_path.read_text(encoding="utf-8"))
         if not transcript_md_path.exists():
@@ -138,7 +144,10 @@ class MediaItemPipeline:
         if not transcript_txt_path.exists():
             transcript_txt = self.transcriber.render_plain_text(item, creator_name, transcript)
             transcript_txt_path.write_text(transcript_txt, encoding="utf-8")
-        self.register_asset(item["item_id"], "transcript_md", transcript_md_path, {"kind": "transcript_md"})
+        self.register_asset(
+            item["item_id"], "transcript_md", transcript_md_path, {"kind": "transcript_md"},
+            published_path=published_dir / transcript_md_path.name,
+        )
         self.register_asset(
             item["item_id"],
             "transcript_sparse_md",
@@ -147,10 +156,16 @@ class MediaItemPipeline:
                 "kind": "transcript_sparse_md",
                 "timestamp_interval_seconds": self.settings.sparse_timestamp_seconds,
             },
+            published_path=published_dir / transcript_sparse_md_path.name,
         )
-        self.register_asset(item["item_id"], "transcript_txt", transcript_txt_path, {"kind": "transcript_txt"})
+        self.register_asset(
+            item["item_id"], "transcript_txt", transcript_txt_path, {"kind": "transcript_txt"},
+            published_path=published_dir / transcript_txt_path.name,
+        )
 
-    def _transcribe_item(self, item: dict[str, Any], media_path: Path, *, log_label: str) -> None:
+    def _transcribe_item(
+        self, item: dict[str, Any], media_path: Path, *, log_label: str, transcript_json_path: Path
+    ) -> None:
         logger.info("transcribing %s item_id=%s title=%s", log_label, item["item_id"], item["title"])
         run_id = stable_id("run", f"{item['item_id']}:transcribe:{utc_now_iso()}")
         self.db.create_run(
@@ -192,7 +207,6 @@ class MediaItemPipeline:
                     cwd=self.root,
                 )
                 transcript = self.transcriber.transcribe(prepared_audio)
-            transcript_json_path = item_paths(self.paths, item["item_id"]).extracted_dir / "transcript.json"
             write_json(transcript_json_path, transcript)
             self.ensure_rendered_transcript_files(item, transcript_json_path)
             segment_rows = []
@@ -212,7 +226,10 @@ class MediaItemPipeline:
                     }
                 )
             self.db.replace_transcript_segments(item["item_id"], segment_rows)
-            self.register_asset(item["item_id"], "transcript_json", transcript_json_path, {"kind": "transcript_json"})
+            self.register_asset(
+                item["item_id"], "transcript_json", transcript_json_path, {"kind": "transcript_json"},
+                published_path=item_paths(self.paths, item["item_id"]).extracted_dir / transcript_json_path.name,
+            )
             self.db.set_item_status(item["item_id"], "transcribed", utc_now_iso())
             self.db.finish_run(run_id, "succeeded", utc_now_iso())
             logger.info("transcribed %s item_id=%s segments=%s", log_label, item["item_id"], len(segment_rows))

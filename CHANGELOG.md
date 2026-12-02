@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.7 - 2026-12-03
+
+- Keep published extracts and notes during replacements, recover interrupted extraction on retry, and persist Elasticsearch cleanup per target when local notes or items are deleted or replaced. Search filters stale cards and delayed embedding results cannot reinstate invalidated items.
+- Opening the database adds a cleanup table. Normal indexing retries queued deletions, and an explicit item ID also works after the local row is gone. Isolated Elasticsearch 8.15.3 verification covered offline deletion, search exclusion, and removal on retry.
+- Verification passed for 218 tests, the production web build, and the Python wheel and source distribution.
+- Roll back the code to `v0.1.6`. Finish any interrupted extraction and drain pending cleanup before reverting if possible. The previous version can read existing local rows but does not process the cleanup queue.
+
 ## 0.1.6 - 2026-12-03
 
 - Isolate pending batch collection failures and resume verified Stage1 chunks after sync or batch failures. Per-item process locks keep concurrent Web and CLI callers from submitting the same active work.

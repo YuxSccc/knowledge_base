@@ -31,7 +31,9 @@ class PdfImageExtractionService:
         self.paths = paths
         self.db = db
 
-    def ensure_pdf_images(self, item: dict[str, Any], raw_pdf_path: Path, *, force: bool = False) -> dict[str, Any]:
+    def ensure_pdf_images(
+        self, item: dict[str, Any], raw_pdf_path: Path, *, force: bool = False, extracted_dir: Path | None = None
+    ) -> dict[str, Any]:
         item_id = str(item["item_id"])
         raw_pdf_path = raw_pdf_path.expanduser().resolve()
         if raw_pdf_path.suffix.lower() != ".pdf":
@@ -40,25 +42,30 @@ class PdfImageExtractionService:
             return {"status": "missing_pdf", "item_id": item_id}
 
         source_hash = sha256_file(raw_pdf_path)
-        output_dir = item_paths(self.paths, item_id).extracted_dir / "pdf_images"
+        published_dir = item_paths(self.paths, item_id).extracted_dir
+        output_dir = (extracted_dir or published_dir) / "pdf_images"
         manifest_path = output_dir / "manifest.json"
+        published_manifest_path = published_dir / "pdf_images" / manifest_path.name
         if not force and self._is_cache_current(manifest_path, source_hash):
             manifest = self._read_manifest(manifest_path)
             return {
                 "status": "ready",
                 "cached": True,
-                "manifest_path": str(manifest_path),
+                "manifest_path": str(published_manifest_path),
                 "selected_count": len(manifest.get("images") or []),
                 "discovered_count": manifest.get("discovered_count", 0),
                 "cap": manifest.get("cap", 0),
             }
 
-        if force and output_dir.exists():
+        if (force or extracted_dir is not None) and output_dir.exists():
             shutil.rmtree(output_dir)
         images_dir = output_dir / "images"
         images_dir.mkdir(parents=True, exist_ok=True)
 
         manifest = self._extract_images(item_id=item_id, raw_pdf_path=raw_pdf_path, source_hash=source_hash, images_dir=images_dir)
+        if extracted_dir is not None:
+            for image in manifest["images"]:
+                image["path"] = rel_path(self.root, published_manifest_path.parent / "images" / Path(image["path"]).name)
         write_json(manifest_path, manifest)
         register_file_asset(
             self.db,
@@ -67,11 +74,12 @@ class PdfImageExtractionService:
             asset_type="pdf_images_manifest",
             path=manifest_path,
             metadata_json={"kind": "pdf_images_manifest"},
+            published_path=published_manifest_path,
         )
         return {
             "status": "ready",
             "cached": False,
-            "manifest_path": str(manifest_path),
+            "manifest_path": str(published_manifest_path),
             "selected_count": len(manifest.get("images") or []),
             "discovered_count": manifest.get("discovered_count", 0),
             "cap": manifest.get("cap", 0),

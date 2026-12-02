@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Iterable
 from typing import Any
+
+from filelock import FileLock
 
 from ..config import AppPaths, Settings
 from ..db import Database
@@ -10,6 +13,7 @@ from ..storage import stable_id, write_json
 from ..utils import utc_now_iso
 from .clients import DashScopeEmbeddingClient, ElasticsearchClient, _normalize_embedding_usage, _sum_usages
 from .documents import ElasticsearchDocumentBuilder, ElasticsearchTopicCardDocument
+from .utils import index_cleanup_target
 
 logger = logging.getLogger(__name__)
 
@@ -24,8 +28,19 @@ class ElasticsearchIndexService:
         self.paths = paths
         self.settings = settings
         self.db = db
+        self.cleanup_target = index_cleanup_target(settings)
         self.builder = ElasticsearchDocumentBuilder(db=db)
         self.embedding_client = DashScopeEmbeddingClient(settings=settings)
+
+    def index_lock(self) -> FileLock:
+        """Serialize Elasticsearch writes and local invalidation across web and CLI processes."""
+        return FileLock(self.paths.tool_cache_dir / ".index.lock")
+
+    def queue_local_index_cleanup(self, item_ids: Iterable[str]) -> None:
+        self.db.queue_index_cleanup(self.cleanup_target, item_ids, include_known_targets=True)
+
+    def pending_index_cleanup(self) -> list[str]:
+        return self.db.pending_index_cleanup(self.cleanup_target)
 
     def check_connection(self) -> dict[str, Any]:
         return ElasticsearchClient(settings=self.settings).check_connection()
@@ -36,11 +51,12 @@ class ElasticsearchIndexService:
         *,
         recreate: bool = False,
     ) -> list[dict[str, Any]]:
+        with self.index_lock():
+            return self._index_items(items, recreate=recreate)
+
+    def _index_items(self, items: list[dict[str, Any]], *, recreate: bool) -> list[dict[str, Any]]:
         client = ElasticsearchClient(settings=self.settings)
-        if recreate:
-            client.recreate_index()
-        else:
-            client.ensure_index()
+        cleaned_item_ids = self._prepare_index(client, recreate=recreate)
         results: list[dict[str, Any]] = []
         for item in items:
             item_id = str(item["item_id"])
@@ -48,7 +64,7 @@ class ElasticsearchIndexService:
             try:
                 documents = self.builder.build(item)
                 if not documents:
-                    delete_result = client.delete_items([item_id])
+                    delete_result = {"deleted": 0} if item_id in cleaned_item_ids else client.delete_items([item_id])
                     self.db.delete_item_index_status(item_id)
                     results.append(
                         {
@@ -91,6 +107,7 @@ class ElasticsearchIndexService:
                             embedding_text=document.embedding_text,
                         )
                     )
+                self.db.remember_index_target(self.cleanup_target, item_id)
                 indexed = 0
                 for document in embedded_documents:
                     client.index_document(document)
@@ -132,15 +149,18 @@ class ElasticsearchIndexService:
         recreate: bool = False,
         collect_only: bool = False,
     ) -> list[dict[str, Any]]:
-        results = self.collect_batch_updates()
+        results = self.collect_batch_updates() if not recreate else []
         if collect_only:
             return results
+        with self.index_lock():
+            results.extend(self._index_items_batch(items, recreate=recreate))
+        return results
+
+    def _index_items_batch(self, items: list[dict[str, Any]], *, recreate: bool) -> list[dict[str, Any]]:
         client = ElasticsearchClient(settings=self.settings)
-        if recreate:
-            client.recreate_index()
-        else:
-            client.ensure_index()
+        cleaned_item_ids = self._prepare_index(client, recreate=recreate)
         pending_item_ids = self._pending_batch_item_ids()
+        results: list[dict[str, Any]] = []
         request_rows: list[dict[str, Any]] = []
         manifest_documents: list[dict[str, Any]] = []
         manifest_items: dict[str, dict[str, Any]] = {}
@@ -160,7 +180,7 @@ class ElasticsearchIndexService:
             try:
                 documents = self.builder.build(item)
                 if not documents:
-                    delete_result = client.delete_items([item_id])
+                    delete_result = {"deleted": 0} if item_id in cleaned_item_ids else client.delete_items([item_id])
                     self.db.delete_item_index_status(item_id)
                     results.append(
                         {
@@ -189,6 +209,7 @@ class ElasticsearchIndexService:
                 manifest_items[item_id] = {
                     "item_id": item_id,
                     "note_updated_at": (note or {}).get("updated_at"),
+                    "index_generation": self.db.get_index_generation(self.cleanup_target, item_id),
                     "document_count": len(documents),
                     "existing_document_ids": sorted(existing_ids),
                 }
@@ -250,45 +271,57 @@ class ElasticsearchIndexService:
         results: list[dict[str, Any]] = []
         batch_client = self.embedding_client
         for manifest_path in self._pending_manifest_paths():
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            try:
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                continue
             batch_id = str(manifest.get("batch_id") or "")
             try:
+                if not any(self._is_current_batch_generation(item) for item in manifest.get("items") or []):
+                    results.extend(self._skipped_batch_item(str(item["item_id"])) for item in manifest.get("items") or [])
+                    with self.index_lock():
+                        if manifest_path.exists():
+                            self._move_manifest_completed(manifest_path)
+                    continue
                 batch = batch_client.get_batch(batch_id)
-                status = str(batch.get("status") or "").lower()
-                manifest["remote_status"] = status
-                manifest["last_checked_at"] = utc_now_iso()
-                manifest["batch"] = batch
-                self._write_manifest(manifest_path, manifest)
-                if status in PENDING_BATCH_STATUSES:
-                    results.append(
-                        {
-                            "status": "pending_batch",
-                            "stage": INDEX_BATCH_STAGE,
-                            "batch_id": batch_id,
-                            "remote_status": status,
-                            "items": len(manifest.get("items") or []),
-                            "documents": len(manifest.get("documents") or []),
-                        }
-                    )
-                    continue
-                if status in TERMINAL_FAILED_BATCH_STATUSES:
-                    results.extend(self._fail_embedding_batch(manifest=manifest, error_text=f"embedding batch {status}"))
+                with self.index_lock():
+                    if not manifest_path.exists():
+                        continue
+                    status = str(batch.get("status") or "").lower()
+                    manifest["remote_status"] = status
+                    manifest["last_checked_at"] = utc_now_iso()
+                    manifest["batch"] = batch
+                    self._write_manifest(manifest_path, manifest)
+                    if status in PENDING_BATCH_STATUSES:
+                        results.append(
+                            {
+                                "status": "pending_batch",
+                                "stage": INDEX_BATCH_STAGE,
+                                "batch_id": batch_id,
+                                "remote_status": status,
+                                "items": len(manifest.get("items") or []),
+                                "documents": len(manifest.get("documents") or []),
+                            }
+                        )
+                        continue
+                    if status in TERMINAL_FAILED_BATCH_STATUSES:
+                        results.extend(self._fail_embedding_batch(manifest=manifest, error_text=f"embedding batch {status}"))
+                        self._move_manifest_completed(manifest_path)
+                        continue
+                    if status != "completed":
+                        results.append(
+                            {
+                                "status": "pending_batch",
+                                "stage": INDEX_BATCH_STAGE,
+                                "batch_id": batch_id,
+                                "remote_status": status or "unknown",
+                                "items": len(manifest.get("items") or []),
+                                "documents": len(manifest.get("documents") or []),
+                            }
+                        )
+                        continue
+                    results.extend(self._process_completed_embedding_batch(manifest=manifest, batch=batch))
                     self._move_manifest_completed(manifest_path)
-                    continue
-                if status != "completed":
-                    results.append(
-                        {
-                            "status": "pending_batch",
-                            "stage": INDEX_BATCH_STAGE,
-                            "batch_id": batch_id,
-                            "remote_status": status or "unknown",
-                            "items": len(manifest.get("items") or []),
-                            "documents": len(manifest.get("documents") or []),
-                        }
-                    )
-                    continue
-                results.extend(self._process_completed_embedding_batch(manifest=manifest, batch=batch))
-                self._move_manifest_completed(manifest_path)
             except Exception as exc:  # noqa: BLE001
                 logger.exception("index embedding batch collect failed batch_id=%s", batch_id)
                 results.append(
@@ -335,6 +368,11 @@ class ElasticsearchIndexService:
         return {"batch_id": batch_id, "input_file_id": input_file_id, "manifest_path": str(manifest_path)}
 
     def _process_completed_embedding_batch(self, *, manifest: dict[str, Any], batch: dict[str, Any]) -> list[dict[str, Any]]:
+        items_by_id = {str(item["item_id"]): item for item in manifest.get("items") or []}
+        active_ids = {item_id for item_id, item in items_by_id.items() if self._is_current_batch_generation(item)}
+        results = [self._skipped_batch_item(item_id) for item_id in items_by_id if item_id not in active_ids]
+        if not active_ids:
+            return results
         client = ElasticsearchClient(settings=self.settings)
         client.ensure_index()
         output_by_custom_id: dict[str, dict[str, Any]] = {}
@@ -360,9 +398,9 @@ class ElasticsearchIndexService:
 
         documents_by_item: dict[str, list[dict[str, Any]]] = {}
         for document in manifest.get("documents") or []:
-            documents_by_item.setdefault(str(document["item_id"]), []).append(document)
-        items_by_id = {str(item["item_id"]): item for item in manifest.get("items") or []}
-        results: list[dict[str, Any]] = []
+            item_id = str(document["item_id"])
+            if item_id in active_ids:
+                documents_by_item.setdefault(item_id, []).append(document)
         for item_id, documents in documents_by_item.items():
             note = self.db.get_normalized_note(item_id)
             manifest_item = items_by_id.get(item_id) or {}
@@ -408,6 +446,7 @@ class ElasticsearchIndexService:
                 self._record_index_status(item_id=item_id, status="failed", note=note, error_text=error_text)
                 results.append({"item_id": item_id, "status": "failed", "stage": INDEX_BATCH_STAGE, "error_text": error_text})
                 continue
+            self.db.remember_index_target(self.cleanup_target, item_id)
             indexed = 0
             for document in embedded_documents:
                 client.index_document(document)
@@ -447,6 +486,9 @@ class ElasticsearchIndexService:
         results: list[dict[str, Any]] = []
         for item in manifest.get("items") or []:
             item_id = str(item["item_id"])
+            if not self._is_current_batch_generation(item):
+                results.append(self._skipped_batch_item(item_id))
+                continue
             note = self.db.get_normalized_note(item_id)
             self._record_index_status(item_id=item_id, status="failed", note=note, error_text=error_text)
             results.append({"item_id": item_id, "status": "failed", "stage": INDEX_BATCH_STAGE, "error_text": error_text})
@@ -470,8 +512,19 @@ class ElasticsearchIndexService:
             except json.JSONDecodeError:
                 continue
             for item in manifest.get("items") or []:
-                item_ids.add(str(item.get("item_id") or ""))
-        return {item_id for item_id in item_ids if item_id}
+                if self._is_current_batch_generation(item):
+                    item_ids.add(str(item["item_id"]))
+        return item_ids
+
+    def _is_current_batch_generation(self, manifest_item: dict[str, Any]) -> bool:
+        item_id = str(manifest_item["item_id"])
+        return (
+            self.db.get_index_generation(self.cleanup_target, item_id) == manifest_item.get("index_generation", 0)
+            and self.db.get_item(item_id) is not None
+        )
+
+    def _skipped_batch_item(self, item_id: str) -> dict[str, Any]:
+        return {"item_id": item_id, "status": "skipped", "stage": INDEX_BATCH_STAGE, "reason": "index_invalidated"}
 
     def _pending_dir(self):
         root = self.paths.tool_cache_dir / INDEX_BATCH_TOOL_DIR / "pending"
@@ -503,6 +556,8 @@ class ElasticsearchIndexService:
         error_text: str | None = None,
     ) -> None:
         now = utc_now_iso()
+        if status in {"submitted", "succeeded"}:
+            self.db.remember_index_target(self.cleanup_target, item_id)
         self.db.upsert_item_index_status(
             {
                 "item_id": item_id,
@@ -553,14 +608,54 @@ class ElasticsearchIndexService:
                     return False
         return True
 
-    def delete_items(self, items: list[dict[str, Any]] | None = None, *, delete_all: bool = False) -> dict[str, Any]:
-        client = ElasticsearchClient(settings=self.settings)
-        if delete_all:
-            client.delete_index(ignore_missing=True)
-            self.db.clear_item_index_statuses()
-            return {"status": "deleted", "scope": "all"}
-        item_ids = [str(item["item_id"]) for item in items or []]
+    def _prepare_index(self, client: ElasticsearchClient, *, recreate: bool) -> set[str]:
+        if recreate:
+            self.db.queue_index_cleanup(self.cleanup_target, (item["item_id"] for item in self.db.list_items()))
+            pending = self.pending_index_cleanup()
+            client.recreate_index()
+            self.db.complete_index_cleanup(self.cleanup_target, pending)
+        else:
+            client.ensure_index()
+            pending = self.pending_index_cleanup()
+            if pending:
+                self._delete_queued_items(client, pending)
+        return set(pending)
+
+    def _delete_queued_items(self, client: ElasticsearchClient, item_ids: list[str]) -> dict[str, Any]:
         result = client.delete_items(item_ids)
-        for item_id in item_ids:
-            self.db.delete_item_index_status(item_id)
-        return {"status": "deleted", "item_ids": item_ids, "result": result}
+        self.db.complete_index_cleanup(self.cleanup_target, item_ids)
+        return result
+
+    def delete_items(
+        self,
+        items: list[dict[str, Any]] | None = None,
+        *,
+        delete_all: bool = False,
+        pending_only: bool = False,
+    ) -> dict[str, Any]:
+        client = ElasticsearchClient(settings=self.settings)
+        with self.index_lock():
+            if delete_all:
+                self.db.queue_index_cleanup(self.cleanup_target, (item["item_id"] for item in self.db.list_items()))
+                pending = self.pending_index_cleanup()
+                client.delete_index(ignore_missing=True)
+                self.db.complete_index_cleanup(self.cleanup_target, pending)
+                return {"status": "deleted", "scope": "all"}
+            item_ids = list(dict.fromkeys(str(item["item_id"]) for item in items or []))
+            if pending_only:
+                pending = set(self.pending_index_cleanup())
+                item_ids = [item_id for item_id in item_ids if item_id in pending]
+            else:
+                self.db.queue_index_cleanup(self.cleanup_target, item_ids)
+            result = self._delete_queued_items(client, item_ids) if item_ids else {"deleted": 0}
+            return {"status": "deleted", "item_ids": item_ids, "result": result}
+
+    def delete_items_best_effort(self, items: list[dict[str, Any]]) -> dict[str, Any]:
+        try:
+            return self.delete_items(items, pending_only=True)
+        except Exception as exc:
+            return {
+                "status": "failed",
+                "item_ids": [str(item["item_id"]) for item in items],
+                "error_text": str(exc),
+            }

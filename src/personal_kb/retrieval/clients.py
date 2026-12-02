@@ -326,7 +326,10 @@ class ElasticsearchClient:
         if response.status_code == 404:
             return {"deleted": 0, "reason": "missing_index"}
         response.raise_for_status()
-        return response.json()
+        result = response.json()
+        if result.get("timed_out") or result.get("failures") or result.get("version_conflicts"):
+            raise RuntimeError(f"Elasticsearch item cleanup incomplete: {result}")
+        return result
 
     def delete_documents(self, document_ids: list[str]) -> dict[str, Any]:
         deleted = 0

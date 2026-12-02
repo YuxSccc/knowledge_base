@@ -18,7 +18,7 @@ import httpx
 from .config import AppPaths, Settings
 from .db import Database
 from .llm_payloads import build_chat_completion_payload
-from .storage import item_paths, sha256_file, write_json
+from .storage import item_paths, rel_path, sha256_file, write_json
 from .utils import format_hms, utc_now_iso
 
 VIDEO_SOURCE_TYPES = {"bilibili_video", "xiaohongshu_live_replay", "tencent_meeting_recording", "youtube_video"}
@@ -97,7 +97,16 @@ class VideoVisualExtractionService:
         )
         return {"status": "succeeded", "vision_notes_path": str(notes_path), "cached": False}
 
-    def ensure_ocr_artifacts(self, item: dict[str, Any], *, force: bool = False) -> dict[str, Any]:
+    def cached_ocr_artifacts(self, item_id: str, video_path: Path) -> dict[str, Any] | None:
+        visual_dir = item_paths(self.paths, item_id).extracted_dir / "visual"
+        state = self._load_current_ocr_rows(video_path=video_path, visual_dir=visual_dir)
+        if not state["ready"] or not self._ocr_frames_exist(state["rows"]):
+            return None
+        return self._ocr_result(item_id, visual_dir, state["rows"], state["manifest"], cached=True)
+
+    def ensure_ocr_artifacts(
+        self, item: dict[str, Any], *, force: bool = False, extracted_dir: Path | None = None
+    ) -> dict[str, Any]:
         """Prepare local visual extraction artifacts without calling any LLM.
 
         This is the raw->extracted phase for video visuals: scene frame
@@ -113,9 +122,9 @@ class VideoVisualExtractionService:
         if video_path is None:
             return {"status": "skipped_no_raw_video", "item_id": item_id}
 
-        visual_dir = item_paths(self.paths, item_id).extracted_dir / "visual"
+        published_dir = item_paths(self.paths, item_id).extracted_dir
+        visual_dir = (extracted_dir or published_dir) / "visual"
         visual_dir.mkdir(parents=True, exist_ok=True)
-        was_cached = not force and self._is_cache_current(video_path=video_path, visual_dir=visual_dir) and (visual_dir / "ocr.json").exists()
         if force:
             for stale_name in [
                 "scene_frames_manifest.json",
@@ -133,25 +142,51 @@ class VideoVisualExtractionService:
                 if target.exists():
                     shutil.rmtree(target)
 
-        rows = self._ensure_ocr_artifacts(item=item, video_path=video_path, visual_dir=visual_dir)
+        rows, was_cached = self._ensure_ocr_artifacts(item=item, video_path=video_path, visual_dir=visual_dir)
         ocr_path = visual_dir / "ocr.json"
         manifest_path = visual_dir / "scene_frames_manifest.json"
+        if extracted_dir is not None:
+            published_frames = published_dir / "visual" / "scene_frames"
+            published_rows = [
+                {**row, "path": rel_path(self.root, published_frames / Path(row["path"]).name)}
+                for row in rows
+            ]
+            if published_rows != rows:
+                payload = json.loads(ocr_path.read_text(encoding="utf-8"))
+                write_json(ocr_path, {**payload, "rows": published_rows})
         manifest: dict[str, Any] = {}
         if manifest_path.exists():
             try:
                 manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             except json.JSONDecodeError:
                 manifest = {}
+        return self._ocr_result(item_id, published_dir / "visual", rows, manifest, cached=was_cached)
+
+    def _ocr_result(
+        self,
+        item_id: str,
+        visual_dir: Path,
+        rows: list[dict[str, Any]],
+        manifest: dict[str, Any],
+        *,
+        cached: bool,
+    ) -> dict[str, Any]:
         return {
             "status": "ocr_ready",
             "item_id": item_id,
-            "path": str(ocr_path),
+            "path": str(visual_dir / "ocr.json"),
             "frame_count": len(rows),
             "candidate_frame_count": int(manifest.get("frame_count") or len(rows)),
             "duration_seconds": manifest.get("duration_seconds"),
             "threshold": manifest.get("threshold"),
-            "cached": was_cached,
+            "cached": cached,
         }
+
+    def _ocr_frames_exist(self, rows: list[dict[str, Any]]) -> bool:
+        return all(
+            isinstance(row, dict) and row.get("path") and (self.root / str(row["path"])).is_file()
+            for row in rows
+        )
 
     def batch_state(self, item: dict[str, Any]) -> dict[str, Any]:
         item_id = str(item["item_id"])
@@ -443,7 +478,7 @@ class VideoVisualExtractionService:
         )
         return True
 
-    def _ensure_ocr_artifacts(self, *, item: dict[str, Any], video_path: Path, visual_dir: Path) -> list[dict[str, Any]]:
+    def _ensure_ocr_artifacts(self, *, item: dict[str, Any], video_path: Path, visual_dir: Path) -> tuple[list[dict[str, Any]], bool]:
         source_hash = sha256_file(video_path)
         manifest_path = visual_dir / "scene_frames_manifest.json"
         ocr_path = visual_dir / "ocr.json"
@@ -455,7 +490,9 @@ class VideoVisualExtractionService:
                 manifest = {}
                 ocr_payload = {}
             if manifest.get("source_sha256") == source_hash and isinstance(ocr_payload.get("rows"), list):
-                return list(ocr_payload["rows"])
+                rows = ocr_payload["rows"]
+                if self._ocr_frames_exist(rows):
+                    return rows, True
 
         for stale_name in [
             "frame_selection.json",
@@ -472,7 +509,7 @@ class VideoVisualExtractionService:
                 shutil.rmtree(target)
         rows, manifest = self._extract_and_ocr_frames(item=item, video_path=video_path, visual_dir=visual_dir, source_hash=source_hash)
         write_json(ocr_path, {"summary": self._ocr_summary(item, video_path, manifest, rows), "rows": rows})
-        return rows
+        return rows, False
 
     def _load_current_ocr_rows(self, *, video_path: Path, visual_dir: Path) -> dict[str, Any]:
         manifest_path = visual_dir / "scene_frames_manifest.json"
@@ -505,7 +542,7 @@ class VideoVisualExtractionService:
                 "status": "invalid_visual_ocr",
                 "error": "visual OCR artifact must contain rows array",
             }
-        return {"ready": True, "status": "ocr_ready", "rows": rows}
+        return {"ready": True, "status": "ocr_ready", "rows": rows, "manifest": manifest}
 
     def _is_cache_current(self, *, video_path: Path, visual_dir: Path) -> bool:
         manifest_path = visual_dir / "scene_frames_manifest.json"

@@ -33,6 +33,8 @@ from .ranking import (
     rerank_text,
 )
 
+from .utils import index_cleanup_target
+
 logger = logging.getLogger(__name__)
 
 
@@ -42,6 +44,7 @@ class ElasticsearchRetrievalService:
         self.paths = paths
         self.settings = settings
         self.db = db
+        self.cleanup_target = index_cleanup_target(settings)
         self.embedding_client = DashScopeEmbeddingClient(settings=settings)
         self.rerank_client = DashScopeRerankClient(settings=settings)
 
@@ -57,9 +60,10 @@ class ElasticsearchRetrievalService:
             limit=limit,
             catalog=catalog,
         )
+        pending_cleanup = self.db.pending_index_cleanup(self.cleanup_target)
         bm25_request["size"] = self.settings.retrieval_bm25_candidates
+        self._exclude_pending_cleanup(bm25_request, pending_cleanup)
         bm25_raw = client.search(bm25_request)
-        bm25_hits = self._normalize_hits(raw=bm25_raw, canonical=canonical, retrieval_source="bm25")
 
         query_vector = self.embedding_client.embed_query(query)
         embedding_usage = getattr(self.embedding_client, "last_usage", {}) or {}
@@ -84,7 +88,10 @@ class ElasticsearchRetrievalService:
             query_vector=query_vector,
             size=self.settings.retrieval_vector_candidates,
         )
+        self._exclude_pending_cleanup(vector_request, pending_cleanup)
         vector_raw = client.search(vector_request)
+        bm25_raw, vector_raw = self._filter_live_item_hits(bm25_raw, vector_raw)
+        bm25_hits = self._normalize_hits(raw=bm25_raw, canonical=canonical, retrieval_source="bm25")
         vector_hits = self._normalize_hits(raw=vector_raw, canonical=canonical, retrieval_source="vector")
 
         candidates = self._merge_candidates(bm25_hits, vector_hits, limit=self.settings.retrieval_rerank_candidates)
@@ -151,6 +158,31 @@ class ElasticsearchRetrievalService:
             "grouped_hits": grouped,
             "answerability": answerability,
         }
+
+    def _exclude_pending_cleanup(self, request: dict[str, Any], item_ids: list[str]) -> None:
+        if not item_ids:
+            return
+        query = request["query"]
+        query = query.get("script_score") or query.get("function_score") or query
+        if "query" in query:
+            query = query["query"]
+        query["bool"].setdefault("must_not", []).append({"terms": {"item_id": item_ids}})
+
+    def _filter_live_item_hits(
+        self, bm25_raw: dict[str, Any], vector_raw: dict[str, Any]
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        def item_id(hit: dict[str, Any]) -> str:
+            return str((hit.get("_source") or {}).get("item_id") or "")
+
+        bm25_hits = (bm25_raw.get("hits") or {}).get("hits") or []
+        vector_hits = (vector_raw.get("hits") or {}).get("hits") or []
+        live_ids = self.db.searchable_item_ids(self.cleanup_target, (item_id(hit) for hit in [*bm25_hits, *vector_hits]))
+
+        def filter_hits(raw: dict[str, Any], hits: list[dict[str, Any]]) -> dict[str, Any]:
+            filtered = [hit for hit in hits if item_id(hit) in live_ids]
+            return {**raw, "hits": {**(raw.get("hits") or {}), "hits": filtered}}
+
+        return filter_hits(bm25_raw, bm25_hits), filter_hits(vector_raw, vector_hits)
 
     def _build_search_request(
         self,
