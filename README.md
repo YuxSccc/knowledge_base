@@ -602,38 +602,25 @@ export KB_ANSWER_TIMEOUT_SECONDS="180"
 
 ## Web Console
 
+本机通过 Localweb 打开知识库。[Library](http://kb.localhost:8787/#library) · [Ask](http://kb.localhost:8787/#ask)
+
+Localweb 的 `kb` 登记将网页和 `/api/` 请求一起转发到 `127.0.0.1:8000`。WSL 中的 `personal-kb.service` 提供 API，也从本仓库的 `web/dist/` 提供前端构建产物。
+
 Web Ask 保存答案正文、最终引用（含当时的摘要和来源）、查询条件、可回答性及用量。Stages 中的候选只保存标题、分数和排序。已有历史会在首次打开数据库时按同一格式精简。需要检查完整检索过程时可以使用 `./kb retrieve`。
 
-本地 Web 控制台用于替代直接阅读 JSON artifact：
+在 WSL 中检查服务、通过网关验证入口或查看日志。
 
 ```bash
-cd web
-npm ci
-npm run browser:install
-npm run build
-cd ..
-./kb web --host 127.0.0.1 --port 8000
+localwebctl status kb
+localwebctl check kb --wait 10
+localwebctl logs kb
 ```
 
-打开：
+修改前端后，在仓库根目录运行 `npm --prefix web run build`，然后刷新统一入口。首次构建前先运行 `npm --prefix web ci`。修改 Python 后端后可用 `localwebctl restart kb` 重启服务。若系统提示需要管理员授权，使用 `sudo systemctl restart personal-kb.service`。
 
-```text
-http://127.0.0.1:8000
-```
+开发时运行 `npm --prefix web run dev` 可启用 Vite 热更新，`/api` 会转发给已经运行的 KB 后端。[Vite 开发页面](http://127.0.0.1:5173)
 
-开发模式可使用 Vite 热更新：
-
-```bash
-./kb web --host 127.0.0.1 --port 8000
-cd web
-npm run dev
-```
-
-然后打开：
-
-```text
-http://127.0.0.1:5173
-```
+在单独运行 KB 的环境中，先构建前端，再运行 `./kb web --host 127.0.0.1 --port 8000`。[独立访问入口](http://127.0.0.1:8000)
 
 当前页面能力：
 
