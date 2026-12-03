@@ -17,6 +17,7 @@ import type {
   ItemSummary,
   NormalizeStageRun,
   Page,
+  RetrievalStageHit,
   SeriesDefinition,
   TokenUsage,
   TopicCard,
@@ -2015,8 +2016,8 @@ function DebugView({ result, tab, onOpenCitation }: { result: AskResult; tab: st
 }
 
 function RetrievalUsagePanel({ result, defaultOpen = false }: { result: AskResult; defaultOpen?: boolean }) {
-  const embeddingUsage = result.retrieval?.retrieval_plan?.embedding_usage as TokenUsage | undefined;
-  const rerankUsage = (result.rerank_raw_response?.usage || result.retrieval?.rerank_raw_response?.usage) as TokenUsage | undefined;
+  const embeddingUsage = result.retrieval?.retrieval_plan?.embedding_usage;
+  const rerankUsage = result.retrieval?.rerank_raw_response?.usage;
   const usages = [embeddingUsage, rerankUsage].filter(Boolean) as TokenUsage[];
   if (!usages.length) return null;
   return (
@@ -2080,21 +2081,16 @@ function EvidenceByItem({ citations, onOpenCitation }: { citations: Citation[]; 
   );
 }
 
-function Stage({ title, hits }: { title: string; hits: Array<Record<string, any>> }) {
+function Stage({ title, hits }: { title: string; hits: RetrievalStageHit[] }) {
   return (
     <details open={title === "Grouped hits"} className="stage">
       <summary>{title} <span>{hits?.length || 0}</span></summary>
-      {(hits || []).slice(0, 12).map((hit, index) => {
-        const cards = hit.cards || [];
-        return (
-          <div className="stage-hit" key={`${title}-${index}`}>
-            <strong>{hit.topic || hit.title || hit.item_id}</strong>
-            <small>{hit.creator} · {formatDate(hit.published_at)} · score {formatScore(hit.score)}</small>
-            {cards.slice(0, 2).map((card: Record<string, any>) => <p key={card.card_index}>{card.topic}: {card.summary}</p>)}
-            {!cards.length && hit.summary && <p>{hit.summary}</p>}
-          </div>
-        );
-      })}
+      {hits.slice(0, 12).map((hit, index) => (
+        <div className="stage-hit" key={`${title}-${index}`}>
+          <strong>{hit.title}</strong>
+          <small>score {hit.score == null ? "–" : formatScore(hit.score)}</small>
+        </div>
+      ))}
     </details>
   );
 }

@@ -152,6 +152,11 @@ export type Citation = {
   candidate_sources: string[];
 };
 
+export type RetrievalStageHit = {
+  title: string;
+  score: number | null;
+};
+
 export type AskResult = {
   query: string;
   schema: Record<string, unknown>;
@@ -159,15 +164,17 @@ export type AskResult = {
   answer_markdown: string;
   citations: Citation[];
   retrieval: {
-    grouped_hits: Array<Record<string, any>>;
-    hits: Array<Record<string, any>>;
-    bm25_hits: Array<Record<string, any>>;
-    vector_hits: Array<Record<string, any>>;
-    retrieval_plan: Record<string, any>;
-    rerank_raw_response?: Record<string, any>;
-    answerability: Record<string, unknown>;
+    grouped_hits: RetrievalStageHit[];
+    hits: RetrievalStageHit[];
+    bm25_hits: RetrievalStageHit[];
+    vector_hits: RetrievalStageHit[];
+    retrieval_plan: {
+      embedding_model?: string;
+      embedding_usage?: TokenUsage;
+      rerank_request?: { model?: string };
+    };
+    rerank_raw_response?: { usage?: TokenUsage };
   };
-  rerank_raw_response?: Record<string, any>;
 };
 
 export type HistoryEntry = {

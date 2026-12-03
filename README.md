@@ -602,6 +602,8 @@ export KB_ANSWER_TIMEOUT_SECONDS="180"
 
 ## Web Console
 
+Web Ask 保存答案正文、最终引用（含当时的摘要和来源）、查询条件、可回答性及用量。Stages 中的候选只保存标题、分数和排序。已有历史会在首次打开数据库时按同一格式精简。需要检查完整检索过程时可以使用 `./kb retrieve`。
+
 本地 Web 控制台用于替代直接阅读 JSON artifact：
 
 ```bash

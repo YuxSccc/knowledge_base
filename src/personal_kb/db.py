@@ -4,6 +4,8 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Iterable
 
+from .ask_history import ask_history_result
+
 
 def _json_text(value: Any) -> str:
     import json
@@ -33,7 +35,11 @@ class Database:
         self.conn = sqlite3.connect(str(db_path), check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
-        self._init_schema()
+        try:
+            self._init_schema()
+        except Exception:
+            self.conn.close()
+            raise
 
     def _init_schema(self) -> None:
         self.conn.executescript(
@@ -258,6 +264,31 @@ class Database:
             """
         )
         self.conn.commit()
+        self._migrate_ask_history()
+
+    def _migrate_ask_history(self) -> None:
+        if self.conn.execute("PRAGMA user_version").fetchone()[0] != 0:
+            return
+        with self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
+            if self.conn.execute("PRAGMA user_version").fetchone()[0] != 0:
+                return
+            # Read stable IDs first so each large result can be replaced and released individually.
+            ids = self.conn.execute("SELECT history_id FROM ask_history ORDER BY history_id").fetchall()
+            for (history_id,) in ids:
+                row = self.conn.execute(
+                    "SELECT query, answer_markdown, result_json FROM ask_history WHERE history_id = ?", (history_id,)
+                ).fetchone()
+                record = _decode_json_fields(row, ("result_json",))
+                if record is None or not isinstance(record["result_json"], dict):
+                    continue  # Preserve an unreadable legacy snapshot verbatim.
+                result = ask_history_result(
+                    record["result_json"], query=record["query"], answer_markdown=record["answer_markdown"]
+                )
+                self.conn.execute(
+                    "UPDATE ask_history SET result_json = ? WHERE history_id = ?", (_json_text(result), history_id)
+                )
+            self.conn.execute("PRAGMA user_version = 1")
 
     def close(self) -> None:
         self.conn.close()
@@ -1025,7 +1056,8 @@ class Database:
         self.conn.commit()
         return int(cursor.rowcount or 0)
 
-    def insert_ask_history(self, row: dict[str, Any]) -> None:
+    def insert_ask_history(self, row: dict[str, Any]) -> dict[str, Any]:
+        result = ask_history_result(row["result_json"], query=row["query"], answer_markdown=row["answer_markdown"])
         self.conn.execute(
             """
             INSERT INTO ask_history (
@@ -1034,9 +1066,10 @@ class Database:
                 :history_id, :query, :limit_items, :result_json, :answer_markdown, :created_at
             )
             """,
-            {**row, "result_json": _json_text(row["result_json"])},
+            {**row, "result_json": _json_text(result)},
         )
         self.conn.commit()
+        return result
 
     def list_ask_history(self, *, limit: int = 50) -> list[dict[str, Any]]:
         rows = self.conn.execute(

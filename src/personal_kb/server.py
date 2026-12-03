@@ -428,7 +428,7 @@ def create_app(root: Path | None = None) -> FastAPI:
     @app.post("/api/ask")
     def ask(request: AskRequest) -> dict[str, Any]:
         result = kb.ask(request.query, limit=request.limit)
-        kb.db.insert_ask_history(
+        return kb.db.insert_ask_history(
             {
                 "history_id": uuid4().hex,
                 "query": request.query,
@@ -438,7 +438,6 @@ def create_app(root: Path | None = None) -> FastAPI:
                 "created_at": datetime.now(timezone.utc).isoformat(),
             }
         )
-        return result
 
     @app.get("/api/ask-history")
     def list_ask_history(limit: int = 50) -> dict[str, Any]:
