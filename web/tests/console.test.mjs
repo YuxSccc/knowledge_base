@@ -11,7 +11,7 @@ test("navigate all five pages, read a note, and open saved evidence", async t =>
     await page.locator(".nav").getByText(tab, { exact: true }).click();
     await page.locator(selector).first().waitFor();
   }
-  await page.getByText(result.query, { exact: true }).click();
+  await page.locator(".history-row").getByText(result.query, { exact: true }).click();
   await page.getByText("Saved evidence").click();
   await page.getByText("Note body").waitFor();
 });
@@ -54,4 +54,21 @@ test("Settings previews shared models and saves edits and resets across sections
     KB_CODEX_MODEL: "gpt-6.3-astra", KB_ANSWER_BACKEND: "openai_compatible", KB_LLM_MODEL: "qwen3.7-plus",
     KB_ANSWER_TIMEOUT_SECONDS: null,
   } }]]);
+});
+
+test("Ask keeps Evidence visible while diagnostics and the unopened note stay out of the way", async t => {
+  const page = await openConsole(t, "ask");
+  await page.locator(".history-row").getByText(result.query, { exact: true }).click();
+  const excerpt = page.getByText("Saved evidence");
+  await excerpt.waitFor();
+  assert.equal(await page.getByText("Selected Normalized Note").isVisible(), false);
+  assert.equal(await page.getByText("Retrieval", { exact: true }).isVisible(), false);
+  assert.equal(await page.getByText("Schema", { exact: true }).isVisible(), false);
+  await page.getByText("Diagnostics", { exact: true }).click();
+  await page.getByText("Grouped hits", { exact: false }).waitFor();
+  await page.getByText("Schema", { exact: true }).waitFor();
+  await excerpt.click();
+  await page.getByText("Note body").waitFor();
+  await page.locator(".history-row").getByText(result.query, { exact: true }).click();
+  await page.getByText("Note body").waitFor({ state: "hidden" });
 });

@@ -1,4 +1,4 @@
-import { useMemo, useRef } from "react";
+import { useMemo, useRef, useState } from "react";
 import type { AskResult, Citation, HistoryEntry, ItemDetail, RetrievalStageHit, TokenUsage } from "./types";
 import { JsonBlock, EmptyState } from "./controls";
 import { ItemDetailView } from "./NoteView";
@@ -14,8 +14,6 @@ export function AskPage(props: {
   loadingAsk: boolean;
   askError: string;
   askResult: AskResult | null;
-  debugTab: "evidence" | "stages" | "schema";
-  setDebugTab: (value: "evidence" | "stages" | "schema") => void;
   history: HistoryEntry[];
   runAsk: () => void;
   onOpenCitation: (citation: Citation) => void;
@@ -60,33 +58,31 @@ export function AskPage(props: {
           {props.askResult ? <AnswerView result={props.askResult} /> : <EmptyState text="Ask a question to start." />}
         </section>
 
-        <section className="panel detail-panel embedded">
-          <div className="panel-title">
-            <span>Selected Normalized Note</span>
-            {props.selectedItem && safeSourceLink(props.selectedItem.item) && (
-              <a className="source-link" href={props.selectedItem.item.source_url} target="_blank">Open source</a>
-            )}
-          </div>
-          {props.selectedItem ? (
+        {props.selectedItem && (
+          <section className="panel detail-panel embedded">
+            <div className="panel-title">
+              <span>Selected Normalized Note</span>
+              {safeSourceLink(props.selectedItem.item) && (
+                <a className="source-link" href={props.selectedItem.item.source_url} target="_blank">Open source</a>
+              )}
+            </div>
             <ItemDetailView detail={props.selectedItem} selectedCardIndex={props.selectedCardIndex} />
-          ) : (
-            <EmptyState text="Select evidence to open a note." />
-          )}
-        </section>
-      </section>
-
-      <section className="panel debug-panel">
-        <div className="tabs">
-          <button className={props.debugTab === "evidence" ? "active" : ""} onClick={() => props.setDebugTab("evidence")}>Evidence</button>
-          <button className={props.debugTab === "stages" ? "active" : ""} onClick={() => props.setDebugTab("stages")}>Retrieval</button>
-          <button className={props.debugTab === "schema" ? "active" : ""} onClick={() => props.setDebugTab("schema")}>Schema</button>
-        </div>
-        {props.askResult ? (
-          <DebugView result={props.askResult} tab={props.debugTab} onOpenCitation={props.onOpenCitation} />
-        ) : (
-          <EmptyState text="No evidence yet." />
+          </section>
         )}
       </section>
+
+      <aside className="panel debug-panel">
+        <div className="panel-title">
+          <span>Evidence</span>
+          {props.askResult && <span className="subtle">{props.askResult.citations.length}</span>}
+        </div>
+        {props.askResult ? (
+          <>
+            <EvidenceByItem citations={props.askResult.citations} onOpenCitation={props.onOpenCitation} />
+            <Diagnostics result={props.askResult} />
+          </>
+        ) : <EmptyState text="No evidence yet." />}
+      </aside>
     </section>
   );
 }
@@ -130,22 +126,25 @@ function AnswerView({ result }: { result: AskResult }) {
   );
 }
 
-function DebugView({ result, tab, onOpenCitation }: { result: AskResult; tab: string; onOpenCitation: (citation: Citation) => void }) {
-  if (tab === "schema") {
-    return <JsonBlock data={{ schema: result.schema, answerability: result.answerability }} />;
-  }
-  if (tab === "stages") {
-    return (
-      <div className="stage-stack">
-        <RetrievalUsagePanel result={result} defaultOpen />
-        <Stage title="Grouped hits" hits={result.retrieval.grouped_hits} />
-        <Stage title="Reranked cards" hits={result.retrieval.hits} />
-        <Stage title="BM25 hits" hits={result.retrieval.bm25_hits} />
-        <Stage title="Vector hits" hits={result.retrieval.vector_hits} />
-      </div>
-    );
-  }
-  return <EvidenceByItem citations={result.citations} onOpenCitation={onOpenCitation} />;
+function Diagnostics({ result }: { result: AskResult }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details className="diagnostics" onToggle={event => setOpen(event.currentTarget.open)}>
+      <summary>Diagnostics</summary>
+      {open && (
+        <div className="stage-stack">
+          <h3>Retrieval</h3>
+          <RetrievalUsagePanel result={result} defaultOpen />
+          <Stage title="Grouped hits" hits={result.retrieval.grouped_hits} />
+          <Stage title="Reranked cards" hits={result.retrieval.hits} />
+          <Stage title="BM25 hits" hits={result.retrieval.bm25_hits} />
+          <Stage title="Vector hits" hits={result.retrieval.vector_hits} />
+          <h3>Schema</h3>
+          <JsonBlock data={{ schema: result.schema, answerability: result.answerability }} />
+        </div>
+      )}
+    </details>
+  );
 }
 
 function RetrievalUsagePanel({ result, defaultOpen = false }: { result: AskResult; defaultOpen?: boolean }) {
@@ -214,7 +213,7 @@ function EvidenceByItem({ citations, onOpenCitation }: { citations: Citation[]; 
   );
 }
 
-function Stage({ title, hits }: { title: string; hits: RetrievalStageHit[] }) {
+function Stage({ title, hits = [] }: { title: string; hits: RetrievalStageHit[] }) {
   return (
     <details open={title === "Grouped hits"} className="stage">
       <summary>{title} <span>{hits?.length || 0}</span></summary>

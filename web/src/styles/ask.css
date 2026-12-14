@@ -10,7 +10,7 @@
   top: 18px;
   max-height: calc(100vh - 36px);
 }
-.history-list, .evidence-list, .stage-stack { max-height: calc(100vh - 106px); overflow: auto; padding: 12px; }
+.history-list { max-height: calc(100vh - 106px); overflow: auto; padding: 12px; }
 .history-row {
   width: 100%;
   border-radius: 16px;
@@ -49,7 +49,11 @@
 .answer-markdown table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .answer-markdown td, .answer-markdown th { border-bottom: 1px solid var(--line); padding: 8px; text-align: left; }
 
-.tabs { display: flex; gap: 8px; padding: 14px; border-bottom: 1px solid var(--line); }
+.debug-panel { overflow: auto; }
+.evidence-list { padding: 0 12px; }
+.diagnostics { border-top: 1px solid var(--line); padding: 16px; }
+.diagnostics > summary { color: var(--muted); font-weight: 700; cursor: pointer; }
+.diagnostics h3 { font-size: 15px; margin-bottom: 4px; }
 
 .evidence-item {
   background: rgba(255, 250, 240, .66);

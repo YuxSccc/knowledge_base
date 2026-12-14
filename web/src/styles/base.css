@@ -200,7 +200,7 @@ h1 {
   padding: 4px;
   box-shadow: none;
 }
-.nav button, .tabs button {
+.nav button {
   border: 0;
   border-radius: 999px;
   padding: 8px 13px;
@@ -209,12 +209,11 @@ h1 {
   font-weight: 800;
   transition: background .16s, color .16s;
 }
-.nav button.active, .tabs button.active {
+.nav button.active.active {
   background: #2b241d;
   color: var(--ink-inverse);
 }
-:root[data-theme="dark"] .nav button.active,
-:root[data-theme="dark"] .tabs button.active {
+:root[data-theme="dark"] .nav button.active {
   background: #efe5d2;
   color: #16120f;
 }

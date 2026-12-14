@@ -21,7 +21,6 @@ function App() {
   const [askResult, setAskResult] = useState<AskResult | null>(null);
   const [askError, setAskError] = useState("");
   const [loadingAsk, setLoadingAsk] = useState(false);
-  const [debugTab, setDebugTab] = useState<"evidence" | "stages" | "schema">("evidence");
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [confirmRequest, setConfirmRequest] = useState<ConfirmRequest | null>(null);
 
@@ -147,8 +146,6 @@ function App() {
           loadingAsk={loadingAsk}
           askError={askError}
           askResult={askResult}
-          debugTab={debugTab}
-          setDebugTab={setDebugTab}
           history={history}
           runAsk={runAsk}
           onOpenCitation={openCitation}
