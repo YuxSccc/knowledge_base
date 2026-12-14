@@ -9,17 +9,22 @@ import type {
   BilibiliQrPoll,
   HistoryEntry,
   ItemDetail,
-  ItemSummary,
+  LibraryQuery,
+  LibraryResult,
   SeriesDefinition,
   ZsxqAuthStatus,
 } from "./types";
 
 export const api = {
-  items(): Promise<{ items: ItemSummary[] }> {
-    return request("/api/items");
+  items(query: LibraryQuery, signal?: AbortSignal): Promise<LibraryResult> {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(query)) {
+      if (value !== undefined && value !== "") params.set(key, String(value));
+    }
+    return request(`/api/items?${params}`, { signal });
   },
-  item(itemId: string): Promise<ItemDetail> {
-    return request(`/api/items/${encodeURIComponent(itemId)}`);
+  item(itemId: string, signal?: AbortSignal): Promise<ItemDetail> {
+    return request(`/api/items/${encodeURIComponent(itemId)}`, { signal });
   },
   ask(query: string, limit: number): Promise<AskResult> {
     return request("/api/ask", {

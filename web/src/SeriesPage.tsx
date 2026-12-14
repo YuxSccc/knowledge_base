@@ -1,15 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "./api";
-import type { ItemSummary, SeriesDefinition } from "./types";
+import type { LibraryResult, SeriesDefinition } from "./types";
 import { type ConfirmRequest, ComboInput, TokenPicker, uniqueSorted } from "./controls";
 
 export function SeriesPage({
-  refreshItems,
-  items,
   confirmAction,
 }: {
-  refreshItems: () => void;
-  items: ItemSummary[];
   confirmAction: (options: Omit<ConfirmRequest, "resolve">) => Promise<boolean>;
 }) {
   const emptySeries: SeriesDefinition = {
@@ -30,18 +26,10 @@ export function SeriesPage({
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const selected = series.find((row) => seriesId(row) === selectedId);
-  const creatorCandidates = useMemo(
-    () => uniqueSorted(items.map((item) => item.creator)),
-    [items]
-  );
-  const sourceTypeCandidates = useMemo(
-    () => uniqueSorted(items.map((item) => item.source_type)),
-    [items]
-  );
-  const organizationCandidates = useMemo(
-    () => uniqueSorted(items.flatMap((item) => item.organizations || [])),
-    [items]
-  );
+  const [facets, setFacets] = useState<LibraryResult | null>(null);
+  const creatorCandidates = uniqueSorted(facets?.creators ?? []);
+  const sourceTypeCandidates = uniqueSorted(facets?.source_types ?? []);
+  const organizationCandidates = uniqueSorted(facets?.organizations ?? []);
 
   useEffect(() => {
     refreshSeries();
@@ -49,7 +37,8 @@ export function SeriesPage({
 
   async function refreshSeries() {
     try {
-      const response = await api.series();
+      const [response, options] = await Promise.all([api.series(), api.items({ page: 1, page_size: 1 })]);
+      setFacets(options);
       setSeries(response.series);
       setError("");
       if (!selectedId && response.series.length) {
@@ -112,7 +101,7 @@ export function SeriesPage({
       const response = await api.classifyAllSeries();
       const updated = response.results.filter((row) => row.status === "updated").length;
       setMessage(`重扫完成：${updated} 个 item 更新。`);
-      await refreshItems();
+      setFacets(await api.items({ page: 1, page_size: 1 }));
     } catch (err) {
       setError(String(err));
     }

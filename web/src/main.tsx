@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { api } from "./api";
-import type { AskResult, Citation, HistoryEntry, ItemDetail, ItemSummary, Page } from "./types";
+import type { AskResult, Citation, HistoryEntry, ItemDetail, Page } from "./types";
 import { SettingsPage } from "./SettingsPage";
 import { AskPage } from "./AskPage";
 import { LibraryPage } from "./LibraryPage";
@@ -13,13 +13,9 @@ import "./styles.css";
 function App() {
   const [page, setPage] = useState<Page>(() => pageFromHash());
   const [theme, setTheme] = useState<"light" | "dark">(() => loadTheme());
-  const [items, setItems] = useState<ItemSummary[]>([]);
-  const [itemsError, setItemsError] = useState("");
   const [askItemId, setAskItemId] = useState<string | null>(null);
   const [askCardIndex, setAskCardIndex] = useState<number | null>(null);
   const [askItem, setAskItem] = useState<ItemDetail | null>(null);
-  const [libraryItemId, setLibraryItemId] = useState<string | null>(null);
-  const [libraryItem, setLibraryItem] = useState<ItemDetail | null>(null);
   const [query, setQuery] = useState("最近有什么新的观点和计划");
   const [limit, setLimit] = useState(5);
   const [askResult, setAskResult] = useState<AskResult | null>(null);
@@ -30,9 +26,8 @@ function App() {
   const [confirmRequest, setConfirmRequest] = useState<ConfirmRequest | null>(null);
 
   useEffect(() => {
-    refreshItems();
-    refreshHistory();
-  }, []);
+    if (page === "ask") refreshHistory();
+  }, [page]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -49,30 +44,14 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (!askItemId) {
-      setAskItem(null);
-      return;
-    }
-    api.item(askItemId).then(setAskItem).catch((error) => setItemsError(String(error)));
+    setAskItem(null);
+    if (!askItemId) return;
+    const controller = new AbortController();
+    api.item(askItemId, controller.signal).then(setAskItem).catch(error => {
+      if (!controller.signal.aborted) setAskError(String(error));
+    });
+    return () => controller.abort();
   }, [askItemId]);
-
-  useEffect(() => {
-    if (!libraryItemId) {
-      setLibraryItem(null);
-      return;
-    }
-    api.item(libraryItemId).then(setLibraryItem).catch((error) => setItemsError(String(error)));
-  }, [libraryItemId]);
-
-  async function refreshItems() {
-    try {
-      const payload = await api.items();
-      setItems(payload.items);
-      setItemsError("");
-    } catch (error) {
-      setItemsError(String(error));
-    }
-  }
 
   async function refreshHistory() {
     try {
@@ -88,6 +67,7 @@ function App() {
     setAskError("");
     try {
       const result = await api.ask(query, limit);
+      setAskItemId(null);
       setAskResult(result);
       await refreshHistory();
     } catch (error) {
@@ -104,6 +84,8 @@ function App() {
 
   function loadHistoryEntry(entry: HistoryEntry) {
     setQuery(entry.query);
+    setAskItemId(null);
+    setAskError("");
     setAskResult(entry.result);
     navigatePage("ask");
   }
@@ -111,22 +93,6 @@ function App() {
   async function deleteHistoryEntry(historyId: string) {
     await api.deleteHistory(historyId);
     await refreshHistory();
-  }
-
-  async function deleteLibraryItem(itemId: string) {
-    const confirmed = await confirmAction({
-      title: "Delete item?",
-      body: "这会删除本地 item、normalized note 和 ES 索引。",
-      confirmLabel: "Delete",
-      tone: "danger",
-    });
-    if (!confirmed) return;
-    await api.deleteItem(itemId);
-    if (libraryItemId === itemId) {
-      setLibraryItemId(null);
-      setLibraryItem(null);
-    }
-    await refreshItems();
   }
 
   function confirmAction(options: Omit<ConfirmRequest, "resolve">) {
@@ -139,16 +105,6 @@ function App() {
     if (!confirmRequest) return;
     confirmRequest.resolve(confirmed);
     setConfirmRequest(null);
-  }
-
-  async function resumeLibraryItem(itemId: string) {
-    try {
-      const job = await api.resumeItem(itemId);
-      window.alert(`已开始继续处理：${job.job_id.slice(0, 8)}。可在 Add 页面查看 Pipeline Status。`);
-      await refreshItems();
-    } catch (error) {
-      window.alert(`继续处理失败：${String(error)}`);
-    }
   }
 
   return (
@@ -180,10 +136,6 @@ function App() {
             {theme === "dark" ? "Light" : "Dark"}
           </button>
         </div>
-        <div className="top-meta" aria-label="Library stats">
-          <span>{items.length} items</span>
-          <span>{items.reduce((sum, item) => sum + item.topic_card_count, 0)} cards</span>
-        </div>
       </header>
 
       {page === "ask" && (
@@ -207,22 +159,9 @@ function App() {
         />
       )}
 
-      {page === "library" && (
-        <LibraryPage
-          items={items}
-          error={itemsError}
-          refreshItems={refreshItems}
-          selectedItemId={libraryItemId}
-          setSelectedItemId={setLibraryItemId}
-          selectedItem={libraryItem}
-          selectedCardIndex={null}
-          onDeleteItem={deleteLibraryItem}
-          onResumeItem={resumeLibraryItem}
-        />
-      )}
-
+      {page === "library" && <LibraryPage confirmAction={confirmAction} />}
       {page === "add" && <AddPage confirmAction={confirmAction} />}
-      {page === "series" && <SeriesPage refreshItems={refreshItems} items={items} confirmAction={confirmAction} />}
+      {page === "series" && <SeriesPage confirmAction={confirmAction} />}
       {page === "settings" && <SettingsPage />}
       {confirmRequest && <ConfirmDialog request={confirmRequest} onClose={closeConfirm} />}
     </main>

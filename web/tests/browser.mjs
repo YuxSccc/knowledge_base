@@ -23,7 +23,9 @@ export const result = { query: "Test query", answer_markdown: "Answer [E1]", sch
   citations: [{ ...item, id: "E1", summary: "Saved evidence", card_index: 1, topic: "Pricing" }],
   retrieval: { hits: [], grouped_hits: [], bm25_hits: [], vector_hits: [] } };
 export const fixtures = {
-  "/api/items": { items: [item], creators: ["Alex"], source_types: ["pdf_document"] },
+  "/api/items": { items: [item], creators: ["Alex"], source_types: ["pdf_document"],
+    source_labels: { pdf_document: "PDF" }, organizations: ["Example"],
+    counts: { all: 1, ok: 1, warn: 0, error: 0 }, total: 1, page: 1, page_size: 50, total_items: 1, total_cards: 1 },
   "/api/items/sample": { item, normalized: { note_json: { doc_summary: "Note body" } } },
   "/api/ask-history": { history: [{ history_id: "1", query: result.query, created_at: "2026-12-01", result }] },
   "/api/series": { series: [] }, "/api/add-presets": { presets: [] }, "/api/add-jobs": { jobs: [] },

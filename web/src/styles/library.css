@@ -40,9 +40,6 @@
 }
 .library-filters .input { width: 100%; }
 .library-table { display: grid; max-height: calc(100vh - 190px); overflow: auto; padding: 10px; }
-.library-list-full .library-table {
-  max-height: calc(100vh - 210px);
-}
 .library-row {
   display: grid;
   grid-template-columns: minmax(420px, 1fr) 170px 130px minmax(260px, 340px) 132px;
@@ -98,3 +95,16 @@
   pointer-events: auto;
   transform: translateX(0);
 }
+.library-toolbar, .library-pages {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.library-toolbar {
+  padding: 0 16px 10px;
+  border-bottom: 1px solid var(--line);
+}
+.library-pages { margin-left: auto; }
+.library-pages .ghost:disabled { cursor: default; opacity: .42; }
+.library-list-full .library-table { max-height: calc(100dvh - 322px); min-height: 180px; }

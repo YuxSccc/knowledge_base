@@ -28,6 +28,29 @@ export type ItemSummary = {
   primary_topics: string[];
 };
 
+export type LibraryQuery = {
+  page: number;
+  page_size: number;
+  q?: string;
+  source?: string;
+  creator?: string;
+  health?: "all" | ItemSummary["health_status"];
+};
+
+export type LibraryResult = {
+  items: ItemSummary[];
+  source_types: string[];
+  source_labels: Record<string, string>;
+  creators: string[];
+  organizations: string[];
+  counts: Record<NonNullable<LibraryQuery["health"]>, number>;
+  page: number;
+  page_size: number;
+  total: number;
+  total_items: number;
+  total_cards: number;
+};
+
 export type TopicCard = {
   topic: string;
   types: string[];
