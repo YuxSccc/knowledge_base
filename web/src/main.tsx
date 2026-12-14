@@ -26,23 +26,30 @@ import type {
 } from "./types";
 import "./styles.css";
 
+const QWEN_MODELS = ["qwen3.8-flash", "qwen3.7-flash", "qwen3.7-plus"];
+const GPT_MODELS = ["gpt-6.2-sol", "gpt-6.3-astra", "gpt-6.2-astra"];
+const LLM_API_MODEL_KEYS = [
+  "KB_LLM_MODEL",
+  "KB_ANSWER_MODEL",
+  "KB_VISUAL_FRAME_SELECTION_MODEL",
+  "KB_VISUAL_VISION_MODEL",
+];
+
 const SETTING_SUGGESTIONS: Record<string, string[]> = {
   KB_LLM_BASE_URL: [
     "https://dashscope.aliyuncs.com/compatible-mode/v1",
     "https://api.openai.com/v1",
   ],
-  KB_LLM_MODEL: ["qwen3.5-plus", "qwen3.5-flash", "gpt-6.1-sol", "gpt-5.5", "gpt-5.4"],
   KB_LLM_TEMPERATURE: ["0", "0.1", "0.2"],
   KB_LLM_TIMEOUT_SECONDS: ["600", "900", "1200"],
   KB_ANSWER_BACKEND: ["openai_compatible", "codex_subagent"],
-  KB_ANSWER_MODEL: ["qwen3.5-plus", "qwen3.5-flash", "gpt-6.1-sol", "gpt-5.5", "gpt-5.4"],
   KB_ANSWER_TEMPERATURE: ["0", "0.1", "0.2"],
   KB_ANSWER_TIMEOUT_SECONDS: ["180", "600", "900"],
   KB_ANSWER_MAX_ITEMS: ["4", "6", "8"],
   KB_ANSWER_MAX_CARDS_PER_ITEM: ["3", "6", "12"],
   KB_NORMALIZE_BACKEND: ["openai_compatible", "codex_subagent"],
   KB_CODEX_BIN: ["codex"],
-  KB_CODEX_MODEL: ["gpt-6.1-sol", "gpt-5.5", "gpt-5.4"],
+  KB_CODEX_MODEL: GPT_MODELS,
   KB_CODEX_REASONING_EFFORT: ["medium", "high", "xhigh"],
   KB_CODEX_WORKERS: ["8", "4", "1"],
   KB_EMBEDDING_BASE_URL: [
@@ -61,9 +68,18 @@ const SETTING_SUGGESTIONS: Record<string, string[]> = {
   KB_ASR_COMPUTE_TYPE: ["float16", "int8_float16", "int8", "float32"],
   KB_VISUAL_MAX_FRAMES_PER_HOUR: ["150", "180", "200"],
   KB_VISUAL_MAX_FRAMES_PER_MINUTE: ["5", "6", "7"],
-  KB_VISUAL_FRAME_SELECTION_MODEL: ["qwen3.5-flash"],
-  KB_VISUAL_VISION_MODEL: ["qwen3.5-flash"],
 };
+
+function settingSuggestions(key: string, baseUrl: string) {
+  if (!LLM_API_MODEL_KEYS.includes(key)) return SETTING_SUGGESTIONS[key] || [];
+  if (baseUrl.startsWith("https://dashscope.aliyuncs.com/")) return QWEN_MODELS;
+  if (baseUrl.startsWith("https://api.openai.com/")) return GPT_MODELS;
+  return [...QWEN_MODELS, ...GPT_MODELS];
+}
+
+function usesCodexAnswerModel(key: string, drafts: Record<string, string>) {
+  return key === "KB_ANSWER_MODEL" && drafts.KB_ANSWER_BACKEND === "codex_subagent";
+}
 
 const SETTINGS_GROUP_ORDER = [
   "LLM",
@@ -1564,6 +1580,7 @@ function SettingsPage() {
 
   async function saveGroup(group: string, rows: AppSetting[]) {
     const changed = rows.filter((setting) => {
+      if (usesCodexAnswerModel(setting.key, drafts)) return false;
       const value = drafts[setting.key] || "";
       if (setting.is_secret) return Boolean(value.trim());
       return value !== (initialDrafts[setting.key] || "");
@@ -1725,23 +1742,28 @@ function SettingsFields({
   return (
     <div className={compact ? "settings-fields compact" : "settings-fields"}>
       {rows.map((setting) => {
-        const suggestions = SETTING_SUGGESTIONS[setting.key] || [];
+        const codexAnswer = usesCodexAnswerModel(setting.key, drafts);
         return (
           <label className="setting-field" key={setting.key}>
             <span className="setting-label">
               <strong>{setting.label}</strong>
+              {codexAnswer && <small>跟随 Normalize 中的 Codex Model</small>}
             </span>
             {setting.is_secret && setting.has_value && (
               <span className="masked-secret" aria-label={`${setting.label} is configured`}>
                 {formatMaskedSecret(setting.masked_value)}
               </span>
             )}
-            <SettingControl
-              setting={setting}
-              value={drafts[setting.key] || ""}
-              suggestions={suggestions}
-              onChange={(value) => setDrafts({ ...drafts, [setting.key]: value })}
-            />
+            {codexAnswer ? (
+              <input className="input" value={drafts.KB_CODEX_MODEL || ""} readOnly />
+            ) : (
+              <SettingControl
+                setting={setting}
+                value={drafts[setting.key] || ""}
+                suggestions={settingSuggestions(setting.key, drafts.KB_LLM_BASE_URL || "")}
+                onChange={(value) => setDrafts({ ...drafts, [setting.key]: value })}
+              />
+            )}
           </label>
         );
       })}

@@ -354,7 +354,7 @@ Batch mode：
 ```bash
 export KB_NORMALIZE_BACKEND="codex_subagent"
 export KB_CODEX_BIN="codex"
-export KB_CODEX_MODEL="gpt-6.1-sol"
+export KB_CODEX_MODEL="gpt-6.2-sol"
 export KB_CODEX_REASONING_EFFORT="high"
 export KB_CODEX_WORKERS="8"
 ./kb normalize --batch
@@ -498,7 +498,7 @@ Query parser 和 answer synthesis 需要 LLM 配置：
 ```bash
 export KB_LLM_BASE_URL="https://dashscope.aliyuncs.com/compatible-mode/v1"
 export KB_LLM_API_KEY="..."
-export KB_LLM_MODEL="qwen3.5-plus"
+export KB_LLM_MODEL="qwen3.8-flash"
 export KB_LLM_TEMPERATURE="0.0"
 export KB_LLM_TIMEOUT_SECONDS="600"
 ```
@@ -574,10 +574,10 @@ export KB_RERANK_INSTRUCT="Given a user query for a personal investment knowledg
 ./kb ask "最近周报讲了什么"
 ```
 
-可选配置：
+使用 `codex_subagent` 回答时，问答和 Normalize 共用设置页 Normalize 下的 `Codex Model` 和推理强度。使用 `openai_compatible` 回答时，问答默认跟随 `KB_LLM_MODEL`，可通过 `KB_ANSWER_MODEL` 单独指定。
 
 ```bash
-export KB_ANSWER_MODEL="qwen3.5-plus"
+export KB_ANSWER_MODEL="qwen3.8-flash"
 export KB_ANSWER_TEMPERATURE="0.2"
 export KB_ANSWER_MAX_ITEMS="6"
 export KB_ANSWER_MAX_CARDS_PER_ITEM="3"

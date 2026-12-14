@@ -32,6 +32,26 @@ class SettingsTests(unittest.TestCase):
 
         self.assertEqual(settings.llm_base_url, "https://dashscope.aliyuncs.com/compatible-mode/v1")
 
+    def test_model_defaults_for_text_codex_and_visual_stages(self) -> None:
+        settings = Settings.from_mapping(ROOT, {})
+
+        self.assertEqual(settings.llm_model, "qwen3.8-flash")
+        self.assertEqual(settings.answer_model, settings.llm_model)
+        self.assertEqual(settings.codex_model, "gpt-6.2-sol")
+        self.assertEqual(settings.codex_reasoning_effort, "high")
+        self.assertEqual(settings.visual_frame_selection_model, "qwen3.7-flash")
+        self.assertEqual(settings.visual_vision_model, "qwen3.7-flash")
+
+    def test_answer_inherits_the_configured_llm_and_visual_overrides_are_independent(self) -> None:
+        settings = Settings.from_mapping(ROOT, {
+            "KB_LLM_MODEL": "custom-chat",
+            "KB_VISUAL_VISION_MODEL": "custom-vision",
+        })
+
+        self.assertEqual(settings.answer_model, "custom-chat")
+        self.assertEqual(settings.visual_frame_selection_model, "qwen3.7-flash")
+        self.assertEqual(settings.visual_vision_model, "custom-vision")
+
     def test_embedding_and_rerank_default_to_llm_credentials_and_top30_candidates(self) -> None:
         with TemporaryDirectory() as tempdir:
             env = {
@@ -54,15 +74,12 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(settings.retrieval_bm25_candidates, 30)
         self.assertEqual(settings.retrieval_vector_candidates, 30)
         self.assertEqual(settings.retrieval_rerank_candidates, 30)
-        self.assertEqual(settings.answer_model, "qwen3.5-plus")
         self.assertEqual(settings.answer_temperature, 0.2)
         self.assertEqual(settings.answer_max_items, 6)
         self.assertEqual(settings.answer_max_cards_per_item, 3)
         self.assertEqual(settings.answer_backend, "openai_compatible")
         self.assertEqual(settings.normalize_backend, "openai_compatible")
         self.assertEqual(settings.codex_bin, "codex")
-        self.assertEqual(settings.codex_model, "gpt-6.1-sol")
-        self.assertEqual(settings.codex_reasoning_effort, "high")
         self.assertEqual(settings.codex_workers, 8)
 
     def test_embedding_and_rerank_can_be_overridden_independently(self) -> None:

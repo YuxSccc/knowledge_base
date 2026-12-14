@@ -6,6 +6,11 @@ from pathlib import Path
 from typing import Mapping
 
 
+DEFAULT_LLM_MODEL = "qwen3.8-flash"
+DEFAULT_VISUAL_MODEL = "qwen3.7-flash"
+DEFAULT_CODEX_MODEL = "gpt-6.2-sol"
+
+
 @dataclass(frozen=True)
 class AppPaths:
     root: Path
@@ -74,7 +79,7 @@ class Settings:
     retrieval_bm25_candidates: int = 30
     retrieval_vector_candidates: int = 30
     retrieval_rerank_candidates: int = 30
-    answer_model: str = "qwen3.5-plus"
+    answer_model: str = DEFAULT_LLM_MODEL
     answer_temperature: float = 0.2
     answer_timeout_seconds: int = 180
     answer_max_items: int = 6
@@ -83,7 +88,7 @@ class Settings:
     normalize_backend: str = "openai_compatible"
     normalize_chunk_chars: int = 48000
     codex_bin: str = "codex"
-    codex_model: str = "gpt-6.1-sol"
+    codex_model: str = DEFAULT_CODEX_MODEL
     codex_reasoning_effort: str = "high"
     codex_workers: int = 8
     visual_enabled: bool = True
@@ -91,8 +96,8 @@ class Settings:
     visual_max_frames_per_hour: int = 180
     visual_max_frames_per_minute: int = 6
     visual_ocr_workers: int = 2
-    visual_frame_selection_model: str = "qwen3.5-flash"
-    visual_vision_model: str = "qwen3.5-flash"
+    visual_frame_selection_model: str = DEFAULT_VISUAL_MODEL
+    visual_vision_model: str = DEFAULT_VISUAL_MODEL
     visual_target_prompt_tokens: int = 100000
     visual_max_select_per_full_budget: int = 15
 
@@ -106,6 +111,7 @@ class Settings:
         default_llm_base_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
         llm_base_url = values.get("KB_LLM_BASE_URL", "").strip().rstrip("/") or default_llm_base_url
         llm_api_key = values.get("KB_LLM_API_KEY", "").strip()
+        llm_model = values.get("KB_LLM_MODEL", DEFAULT_LLM_MODEL).strip()
         embedding_base_url = values.get(
             "KB_EMBEDDING_BASE_URL",
             llm_base_url,
@@ -132,7 +138,7 @@ class Settings:
             sparse_timestamp_seconds=int(values.get("KB_SPARSE_TIMESTAMP_SECONDS", "30")),
             llm_base_url=llm_base_url,
             llm_api_key=llm_api_key,
-            llm_model=values.get("KB_LLM_MODEL", "qwen3.5-plus").strip(),
+            llm_model=llm_model,
             llm_temperature=float(values.get("KB_LLM_TEMPERATURE", "0.0")),
             llm_timeout_seconds=int(values.get("KB_LLM_TIMEOUT_SECONDS", "600")),
             llm_batch_completion_window=values.get("KB_LLM_BATCH_COMPLETION_WINDOW", "24h").strip(),
@@ -169,7 +175,7 @@ class Settings:
             retrieval_bm25_candidates=int(values.get("KB_RETRIEVAL_BM25_CANDIDATES", "30")),
             retrieval_vector_candidates=int(values.get("KB_RETRIEVAL_VECTOR_CANDIDATES", "30")),
             retrieval_rerank_candidates=int(values.get("KB_RETRIEVAL_RERANK_CANDIDATES", "30")),
-            answer_model=values.get("KB_ANSWER_MODEL", values.get("KB_LLM_MODEL", "qwen3.5-plus")).strip(),
+            answer_model=values.get("KB_ANSWER_MODEL", llm_model).strip(),
             answer_temperature=float(values.get("KB_ANSWER_TEMPERATURE", "0.2")),
             answer_timeout_seconds=int(values.get("KB_ANSWER_TIMEOUT_SECONDS", str(values.get("KB_LLM_TIMEOUT_SECONDS", "180")))),
             answer_max_items=int(values.get("KB_ANSWER_MAX_ITEMS", "6")),
@@ -178,7 +184,7 @@ class Settings:
             normalize_backend=normalize_backend,
             normalize_chunk_chars=int(values.get("KB_NORMALIZE_CHUNK_CHARS", "48000")),
             codex_bin=values.get("KB_CODEX_BIN", "codex").strip(),
-            codex_model=values.get("KB_CODEX_MODEL", "gpt-6.1-sol").strip(),
+            codex_model=values.get("KB_CODEX_MODEL", DEFAULT_CODEX_MODEL).strip(),
             codex_reasoning_effort=values.get("KB_CODEX_REASONING_EFFORT", "high").strip(),
             codex_workers=max(1, int(values.get("KB_CODEX_WORKERS", "8"))),
             visual_enabled=values.get("KB_VISUAL_ENABLED", "1").lower() not in {"0", "false", "no"},
@@ -186,8 +192,8 @@ class Settings:
             visual_max_frames_per_hour=int(values.get("KB_VISUAL_MAX_FRAMES_PER_HOUR", "180")),
             visual_max_frames_per_minute=int(values.get("KB_VISUAL_MAX_FRAMES_PER_MINUTE", "6")),
             visual_ocr_workers=_default_visual_ocr_workers(values.get("KB_VISUAL_OCR_WORKERS")),
-            visual_frame_selection_model=values.get("KB_VISUAL_FRAME_SELECTION_MODEL", "qwen3.5-flash").strip(),
-            visual_vision_model=values.get("KB_VISUAL_VISION_MODEL", "qwen3.5-flash").strip(),
+            visual_frame_selection_model=values.get("KB_VISUAL_FRAME_SELECTION_MODEL", DEFAULT_VISUAL_MODEL).strip(),
+            visual_vision_model=values.get("KB_VISUAL_VISION_MODEL", DEFAULT_VISUAL_MODEL).strip(),
             visual_target_prompt_tokens=int(values.get("KB_VISUAL_TARGET_PROMPT_TOKENS", "100000")),
             visual_max_select_per_full_budget=int(values.get("KB_VISUAL_MAX_SELECT_PER_FULL_BUDGET", "15")),
         )

@@ -183,10 +183,11 @@ Hybrid retrieval must apply the same parser-derived metadata and time filters be
 3. Send only the evidence pack, `CanonicalQuery`, and `answerability` to the answer model.
 4. Return `answer_markdown`, `citations`, the full retrieval artifact, and the raw answer-model response.
 
-Default answer settings:
+API answers use `KB_LLM_MODEL` unless `KB_ANSWER_MODEL` is set. Codex answers
+use `KB_CODEX_MODEL`.
 
 ```bash
-export KB_ANSWER_MODEL="qwen3.5-plus"
+export KB_ANSWER_MODEL="qwen3.8-flash"
 export KB_ANSWER_TEMPERATURE="0.2"
 export KB_ANSWER_MAX_ITEMS="6"
 export KB_ANSWER_MAX_CARDS_PER_ITEM="3"

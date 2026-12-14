@@ -66,7 +66,7 @@ Core chat/parser/normalize settings:
 ```bash
 export KB_LLM_BASE_URL="https://dashscope.aliyuncs.com/compatible-mode/v1"
 export KB_LLM_API_KEY="..."
-export KB_LLM_MODEL="qwen3.5-plus"
+export KB_LLM_MODEL="qwen3.8-flash"
 export KB_LLM_TEMPERATURE="0.0"
 export KB_LLM_TIMEOUT_SECONDS="600"
 ```
@@ -76,14 +76,19 @@ Normalize backend settings:
 ```bash
 export KB_NORMALIZE_BACKEND="openai_compatible"  # or codex_subagent
 export KB_CODEX_BIN="codex"
-export KB_CODEX_MODEL="gpt-6.1-sol"
+export KB_CODEX_MODEL="gpt-6.2-sol"
 export KB_CODEX_REASONING_EFFORT="high"
 export KB_CODEX_WORKERS="8"
 ```
 
 `openai_compatible` uses the configured chat API and Batch File support.
 `codex_subagent` uses local Codex exec calls for `stage1_text` and
-`stage2_merge`; visual stages still use the visual LLM model settings below.
+`stage2_merge`. Visual stages still use the visual LLM model settings below.
+
+Set `KB_ANSWER_BACKEND` independently. The default `openai_compatible` backend
+uses `KB_LLM_MODEL` unless you set `KB_ANSWER_MODEL`. With `codex_subagent`,
+answers use `KB_CODEX_MODEL` and `KB_CODEX_REASONING_EFFORT` from the Normalize
+section in Settings. The Answer Model field then shows the shared model.
 
 Embedding and rerank default to `KB_LLM_API_KEY` unless their own API keys are
 set:
@@ -121,8 +126,8 @@ export KB_VISUAL_OCR_WORKERS="2"
 export KB_VISUAL_SCENE_THRESHOLDS="0.08,0.12,0.18"
 export KB_VISUAL_MAX_FRAMES_PER_HOUR="180"
 export KB_VISUAL_MAX_FRAMES_PER_MINUTE="6"
-export KB_VISUAL_FRAME_SELECTION_MODEL="qwen3.5-flash"
-export KB_VISUAL_VISION_MODEL="qwen3.5-flash"
+export KB_VISUAL_FRAME_SELECTION_MODEL="qwen3.7-flash"
+export KB_VISUAL_VISION_MODEL="qwen3.7-flash"
 ```
 
 `extract` only creates local visual artifacts and OCR caches. Frame selection and
