@@ -1,0 +1,201 @@
+.management-workspace {
+  display: grid;
+  grid-template-columns: 360px minmax(720px, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.management-list, .management-detail { min-height: 520px; }
+.management-hint {
+  margin: 0;
+  padding: 0 20px 16px;
+  color: var(--muted);
+  line-height: 1.6;
+}
+.series-list {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+}
+.series-row {
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, .46);
+  border-radius: 18px;
+  padding: 13px;
+  text-align: left;
+  display: grid;
+  gap: 5px;
+}
+.series-row.active {
+  background: rgba(63, 111, 92, .14);
+  border-color: rgba(63, 111, 92, .38);
+}
+.series-row span, .series-row small {
+  color: var(--muted);
+  line-height: 1.45;
+}
+.form-grid {
+  padding: 0 20px 18px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+.form-grid label {
+  display: grid;
+  gap: 7px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 750;
+}
+.form-grid .wide { grid-column: 1 / -1; }
+.token-picker-field {
+  display: grid;
+  gap: 7px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 750;
+}
+.token-picker {
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  padding: 10px;
+  background: rgba(255, 255, 255, .42);
+  display: grid;
+  gap: 10px;
+}
+:root[data-theme="dark"] .token-picker {
+  background: rgba(255, 255, 255, .035);
+}
+.token-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-height: 32px;
+  align-items: center;
+}
+.token-chip {
+  border: 1px solid rgba(63, 111, 92, .22);
+  background: rgba(63, 111, 92, .12);
+  color: var(--moss);
+  border-radius: 999px;
+  padding: 6px 9px;
+  font-size: 12px;
+  font-weight: 850;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.token-chip span {
+  opacity: .7;
+}
+.token-empty {
+  color: var(--subtle);
+  font-size: 12px;
+  font-weight: 760;
+}
+.token-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+.token-entry .input,
+.token-entry .combo-input {
+  width: 100%;
+}
+.combo-input {
+  position: relative;
+  display: block;
+  width: 100%;
+}
+.combo-input .input {
+  width: 100%;
+  padding-right: 46px;
+}
+.combo-trigger {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  color: var(--muted);
+  font-size: 15px;
+  font-weight: 900;
+  line-height: 1;
+  transition: background .14s, color .14s, transform .14s;
+}
+.combo-trigger:hover,
+.combo-trigger[aria-expanded="true"] {
+  background: rgba(169, 87, 42, .10);
+  color: var(--clay);
+}
+.combo-trigger[aria-expanded="true"] {
+  transform: translateY(-50%) rotate(180deg);
+}
+.combo-menu {
+  position: absolute;
+  z-index: 80;
+  left: 0;
+  right: 0;
+  top: calc(100% + 8px);
+  display: grid;
+  gap: 4px;
+  max-height: 260px;
+  overflow: auto;
+  padding: 7px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: rgba(255, 253, 248, .98);
+  box-shadow: 0 18px 42px rgba(55, 45, 34, .16);
+}
+.combo-menu button {
+  border: 0;
+  border-radius: 12px;
+  padding: 10px 12px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 850;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.combo-menu button:hover,
+.combo-menu button.active {
+  background: rgba(169, 87, 42, .12);
+  color: var(--clay);
+}
+:root[data-theme="dark"] .combo-trigger:hover,
+:root[data-theme="dark"] .combo-trigger[aria-expanded="true"] {
+  background: rgba(213, 141, 104, .12);
+  color: #efb188;
+}
+:root[data-theme="dark"] .combo-menu {
+  background: rgba(25, 29, 28, .98);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, .34);
+}
+:root[data-theme="dark"] .combo-menu button:hover,
+:root[data-theme="dark"] .combo-menu button.active {
+  background: rgba(239, 177, 136, .10);
+  color: #efb188;
+}
+.small-textarea {
+  min-height: 130px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.62);
+  color: var(--ink);
+  border-radius: 16px;
+  padding: 12px 14px;
+  outline: none;
+  resize: vertical;
+}
+.management-actions {
+  padding: 0 20px 20px;
+  display: flex;
+  gap: 10px;
+}

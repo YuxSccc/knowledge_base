@@ -1,0 +1,201 @@
+.settings-workspace {
+  width: min(1600px, 100%);
+  margin: 0 auto;
+}
+.auth-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
+  padding: 0 20px 20px;
+}
+.auth-card {
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: rgba(255, 255, 255, .5);
+  padding: var(--space-4);
+  display: grid;
+  gap: var(--space-3);
+}
+:root[data-theme="dark"] .auth-card,
+:root[data-theme="dark"] .settings-card {
+  background: rgba(255, 255, 255, .045);
+}
+.auth-card header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.auth-card h2 {
+  margin: 0;
+  font-family: "Avenir Next", "Segoe UI", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+  font-size: 18px;
+  letter-spacing: -0.025em;
+}
+.auth-card p {
+  margin: 4px 0 0;
+  color: var(--muted);
+}
+.auth-card dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+  margin: 0;
+}
+.auth-card dt {
+  color: var(--subtle);
+  font-size: 11px;
+  font-weight: 850;
+  text-transform: uppercase;
+  letter-spacing: .06em;
+}
+.auth-card dd {
+  margin: 3px 0 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.status-pill {
+  border-radius: 999px;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 900;
+  white-space: nowrap;
+}
+.status-pill.ok {
+  color: var(--moss);
+  background: rgba(63, 111, 92, .13);
+  border: 1px solid rgba(63, 111, 92, .24);
+}
+.status-pill.warn {
+  color: var(--clay);
+  background: rgba(197, 98, 53, .13);
+  border: 1px solid rgba(197, 98, 53, .24);
+}
+.auth-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.auth-actions button {
+  min-width: 76px;
+  height: 38px;
+  min-height: 0;
+  padding: 0 13px;
+  border-radius: 14px;
+  font-size: 13px;
+  box-shadow: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.auth-actions .accent-action {
+  color: var(--clay);
+  border-color: rgba(169, 87, 42, .24);
+  background: rgba(169, 87, 42, .08);
+}
+.auth-actions .accent-action:hover {
+  background: rgba(169, 87, 42, .14);
+}
+:root[data-theme="dark"] .auth-actions .accent-action {
+  color: #efb188;
+  border-color: rgba(239, 177, 136, .22);
+  background: rgba(239, 177, 136, .08);
+}
+:root[data-theme="dark"] .auth-actions .accent-action:hover {
+  background: rgba(239, 177, 136, .13);
+}
+.auth-error {
+  margin: 0;
+  color: #9b342c;
+  background: rgba(197, 61, 53, .1);
+  border: 1px solid rgba(197, 61, 53, .16);
+  border-radius: 14px;
+  padding: 10px 12px;
+  overflow-wrap: anywhere;
+}
+:root[data-theme="dark"] .auth-error {
+  color: #f0a093;
+}
+
+.settings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
+  padding: 0 20px 20px;
+}
+.settings-card {
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: rgba(255, 255, 255, .48);
+  padding: var(--space-4);
+  display: grid;
+  gap: var(--space-4);
+}
+.settings-card header {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  align-items: flex-start;
+  border-bottom: 1px solid rgba(52, 43, 31, .08);
+  padding-bottom: var(--space-3);
+}
+:root[data-theme="dark"] .settings-card header {
+  border-bottom-color: rgba(232, 222, 203, .1);
+}
+.settings-card h2 {
+  margin: 0 0 var(--space-1);
+  font-family: "Avenir Next", "Segoe UI", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+  font-size: 20px;
+  letter-spacing: -0.035em;
+}
+.setting-field {
+  display: grid;
+  grid-template-columns: minmax(150px, .36fr) minmax(0, 1fr);
+  gap: var(--space-3);
+  align-items: start;
+}
+.settings-fields {
+  display: grid;
+  gap: var(--space-4);
+}
+.settings-fields.compact {
+  border-top: 1px solid rgba(52, 43, 31, .08);
+  padding-top: var(--space-3);
+}
+:root[data-theme="dark"] .settings-fields.compact {
+  border-top-color: rgba(232, 222, 203, .1);
+}
+.setting-label {
+  display: grid;
+  gap: var(--space-1);
+}
+.setting-label strong {
+  line-height: 1.25;
+}
+.setting-label small {
+  color: var(--subtle);
+  font-size: 11px;
+}
+.setting-control {
+  display: grid;
+}
+.masked-secret {
+  grid-column: 2;
+  color: var(--muted);
+  background: rgba(33, 28, 22, .045);
+  border: 1px solid rgba(39, 47, 42, .08);
+  border-radius: 12px;
+  padding: 8px 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  letter-spacing: .03em;
+}
+:root[data-theme="dark"] .masked-secret {
+  background: rgba(255, 255, 255, .045);
+  border-color: rgba(232, 222, 203, .12);
+}
+.setting-field .input,
+.setting-field .combo-input {
+  width: 100%;
+}
