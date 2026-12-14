@@ -283,7 +283,7 @@
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
-.job-failed-count { color: var(--danger); }
+.job-failed-count { color: var(--clay); }
 .job-failures ul {
   display: grid;
   gap: 6px;

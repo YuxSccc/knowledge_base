@@ -72,3 +72,24 @@ test("Ask keeps Evidence visible while diagnostics and the unopened note stay ou
   await page.locator(".history-row").getByText(result.query, { exact: true }).click();
   await page.getByText("Note body").waitFor({ state: "hidden" });
 });
+
+test("desktop and narrow layouts keep navigation and Library controls in view", async t => {
+  const page = await openConsole(t, "settings", { "/api/settings": { settings } });
+  await page.locator(".model-fields").waitFor();
+  const fits = async selector => {
+    const fitsViewport = await page.locator(selector).first().evaluate(el =>
+      el.getBoundingClientRect().right <= window.innerWidth && document.body.scrollWidth <= window.innerWidth);
+    assert.equal(fitsViewport, true, selector);
+  };
+  await page.setViewportSize({ width: 390, height: 844 });
+  await fits(".nav");
+  await fits(".settings-section");
+  await page.locator(".nav").getByText("Library").click();
+  await page.locator(".library-row").waitFor();
+  await fits(".library-pages");
+  await fits(".library-filters select:last-child");
+  await page.setViewportSize({ width: 1281, height: 800 });
+  await page.locator(".nav").getByText("Ask").click();
+  await page.locator(".history-row").waitFor();
+  await fits(".debug-panel");
+});

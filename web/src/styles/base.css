@@ -56,7 +56,6 @@ html, body, #root { min-height: 100%; }
 body {
   margin: 0;
   min-height: 100vh;
-  min-width: 1180px;
   background: var(--app-bg);
   color: var(--ink);
 }
@@ -70,18 +69,7 @@ body::before {
   background-size: cover;
 }
 button, input, textarea, select { font: inherit; }
-select {
-  appearance: none;
-  background-image:
-    linear-gradient(45deg, transparent 50%, currentColor 50%),
-    linear-gradient(135deg, currentColor 50%, transparent 50%);
-  background-position:
-    calc(100% - 18px) 52%,
-    calc(100% - 12px) 52%;
-  background-size: 6px 6px, 6px 6px;
-  background-repeat: no-repeat;
-  padding-right: 34px !important;
-}
+select { padding-right: 10px; }
 button { cursor: pointer; color: inherit; }
 a { color: inherit; }
 ::selection {
@@ -209,7 +197,7 @@ h1 {
   font-weight: 800;
   transition: background .16s, color .16s;
 }
-.nav button.active.active {
+.nav button.active {
   background: #2b241d;
   color: var(--ink-inverse);
 }
@@ -240,22 +228,6 @@ h1 {
 .theme-toggle:hover {
   color: var(--ink);
 }
-.top-meta {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 780;
-}
-.top-meta span {
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: rgba(255, 255, 255, .36);
-  padding: 7px 10px;
-}
-
 .panel {
   background:
     radial-gradient(circle at 0 0, rgba(45, 95, 154, .045), transparent 38%),
@@ -268,7 +240,6 @@ h1 {
   animation: surface-in .18s ease both;
 }
 :root[data-theme="dark"] .nav,
-:root[data-theme="dark"] .top-meta span,
 :root[data-theme="dark"] .theme-toggle {
   background: rgba(255, 255, 255, .06);
 }
@@ -335,6 +306,7 @@ h1 {
   padding: 8px 12px;
   font-size: 13px;
 }
+:root[data-theme="dark"] .primary { background: var(--ink); }
 .primary:disabled { opacity: .5; cursor: not-allowed; }
 .input, .query-box, .add-box, select, .small-textarea, .modal-textarea {
   border: 1px solid var(--line);

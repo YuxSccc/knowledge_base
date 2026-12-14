@@ -6,12 +6,37 @@
 @import "./styles/series.css";
 @import "./styles/add.css";
 
-@media (max-width: 1280px) {
-  body { min-width: 0; }
-  .topbar, .ask-workspace, .library-workspace, .add-workspace, .management-workspace, .setting-row { grid-template-columns: 1fr; }
-  .split-handle { display: none; }
-  .history-panel, .debug-panel, .library-detail { position: static; max-height: none; }
-  .library-row { grid-template-columns: 1fr; }
+@media (max-width: 1220px) {
+  .management-workspace { grid-template-columns: minmax(0, 1fr); }
+  .management-list { min-height: auto; }
   .visual-enhanced-header, .visual-cost-card { grid-template-columns: 1fr; display: grid; }
   .cost-pill { text-align: left; }
+}
+@media (max-width: 1000px) {
+  .ask-workspace { grid-template-columns: minmax(0, 1fr); min-height: 0; }
+  .history-panel, .debug-panel { position: static; max-height: none; }
+  .history-panel { order: 1; }
+  .history-list { max-height: 320px; }
+}
+@media (max-width: 900px) {
+  .shell { padding: 12px; }
+  .topbar {
+    flex-direction: column;
+    align-items: stretch;
+    position: relative;
+    border-radius: 20px;
+    padding: 10px;
+    margin-bottom: 14px;
+    gap: 10px;
+  }
+  .brand-lockup { min-width: 0; flex-basis: auto; gap: 8px; }
+  .brand-mark-shell { width: 44px; height: 44px; border-radius: 14px; padding: 4px; }
+  h1 { font-size: 17px; }
+  .theme-toggle { position: absolute; top: 14px; right: 12px; }
+  .top-chrome { margin-left: 0; }
+  .nav { width: 100%; }
+  .nav button { flex: 1 0 auto; font-size: clamp(12px, 3.6vw, 15px); padding: 8px 4px; }
+  .panel-title, .management-actions { flex-wrap: wrap; }
+  .form-grid { grid-template-columns: minmax(0, 1fr); }
+  .form-grid label, .form-grid .input { min-width: 0; }
 }

@@ -1,9 +1,9 @@
 .ask-workspace {
   display: grid;
-  grid-template-columns: 300px minmax(620px, 1fr) 390px;
+  grid-template-columns: clamp(210px, 21vw, 300px) minmax(0, 1fr) clamp(270px, 27vw, 390px);
   gap: var(--space-4);
   align-items: start;
-  min-height: calc(100vh - 104px);
+  min-height: calc(100vh - 154px);
 }
 .history-panel, .debug-panel {
   position: sticky;
@@ -36,7 +36,7 @@
   display: block;
 }
 
-.ask-center { display: grid; gap: 18px; }
+.ask-center { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
 .answer-markdown {
   padding: 0;
   line-height: 1.76;
