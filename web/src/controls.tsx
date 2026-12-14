@@ -38,6 +38,7 @@ export function ConfirmDialog({
 }
 
 export function ComboInput({
+  ariaLabel,
   value,
   onChange,
   suggestions,
@@ -50,6 +51,7 @@ export function ComboInput({
 }: {
   value: string;
   onChange: (value: string) => void;
+  ariaLabel?: string;
   suggestions?: string[];
   placeholder?: string;
   type?: string;
@@ -82,6 +84,7 @@ export function ComboInput({
     <span ref={rootRef} className={`combo-input ${open ? "open" : ""}`}>
       <input
         className="input"
+        aria-label={ariaLabel}
         type={type}
         value={value}
         placeholder={placeholder}

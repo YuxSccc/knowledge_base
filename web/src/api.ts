@@ -94,18 +94,15 @@ export const api = {
   classifyAllSeries(): Promise<{ results: Array<Record<string, unknown>> }> {
     return request("/api/series/classify", { method: "POST" });
   },
-  settings(): Promise<{ settings: AppSetting[] }> {
+  settings(): Promise<{ settings: AppSetting[]; query_parser_model_override?: string }> {
     return request("/api/settings");
   },
-  saveSetting(key: string, value: string, isSecret: boolean): Promise<Record<string, unknown>> {
+  saveSettings(changes: Record<string, string | null>): Promise<{ updated: number; deleted: number }> {
     return request("/api/settings", {
-      method: "POST",
+      method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ key, value, is_secret: isSecret })
+      body: JSON.stringify({ changes }),
     });
-  },
-  deleteSetting(key: string): Promise<{ deleted: number }> {
-    return request(`/api/settings/${encodeURIComponent(key)}`, { method: "DELETE" });
   },
   bilibiliAuthStatus(): Promise<BilibiliAuthStatus> {
     return request("/api/auth/bilibili/status?online=true");
@@ -129,10 +126,18 @@ async function request<T>(input: string, init?: RequestInit): Promise<T> {
   const contentType = response.headers.get("content-type") || "";
   if (!response.ok) {
     const text = await response.text();
+    if (contentType.includes("application/json")) {
+      const detail = JSON.parse(text).detail;
+      if (typeof detail === "string") throw new Error(detail);
+    }
     throw new Error(`${response.status} ${response.statusText}: ${text}`);
   }
   if (!contentType.includes("application/json")) {
     const text = await response.text();
+    if (contentType.includes("application/json")) {
+      const detail = JSON.parse(text).detail;
+      if (typeof detail === "string") throw new Error(detail);
+    }
     throw new Error(`Expected JSON from ${input}, got ${contentType || "unknown content type"}: ${text.slice(0, 120)}`);
   }
   return response.json() as Promise<T>;

@@ -9,8 +9,6 @@
 @media (max-width: 1280px) {
   body { min-width: 0; }
   .topbar, .ask-workspace, .library-workspace, .add-workspace, .management-workspace, .setting-row { grid-template-columns: 1fr; }
-  .settings-grid, .setting-field { grid-template-columns: 1fr; }
-  .masked-secret, .setting-field .input { grid-column: 1; }
   .split-handle { display: none; }
   .history-panel, .debug-panel, .library-detail { position: static; max-height: none; }
   .library-row { grid-template-columns: 1fr; }

@@ -164,3 +164,9 @@ def test_database_write_failure_rolls_back_batch(tmp_path: Path) -> None:
 
     assert response.status_code == 500
     assert _settings(client) == original
+
+
+def test_query_parser_environment_override_is_visible_in_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("KB_QUERY_PARSER_MODEL", "  custom-parser  ")
+    client = TestClient(create_app(tmp_path))
+    assert client.get("/api/settings").json()["query_parser_model_override"] == "custom-parser"

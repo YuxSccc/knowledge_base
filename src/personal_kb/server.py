@@ -386,7 +386,10 @@ def create_app(root: Path | None = None) -> FastAPI:
                     "updated_at": (row or {}).get("updated_at"),
                 }
             )
-        return {"settings": settings}
+        return {
+            "settings": settings,
+            "query_parser_model_override": os.environ.get("KB_QUERY_PARSER_MODEL", "").strip(),
+        }
 
     def apply_settings_changes(
         changes: dict[str, Any],

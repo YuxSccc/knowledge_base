@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { api } from "./api";
 import type { AppSetting, BilibiliAuthStatus, BilibiliQrLogin, ZsxqAuthStatus } from "./types";
 import { ComboInput } from "./controls";
@@ -55,34 +55,209 @@ function settingSuggestions(key: string, baseUrl: string) {
   return [...QWEN_MODELS, ...GPT_MODELS];
 }
 
-function usesCodexAnswerModel(key: string, drafts: Record<string, string>) {
-  return key === "KB_ANSWER_MODEL" && drafts.KB_ANSWER_BACKEND === "codex_subagent";
-}
+type Changes = Record<string, string | null>;
 
-const SETTINGS_GROUP_ORDER = [
-  "LLM",
-  "Answer",
-  "Normalize",
-  "Embedding",
-  "Rerank",
-  "Elasticsearch",
-  "ASR",
-  "Visual",
+const common = [
+  "KB_LLM_MODEL", "KB_CODEX_MODEL", "KB_CODEX_REASONING_EFFORT", "KB_ANSWER_BACKEND",
+  "KB_NORMALIZE_BACKEND", "KB_VISUAL_FRAME_SELECTION_MODEL", "KB_VISUAL_VISION_MODEL",
 ];
+const connections = ["KB_LLM_BASE_URL", "KB_LLM_API_KEY", "KB_ZSXQ_ACCESS_TOKEN"];
+const inherited: Record<string, string> = {
+  KB_ANSWER_MODEL: "KB_LLM_MODEL",
+  KB_EMBEDDING_BASE_URL: "KB_LLM_BASE_URL",
+  KB_EMBEDDING_API_KEY: "KB_LLM_API_KEY",
+  KB_RERANK_API_KEY: "KB_LLM_API_KEY",
+};
+const labels: Record<string, string> = {
+  KB_LLM_MODEL: "API text model", KB_LLM_BASE_URL: "API base URL", KB_LLM_API_KEY: "API key",
+  KB_LLM_TEMPERATURE: "API temperature", KB_LLM_TIMEOUT_SECONDS: "API timeout (s)",
+  KB_ANSWER_MODEL: "API answer model", KB_ANSWER_TEMPERATURE: "API answer temperature",
+  KB_CODEX_REASONING_EFFORT: "Reasoning effort",
+};
 
 export function SettingsPage() {
   const [settings, setSettings] = useState<AppSetting[]>([]);
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [initialDrafts, setInitialDrafts] = useState<Record<string, string>>({});
-  const [bilibiliStatus, setBilibiliStatus] = useState<BilibiliAuthStatus | null>(null);
-  const [zsxqStatus, setZsxqStatus] = useState<ZsxqAuthStatus | null>(null);
+  const [changes, setChanges] = useState<Changes>({});
+  const [connectionsOpen, setConnectionsOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+  const [parserOverride, setParserOverride] = useState("");
+  const byKey = Object.fromEntries(settings.map(setting => [setting.key, setting]));
+  const count = Object.keys(changes).length;
+  const advanced = settings.filter(s => !common.includes(s.key) && !connections.includes(s.key));
+  const groups = Array.from(new Set(advanced.map(s => s.group)));
+
+  useEffect(() => { load().catch(err => setError(String(err))); }, []);
+
+  async function load() {
+    const response = await api.settings();
+    setSettings(response.settings);
+    setParserOverride(response.query_parser_model_override || "");
+    setChanges({});
+    setError("");
+  }
+
+  function value(key: string): string {
+    if (changes[key] === null) return "Reset on save";
+    if (changes[key] !== undefined) return changes[key];
+    if (byKey[key]?.source === "default" && inherited[key]) return value(inherited[key]);
+    return byKey[key]?.value || "";
+  }
+
+  function edit(key: string, next: string | null | undefined) {
+    const updated = { ...changes };
+    const row = byKey[key];
+    const original = row.source === "default" && inherited[key] ? value(inherited[key]) : row.value;
+    if (next === undefined || (next !== null && (row.is_secret ? !next.trim() : next === original))) {
+      delete updated[key];
+    } else {
+      updated[key] = next;
+    }
+    setChanges(updated);
+    setMessage("");
+    setError("");
+  }
+
+  async function save() {
+    setSaving(true);
+    setError("");
+    setMessage("");
+    try {
+      await api.saveSettings(changes);
+      setMessage("Saved " + count + (count === 1 ? " change." : " changes."));
+      await load();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const url = value("KB_LLM_BASE_URL");
+  const provider = url.includes("dashscope.aliyuncs.com") ? "百炼 API" : "API";
+  const apiModel = value("KB_LLM_MODEL");
+  const codex = value("KB_CODEX_MODEL") + " · " + value("KB_CODEX_REASONING_EFFORT");
+
+  function field(key: string, compact = false) {
+    const row = byKey[key];
+    if (!row) return null;
+    const label = labels[key] || row.label;
+    const reset = changes[key] === null;
+    const source = key in changes ? (reset ? "Reset on save" : "Edited")
+      : row.source === "database" ? "Saved" : row.source === "environment" ? "Environment"
+      : inherited[key] ? "Shared" : "Default";
+    const backend = key.endsWith("_BACKEND");
+    const suggestions = settingSuggestions(key, url);
+    return (
+      <div className="setting-field" key={key} data-setting={key}>
+        <div className="setting-label">
+          {!compact && <strong>{label}</strong>}
+          <small>{source}</small>
+          {(row.source === "database" || key in changes) && (
+            <button type="button" className="setting-reset" onClick={() => edit(key, key in changes ? undefined : null)}>
+              {key in changes ? "Undo" : "Reset"}
+            </button>
+          )}
+        </div>
+        {reset ? <span className="reset-hint">使用环境变量或默认值</span> :
+          backend || key === "KB_CODEX_REASONING_EFFORT" ? (
+            <select className="input" aria-label={label} value={value(key)} onChange={e => edit(key, e.target.value)}>
+              {Array.from(new Set([...suggestions, value(key)])).map(option => (
+                <option key={option} value={option}>{backend ? (option === "codex_subagent" ? "Codex" : provider) : option}</option>
+              ))}
+            </select>
+          ) : (
+            <ComboInput
+              ariaLabel={label}
+              type={row.is_secret ? "password" : "text"}
+              value={row.is_secret ? changes[key] || "" : value(key)}
+              suggestions={suggestions}
+              placeholder={row.is_secret ? (row.has_value ? "已配置 · 输入新值以替换" : "未配置") : ""}
+              onChange={next => edit(key, next)}
+            />
+          )}
+      </div>
+    );
+  }
+
+  function route(task: "answer" | "normalize", label: string, hint: string) {
+    const key = task === "answer" ? "KB_ANSWER_BACKEND" : "KB_NORMALIZE_BACKEND";
+    const model = value(key) === "codex_subagent" ? codex : task === "answer" ? value("KB_ANSWER_MODEL") : apiModel;
+    return (
+      <div className="model-route" data-task={task}>
+        <div><strong>{label}</strong><small>{hint}</small></div>
+        {field(key, true)}
+        <output>{changes[key] === null ? "Reset on save" : model}</output>
+      </div>
+    );
+  }
+
+  return (
+    <section className="settings-workspace">
+      <section className="panel settings-panel">
+        <div className="panel-title settings-header">
+          <span>Settings</span>
+          <div className="panel-actions">
+            {count > 0 && <button className="ghost" disabled={saving} onClick={() => { setChanges({}); setError(""); }}>Discard</button>}
+            <button className="primary compact" disabled={!count || saving} onClick={save}>
+              {saving ? "Saving…" : count ? "Save changes (" + count + ")" : "Save changes"}
+            </button>
+          </div>
+        </div>
+        {message && <div role="status" className="notice">{message}</div>}
+        {error && <div role="alert" className="error">{error}</div>}
+        {!settings.length && !error && <div className="empty-state">Loading settings…</div>}
+        {!!settings.length && <fieldset className="settings-body" disabled={saving}>
+          <legend className="settings-heading">Models</legend>
+          <div className="model-fields">
+            {field("KB_CODEX_MODEL")}
+            {field("KB_CODEX_REASONING_EFFORT")}
+            {field("KB_LLM_MODEL")}
+          </div>
+          <h2 className="settings-heading">Tasks</h2>
+          <div className="model-route" data-task="query">
+            <div><strong>Query parsing</strong><small>提取作者、主题、日期等检索条件</small></div>
+            <span>{provider}</span><output>{parserOverride || apiModel}{parserOverride && " · Environment"}</output>
+          </div>
+          {route("answer", "Answer", "根据 Evidence 生成回答")}
+          {route("normalize", "Normalize", "将原文整理为笔记和主题卡片")}
+          <div className="model-route visual-route">
+            <div><strong>Video</strong><small>视频选帧和画面识别 · {provider}</small></div>
+            {field("KB_VISUAL_FRAME_SELECTION_MODEL")}
+            {field("KB_VISUAL_VISION_MODEL")}
+          </div>
+          <details className="settings-section" onToggle={e => setConnectionsOpen(e.currentTarget.open)}>
+            <summary>Connections <span>API · Bilibili · 知识星球</span></summary>
+            <div className="field-pair">{field("KB_LLM_BASE_URL")}{field("KB_LLM_API_KEY")}</div>
+            {connectionsOpen && <SourceAuthPanel key={byKey.KB_ZSXQ_ACCESS_TOKEN?.updated_at || "initial"} token={field("KB_ZSXQ_ACCESS_TOKEN")} />}
+          </details>
+          <details className="settings-section">
+            <summary>Advanced <span>API · Retrieval · ASR · 运行参数</span></summary>
+            {groups.map(group => (
+              <section key={group} className="advanced-group">
+                <h3>{group === "LLM" ? "API" : group}</h3>
+                {group === "Answer" && <p>API answer model 和 temperature 仅在使用 API 回答时生效。</p>}
+                {group === "Embedding" && <p>修改向量模型或维度后需要重建向量索引。</p>}
+                <div className="field-pair">{advanced.filter(row => row.group === group).map(row => field(row.key))}</div>
+              </section>
+            ))}
+          </details>
+        </fieldset>}
+      </section>
+    </section>
+  );
+}
+
+function SourceAuthPanel({ token }: { token: ReactNode }) {
+  const [bilibili, setBilibiliStatus] = useState<BilibiliAuthStatus | null>(null);
+  const [zsxq, setZsxqStatus] = useState<ZsxqAuthStatus | null>(null);
   const [qrLogin, setQrLogin] = useState<BilibiliQrLogin | null>(null);
   const [qrStatus, setQrStatus] = useState("");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
 
   useEffect(() => {
-    refreshSettings();
     refreshAuthStatuses();
   }, []);
 
@@ -112,19 +287,6 @@ export function SettingsPage() {
     };
   }, [qrLogin]);
 
-  async function refreshSettings() {
-    try {
-      const response = await api.settings();
-      const nextDrafts = Object.fromEntries(response.settings.map((setting) => [setting.key, setting.value || ""]));
-      setSettings(response.settings);
-      setDrafts(nextDrafts);
-      setInitialDrafts(nextDrafts);
-      setError("");
-    } catch (err) {
-      setError(String(err));
-    }
-  }
-
   async function refreshAuthStatuses() {
     const [bilibili, zsxq] = await Promise.allSettled([api.bilibiliAuthStatus(), api.zsxqAuthStatus()]);
     if (bilibili.status === "fulfilled") setBilibiliStatus(bilibili.value);
@@ -150,220 +312,50 @@ export function SettingsPage() {
     setQrStatus("");
   }
 
-  async function saveGroup(group: string, rows: AppSetting[]) {
-    const changed = rows.filter((setting) => {
-      if (usesCodexAnswerModel(setting.key, drafts)) return false;
-      const value = drafts[setting.key] || "";
-      if (setting.is_secret) return Boolean(value.trim());
-      return value !== (initialDrafts[setting.key] || "");
-    });
-    if (!changed.length) {
-      setMessage(`${group} 没有需要保存的修改。`);
-      setError("");
-      return;
-    }
-    try {
-      for (const setting of changed) {
-        const value = drafts[setting.key] || "";
-        await api.saveSetting(setting.key, value, setting.is_secret);
-      }
-      setMessage(`${group} 已保存 ${changed.length} 项，并重载运行时配置。`);
-      await refreshSettings();
-    } catch (err) {
-      setError(String(err));
-    }
-  }
-
-  const groups = useMemo(() => {
-    const map = new Map<string, AppSetting[]>();
-    for (const setting of settings) {
-      if (setting.group === "Sources") continue;
-      const rows = map.get(setting.group) || [];
-      rows.push(setting);
-      map.set(setting.group, rows);
-    }
-    return Array.from(map.entries()).sort(([left], [right]) => {
-      const leftIndex = SETTINGS_GROUP_ORDER.indexOf(left);
-      const rightIndex = SETTINGS_GROUP_ORDER.indexOf(right);
-      if (leftIndex >= 0 || rightIndex >= 0) {
-        return (leftIndex >= 0 ? leftIndex : 999) - (rightIndex >= 0 ? rightIndex : 999);
-      }
-      return left.localeCompare(right);
-    });
-  }, [settings]);
-  const sourceSettings = useMemo(() => settings.filter((setting) => setting.group === "Sources"), [settings]);
-
   return (
-    <section className="settings-workspace">
-      <section className="panel settings-panel">
-        <div className="panel-title">
-          <span>Settings</span>
-          <button className="ghost" onClick={() => { refreshSettings(); refreshAuthStatuses(); }}>Refresh</button>
-        </div>
-        <SourceAuthPanel
-          bilibili={bilibiliStatus}
-          zsxq={zsxqStatus}
-          sourceSettings={sourceSettings}
-          drafts={drafts}
-          setDrafts={setDrafts}
-          onRefresh={refreshAuthStatuses}
-          onBilibiliLogin={startBilibiliLogin}
-          onSaveZsxq={() => saveGroup("知识星球", sourceSettings.filter((setting) => setting.key.startsWith("KB_ZSXQ_")))}
-        />
-        <div className="settings-grid">
-          {groups.map(([group, rows]) => (
-          <section className="settings-card" key={group}>
-            <header>
-              <div>
-                <h2>{group}</h2>
-              </div>
-              <button className="primary compact" onClick={() => saveGroup(group, rows)}>Save {group}</button>
-            </header>
-            <SettingsFields rows={rows} drafts={drafts} setDrafts={setDrafts} />
-          </section>
-        ))}
-        </div>
-        {message && <div className="notice">{message}</div>}
-        {error && <div className="error">{error}</div>}
+    <>
+      <section className="auth-grid">
+        <article className="auth-card">
+          <header>
+            <div>
+              <h2>Bilibili</h2>
+              <p>{bilibili?.uname || bilibili?.mid || "Bilibili cookie"}</p>
+            </div>
+            <StatusPill ok={Boolean(bilibili?.logged_in)} text={bilibili?.logged_in ? "已登录" : "需登录"} />
+          </header>
+          <dl>
+            <div><dt>Cookie</dt><dd>{bilibili?.cookie_present ? "已找到" : "缺失"}</dd></div>
+            <div><dt>过期时间</dt><dd>{bilibili?.expires_at ? formatDateTime(bilibili.expires_at) : "未知"}</dd></div>
+          </dl>
+          {bilibili?.error && <p className="auth-error">{bilibili.error}</p>}
+          <div className="auth-actions">
+            <button className="secondary" onClick={refreshAuthStatuses}>检测</button>
+            <button className="secondary accent-action" onClick={startBilibiliLogin}>扫码登录</button>
+          </div>
+        </article>
+        <article className="auth-card">
+          <header>
+            <div>
+              <h2>知识星球</h2>
+              <p>{zsxq?.configured ? "Access token" : "未配置 token"}</p>
+            </div>
+            <StatusPill ok={Boolean(zsxq?.valid)} text={zsxq?.valid ? "有效" : "无效"} />
+          </header>
+          <dl>
+            <div><dt>配置</dt><dd>{zsxq?.configured ? "已配置" : "未配置"}</dd></div>
+            <div><dt>可见星球</dt><dd>{zsxq?.groups_count ?? "未知"}</dd></div>
+          </dl>
+          {token}
+          {zsxq?.error && <p className="auth-error">{zsxq.error}</p>}
+          <div className="auth-actions">
+            <button className="secondary" onClick={refreshAuthStatuses}>检测</button>
+          </div>
+        </article>
       </section>
-      {qrLogin && (
-        <BilibiliQrDialog
-          login={qrLogin}
-          status={qrStatus}
-          onClose={closeBilibiliLogin}
-        />
-      )}
-    </section>
-  );
-}
-
-function SourceAuthPanel({
-  bilibili,
-  zsxq,
-  sourceSettings,
-  drafts,
-  setDrafts,
-  onRefresh,
-  onBilibiliLogin,
-  onSaveZsxq,
-}: {
-  bilibili: BilibiliAuthStatus | null;
-  zsxq: ZsxqAuthStatus | null;
-  sourceSettings: AppSetting[];
-  drafts: Record<string, string>;
-  setDrafts: (drafts: Record<string, string>) => void;
-  onRefresh: () => void;
-  onBilibiliLogin: () => void;
-  onSaveZsxq: () => void;
-}) {
-  const zsxqRows = sourceSettings.filter((setting) => setting.key === "KB_ZSXQ_ACCESS_TOKEN");
-  return (
-    <section className="auth-grid">
-      <article className="auth-card">
-        <header>
-          <div>
-            <h2>Bilibili</h2>
-            <p>{bilibili?.uname || bilibili?.mid || "Bilibili cookie"}</p>
-          </div>
-          <StatusPill ok={Boolean(bilibili?.logged_in)} text={bilibili?.logged_in ? "已登录" : "需登录"} />
-        </header>
-        <dl>
-          <div><dt>Cookie</dt><dd>{bilibili?.cookie_present ? "已找到" : "缺失"}</dd></div>
-          <div><dt>过期时间</dt><dd>{bilibili?.expires_at ? formatDateTime(bilibili.expires_at) : "未知"}</dd></div>
-        </dl>
-        {bilibili?.error && <p className="auth-error">{bilibili.error}</p>}
-        <div className="auth-actions">
-          <button className="secondary" onClick={onRefresh}>检测</button>
-          <button className="secondary accent-action" onClick={onBilibiliLogin}>扫码登录</button>
-        </div>
-      </article>
-      <article className="auth-card">
-        <header>
-          <div>
-            <h2>知识星球</h2>
-            <p>{zsxq?.configured ? "Access token" : "未配置 token"}</p>
-          </div>
-          <StatusPill ok={Boolean(zsxq?.valid)} text={zsxq?.valid ? "有效" : "无效"} />
-        </header>
-        <dl>
-          <div><dt>配置</dt><dd>{zsxq?.configured ? "已配置" : "未配置"}</dd></div>
-          <div><dt>可见星球</dt><dd>{zsxq?.groups_count ?? "未知"}</dd></div>
-        </dl>
-        <SettingsFields rows={zsxqRows} drafts={drafts} setDrafts={setDrafts} compact />
-        {zsxq?.error && <p className="auth-error">{zsxq.error}</p>}
-        <div className="auth-actions">
-          <button className="secondary" onClick={onRefresh}>检测</button>
-          <button className="secondary accent-action" onClick={onSaveZsxq}>保存配置</button>
-        </div>
-      </article>
-    </section>
-  );
-}
-
-function SettingsFields({
-  rows,
-  drafts,
-  setDrafts,
-  compact = false,
-}: {
-  rows: AppSetting[];
-  drafts: Record<string, string>;
-  setDrafts: (drafts: Record<string, string>) => void;
-  compact?: boolean;
-}) {
-  return (
-    <div className={compact ? "settings-fields compact" : "settings-fields"}>
-      {rows.map((setting) => {
-        const codexAnswer = usesCodexAnswerModel(setting.key, drafts);
-        return (
-          <label className="setting-field" key={setting.key}>
-            <span className="setting-label">
-              <strong>{setting.label}</strong>
-              {codexAnswer && <small>跟随 Normalize 中的 Codex Model</small>}
-            </span>
-            {setting.is_secret && setting.has_value && (
-              <span className="masked-secret" aria-label={`${setting.label} is configured`}>
-                {formatMaskedSecret(setting.masked_value)}
-              </span>
-            )}
-            {codexAnswer ? (
-              <input className="input" value={drafts.KB_CODEX_MODEL || ""} readOnly />
-            ) : (
-              <SettingControl
-                setting={setting}
-                value={drafts[setting.key] || ""}
-                suggestions={settingSuggestions(setting.key, drafts.KB_LLM_BASE_URL || "")}
-                onChange={(value) => setDrafts({ ...drafts, [setting.key]: value })}
-              />
-            )}
-          </label>
-        );
-      })}
-    </div>
-  );
-}
-
-function SettingControl({
-  setting,
-  value,
-  suggestions,
-  onChange,
-}: {
-  setting: AppSetting;
-  value: string;
-  suggestions: string[];
-  onChange: (value: string) => void;
-}) {
-  return (
-    <span className="setting-control">
-      <ComboInput
-        type={setting.is_secret ? "password" : "text"}
-        value={value}
-        placeholder={setting.is_secret ? (setting.has_value ? "输入新值以更新" : "未配置") : ""}
-        suggestions={setting.is_secret ? [] : suggestions}
-        onChange={onChange}
-      />
-    </span>
+      {message && <div className="notice">{message}</div>}
+      {error && <div className="error">{error}</div>}
+      {qrLogin && <BilibiliQrDialog login={qrLogin} status={qrStatus} onClose={closeBilibiliLogin} />}
+    </>
   );
 }
 
@@ -391,11 +383,6 @@ function BilibiliQrDialog({ login, status, onClose }: { login: BilibiliQrLogin; 
       </div>
     </div>
   );
-}
-
-function formatMaskedSecret(maskedValue: string) {
-  const suffix = String(maskedValue || "").match(/([A-Za-z0-9_-]{4})$/)?.[1] || "";
-  return suffix ? `••••••••••••••••••••${suffix}` : "••••••••";
 }
 
 function formatQrStatus(value: string) {

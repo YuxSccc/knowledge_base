@@ -1,61 +1,6 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
-import { chromium } from "playwright";
-import { build } from "vite";
-
-// Serve an in-memory production build. No request in this suite can reach the user's KB.
-let browser;
-const files = new Map();
-before(async () => {
-  const { output } = await build({ logLevel: "error", build: { write: false } });
-  for (const file of output) {
-    const contentType = file.fileName.endsWith(".js") ? "text/javascript"
-      : file.fileName.endsWith(".css") ? "text/css" : "text/html";
-    files.set("/" + file.fileName, { contentType, body: file.code ?? file.source });
-  }
-  browser = await chromium.launch();
-});
-after(() => browser?.close());
-
-const item = { item_id: "sample", title: "Test note", creator: "Alex", published_at: "2026-12-01",
-  source_type: "pdf_document", topic_card_count: 1, health_status: "ok", normalized_status: "succeeded" };
-const result = { query: "Test query", answer_markdown: "Answer [E1]", schema: { mode: "topic_summary" },
-  citations: [{ ...item, id: "E1", summary: "Saved evidence", card_index: 1, topic: "Pricing" }],
-  retrieval: { hits: [], grouped_hits: [], bm25_hits: [], vector_hits: [] } };
-const fixtures = {
-  "/api/items": { items: [item], creators: ["Alex"], source_types: ["pdf_document"] },
-  "/api/items/sample": { item, normalized: { note_json: { doc_summary: "Note body" } } },
-  "/api/ask-history": { history: [{ history_id: "1", query: result.query, created_at: "2026-12-01", result }] },
-  "/api/series": { series: [] }, "/api/add-presets": { presets: [] }, "/api/add-jobs": { jobs: [] },
-  "/api/settings": { settings: [] }, "/api/auth/bilibili/status": {}, "/api/auth/zsxq/status": {},
-};
-
-async function openConsole(t, tab, overrides = {}) {
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-  page.setDefaultTimeout(4000);
-  const errors = [];
-  page.on("pageerror", error => errors.push(error.message));
-  t.after(async () => {
-    await page.close();
-    assert.deepEqual(errors, []);
-  });
-  await page.route("**/*", async route => {
-    const request = route.request();
-    const url = new URL(request.url());
-    const path = url.pathname === "/" ? "/index.html" : url.pathname;
-    if (files.has(path)) return route.fulfill(files.get(path));
-    if (!path.startsWith("/api/")) return route.fulfill({ status: 204 });
-    const handler = overrides[path] ?? fixtures[path];
-    if (!handler) {
-      errors.push("Unhandled API request " + path);
-      return route.fulfill({ status: 404 });
-    }
-    const json = typeof handler === "function" ? await handler(request, url) : handler;
-    await route.fulfill({ json });
-  });
-  await page.goto("http://kb.test/#" + tab);
-  return page;
-}
+import { test } from "node:test";
+import { item, openConsole, result } from "./browser.mjs";
 
 test("navigate all five pages, read a note, and open saved evidence", async t => {
   const page = await openConsole(t, "library");
@@ -69,4 +14,44 @@ test("navigate all five pages, read a note, and open saved evidence", async t =>
   await page.getByText(result.query, { exact: true }).click();
   await page.getByText("Saved evidence").click();
   await page.getByText("Note body").waitFor();
+});
+
+const settings = [
+  ["KB_LLM_MODEL", "qwen3.8-flash", "LLM"], ["KB_LLM_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1", "LLM"],
+  ["KB_LLM_API_KEY", "", "LLM", "database"], ["KB_CODEX_MODEL", "gpt-6.2-sol", "Normalize"],
+  ["KB_CODEX_REASONING_EFFORT", "high", "Normalize"], ["KB_NORMALIZE_BACKEND", "codex_subagent", "Normalize"],
+  ["KB_ANSWER_BACKEND", "codex_subagent", "Answer"], ["KB_ANSWER_MODEL", "qwen3.8-flash", "Answer"],
+  ["KB_ANSWER_TIMEOUT_SECONDS", "180", "Answer", "database"], ["KB_EMBEDDING_DIMENSION", "1024", "Embedding"],
+  ["KB_VISUAL_VISION_MODEL", "qwen3.7-flash", "Visual"], ["KB_VISUAL_FRAME_SELECTION_MODEL", "qwen3.7-flash", "Visual"],
+].map(([key, value, group, source = "default"]) =>
+  ({ key, value, group, label: key, source, is_secret: key.endsWith("_KEY"), has_value: true }));
+
+test("Settings previews shared models and saves edits and resets across sections together", async t => {
+  const writes = [];
+  const page = await openConsole(t, "settings", {
+    "/api/settings": req => {
+      if (req.method() === "GET") return { settings };
+      writes.push([req.method(), req.postDataJSON()]);
+      return {};
+    },
+  });
+  const field = key => page.locator('[data-setting="' + key + '"]');
+  const task = id => page.locator('[data-task="' + id + '"] output');
+  await field("KB_CODEX_MODEL").locator("input").fill("gpt-6.3-astra");
+  assert.match(await task("answer").innerText(), /gpt-6.3-astra/);
+  assert.match(await task("normalize").innerText(), /gpt-6.3-astra/);
+  await field("KB_ANSWER_BACKEND").locator("select").selectOption("openai_compatible");
+  await field("KB_LLM_MODEL").locator("input").fill("qwen3.7-plus");
+  assert.equal(await task("answer").innerText(), "qwen3.7-plus");
+  assert.equal(await task("query").innerText(), "qwen3.7-plus");
+  assert.equal(await field("KB_EMBEDDING_DIMENSION").isVisible(), false);
+  await page.locator("summary").filter({ hasText: "Advanced" }).click();
+  await field("KB_ANSWER_TIMEOUT_SECONDS").getByText("Reset").click();
+  assert.equal(writes.length, 0);
+  await page.getByRole("button", { name: /Save changes/ }).click();
+  await page.getByRole("status").filter({ hasText: "Saved" }).waitFor();
+  assert.deepEqual(writes, [["PUT", { changes: {
+    KB_CODEX_MODEL: "gpt-6.3-astra", KB_ANSWER_BACKEND: "openai_compatible", KB_LLM_MODEL: "qwen3.7-plus",
+    KB_ANSWER_TIMEOUT_SECONDS: null,
+  } }]]);
 });
