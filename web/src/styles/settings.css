@@ -127,6 +127,7 @@
   border-bottom: 1px solid var(--line);
   padding: 14px 24px;
 }
+.settings-header .panel-title { padding: 0; flex-wrap: wrap; }
 .settings-body { min-width: 0; margin: 0; border: none; padding: 0 24px 8px; }
 .settings-heading {
   margin: 0;
@@ -164,11 +165,11 @@
 .advanced-group h3 { margin: 0 0 12px; font-size: 16px; color: var(--moss); }
 .advanced-group p { color: var(--muted); font-size: 13px; }
 .field-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 24px; }
-.settings-panel .notice, .settings-panel .error { margin: 14px 24px 0; overflow-wrap: anywhere; }
+.settings-header .notice, .settings-header .error { margin: 12px 0 0; overflow-wrap: anywhere; font-size: 14px; }
 :root[data-theme="dark"] .settings-panel .notice { color: var(--moss); }
 :root[data-theme="dark"] .settings-panel .error { color: #f0a093; }
 @media (max-width: 840px) {
-  .settings-header { padding: 12px; flex-wrap: wrap; }
+  .settings-header { padding: 12px; }
   .settings-body { padding-inline: 14px; }
   .model-fields, .field-pair, .auth-grid { grid-template-columns: 1fr; gap: 12px; }
   .model-route { grid-template-columns: minmax(0, 1fr) minmax(105px, .7fr); gap: 10px; }

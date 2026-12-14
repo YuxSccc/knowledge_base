@@ -142,10 +142,6 @@ async function request<T>(input: string, init?: RequestInit): Promise<T> {
   }
   if (!contentType.includes("application/json")) {
     const text = await response.text();
-    if (contentType.includes("application/json")) {
-      const detail = JSON.parse(text).detail;
-      if (typeof detail === "string") throw new Error(detail);
-    }
     throw new Error(`Expected JSON from ${input}, got ${contentType || "unknown content type"}: ${text.slice(0, 120)}`);
   }
   return response.json() as Promise<T>;

@@ -93,3 +93,20 @@ test("desktop and narrow layouts keep navigation and Library controls in view", 
   await page.locator(".history-row").waitFor();
   await fits(".debug-panel");
 });
+
+test("an invalid advanced setting keeps the draft and shows the server error in the viewport", async t => {
+  const page = await openConsole(t, "settings", { "/api/settings": { settings } });
+  await page.setViewportSize({ width: 390, height: 680 });
+  await page.locator("summary").filter({ hasText: "Advanced" }).click();
+  const field = page.locator('[data-setting="KB_ANSWER_TIMEOUT_SECONDS"] input');
+  await field.fill("180秒");
+  await page.route("**/api/settings", route => route.fulfill({
+    status: 400, json: { detail: "KB_ANSWER_TIMEOUT_SECONDS must be a whole number" },
+  }));
+  await page.getByRole("button", { name: /Save changes/ }).click();
+  const error = page.getByRole("alert");
+  await error.waitFor();
+  assert.match(await error.innerText(), /KB_ANSWER_TIMEOUT_SECONDS/);
+  assert.equal(await field.inputValue(), "180秒");
+  assert.equal(await error.evaluate(el => el.getBoundingClientRect().top >= 0 && el.getBoundingClientRect().bottom <= innerHeight), true);
+});

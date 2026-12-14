@@ -196,17 +196,19 @@ export function SettingsPage() {
   return (
     <section className="settings-workspace">
       <section className="panel settings-panel">
-        <div className="panel-title settings-header">
-          <span>Settings</span>
-          <div className="panel-actions">
-            {count > 0 && <button className="ghost" disabled={saving} onClick={() => { setChanges({}); setError(""); }}>Discard</button>}
-            <button className="primary compact" disabled={!count || saving} onClick={save}>
-              {saving ? "Saving…" : count ? "Save changes (" + count + ")" : "Save changes"}
-            </button>
+        <header className="settings-header">
+          <div className="panel-title">
+            <span>Settings</span>
+            <div className="panel-actions">
+              {count > 0 && <button className="ghost" disabled={saving} onClick={() => { setChanges({}); setError(""); }}>Discard</button>}
+              <button className="primary compact" disabled={!count || saving} onClick={save}>
+                {saving ? "Saving…" : count ? "Save changes (" + count + ")" : "Save changes"}
+              </button>
+            </div>
           </div>
-        </div>
-        {message && <div role="status" className="notice">{message}</div>}
-        {error && <div role="alert" className="error">{error}</div>}
+          {message && <div role="status" className="notice">{message}</div>}
+          {error && <div role="alert" className="error">{error}</div>}
+        </header>
         {!settings.length && !error && <div className="empty-state">Loading settings…</div>}
         {!!settings.length && <fieldset className="settings-body" disabled={saving}>
           <legend className="settings-heading">Models</legend>
