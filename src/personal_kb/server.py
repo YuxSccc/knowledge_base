@@ -8,10 +8,10 @@ import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
-from typing import Any, Iterable
+from typing import Any, Iterable, Literal
 from uuid import uuid4
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -23,7 +23,7 @@ from .auth import BilibiliAuthService, BilibiliQrSession, ZsxqAuthService
 from .config import AppPaths, Settings
 from .documents import SUPPORTED_DOCUMENT_SUFFIXES
 from .local_video import SUPPORTED_LOCAL_VIDEO_SUFFIXES
-from .item_status import item_health
+from .library import Library, item_summary
 from .server_jobs import AddJobManager
 from .server_settings import SETTINGS_BY_KEY, SETTINGS_CATALOG, validate_setting_value
 from .series import list_series_definitions
@@ -103,6 +103,7 @@ class IndexRequest(BaseModel):
 def create_app(root: Path | None = None) -> FastAPI:
     resolved_root = (root or Path(__file__).resolve().parents[2]).resolve()
     kb = KnowledgeBaseApp(resolved_root)
+    library = Library(kb.db)
     add_jobs = AddJobManager(kb)
     bilibili_qr_sessions: dict[str, BilibiliQrSession] = {}
     app = FastAPI(title="Personal Knowledge Base", version=__version__)
@@ -119,13 +120,15 @@ def create_app(root: Path | None = None) -> FastAPI:
         return {"status": "ok", "root": str(resolved_root)}
 
     @app.get("/api/items")
-    def list_items() -> dict[str, Any]:
-        notes = {note["item_id"]: note for note in kb.db.list_normalized_notes()}
-        index_statuses = {status["item_id"]: status for status in kb.db.list_item_index_statuses()}
-        rows = [_item_summary(item, notes.get(item["item_id"]), index_statuses.get(item["item_id"])) for item in kb.db.list_items()]
-        creators = sorted({row["creator"] for row in rows if row.get("creator")})
-        source_types = sorted({row["source_type"] for row in rows if row.get("source_type")})
-        return {"items": rows, "creators": creators, "source_types": source_types}
+    def list_items(
+        page: int | None = Query(None, ge=1),
+        page_size: int = Query(50, ge=1, le=200),
+        q: str = "",
+        source: str = "",
+        creator: str = "",
+        health: Literal["all", "ok", "warn", "error"] = "all",
+    ) -> dict[str, Any]:
+        return library.list_items(page=page, page_size=page_size, q=q, source=source, creator=creator, health=health)
 
     @app.get("/api/items/{item_id}")
     def get_item(item_id: str) -> dict[str, Any]:
@@ -136,7 +139,7 @@ def create_app(root: Path | None = None) -> FastAPI:
         index_status = kb.db.get_item_index_status(item_id)
         paths = item_paths(AppPaths.from_root(resolved_root), item_id)
         return {
-            "item": _item_summary(item, note, index_status),
+            "item": item_summary(item, note, index_status),
             "raw_item": item,
             "assets": kb.db.get_assets(item_id),
             "normalized": note,
@@ -574,54 +577,6 @@ def _clean_string_list(values: list[str]) -> list[str]:
     return result
 
 
-def _item_summary(
-    item: dict[str, Any],
-    note: dict[str, Any] | None,
-    index_status: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    note_json = (note or {}).get("note_json") or {}
-    health = item_health(item, note, index_status)
-    title = _display_item_title(item, note_json)
-    return {
-        "item_id": item.get("item_id"),
-        "title": title,
-        "creator": item.get("creator_name") or note_json.get("inferred_creator") or "",
-        "creator_inferred": bool(not item.get("creator_name") and note_json.get("inferred_creator")),
-        "source_type": item.get("source_type") or "",
-        "source_type_label": _source_type_label(str(item.get("source_type") or "")),
-        "source_url": item.get("source_url") or "",
-        "published_at": item.get("source_published_at") or "",
-        "status": item.get("status") or "",
-        "group_title": item.get("group_title") or "",
-        "series": note_json.get("series") or [],
-        "organizations": note_json.get("organizations") or [],
-        "normalized_status": (note or {}).get("status") or "missing",
-        "normalized_error": (note or {}).get("error_text") or "",
-        "index_status": (index_status or {}).get("status") or "missing",
-        "index_error": (index_status or {}).get("error_text") or "",
-        "health_status": health["status"],
-        "health_label": health["label"],
-        "health_reason": health["reason"],
-        "can_resume": health["can_resume"],
-        "schema_version": note_json.get("schema_version"),
-        "topic_card_count": len(note_json.get("topic_cards") or []),
-        "source_shape": note_json.get("source_shape") or "",
-        "coverage_density": note_json.get("coverage_density") or "",
-        "doc_summary": note_json.get("doc_summary") or "",
-        "primary_topics": note_json.get("primary_topics") or [],
-    }
-
-
-def _display_item_title(item: dict[str, Any], note_json: dict[str, Any]) -> str:
-    source_native = item.get("source_native") or {}
-    title_mode = source_native.get("title_mode") if isinstance(source_native, dict) else None
-    if title_mode == "normalize":
-        canonical_title = str(note_json.get("canonical_title") or "").strip()
-        if canonical_title:
-            return canonical_title
-    return str(item.get("title") or "")
-
-
 def _history_summary(row: dict[str, Any]) -> dict[str, Any]:
     return {
         "history_id": row.get("history_id"),
@@ -631,21 +586,6 @@ def _history_summary(row: dict[str, Any]) -> dict[str, Any]:
         "created_at": row.get("created_at") or "",
         "result": row.get("result_json") or {},
     }
-
-
-def _source_type_label(source_type: str) -> str:
-    return {
-        "bilibili_video": "B站视频",
-        "youtube_video": "YouTube 视频",
-        "xiaohongshu_live_replay": "小红书回放",
-        "tencent_meeting_recording": "腾讯会议",
-        "local_video": "本地视频",
-        "zsxq_pdf_document": "知识星球 PDF",
-        "zsxq_talk": "知识星球长文",
-        "pdf_document": "PDF 文档",
-        "markdown_document": "Markdown 文档",
-        "text_document": "文本",
-    }.get(source_type, source_type)
 
 
 def _read_optional_text(path: Path) -> str | None:

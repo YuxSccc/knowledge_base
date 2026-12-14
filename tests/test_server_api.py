@@ -171,3 +171,15 @@ def test_add_job_extracts_before_normalize() -> None:
         ("classify_series", "item_a"),
         ("index", "item_a"),
     ]
+
+
+def test_library_paging_is_opt_in_and_validated(tmp_path: Path) -> None:
+    client = TestClient(create_app(tmp_path))
+    assert client.get("/api/items").json() == {"items": [], "creators": [], "source_types": []}
+    result = client.get("/api/items", params={"page": 3, "page_size": 20, "health": "warn"}).json()
+    assert result["page"] == 1
+    assert result["page_size"] == 20
+    assert result["total"] == result["total_items"] == result["total_cards"] == 0
+    assert result["counts"] == {"all": 0, "ok": 0, "warn": 0, "error": 0}
+    for params in ({"page": 0}, {"page_size": 10001}, {"health": "bogus"}):
+        assert client.get("/api/items", params=params).status_code == 422
