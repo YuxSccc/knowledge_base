@@ -6,13 +6,19 @@ This project reads runtime configuration from two places:
 2. Web Console Settings stored in SQLite for the small set of runtime fields
    exposed in the Settings page.
 
-SQLite settings take precedence after they are saved in the Web Console. Saving
-settings reloads the running backend configuration; it does not write to
-`os.environ`. Not every environment variable is editable in the Web Console:
-query-parser catalog overrides, developer/debug toggles, and source-specific
-advanced flags remain environment- or file-based configuration. Treat this page
-as the common operational configuration reference, not a complete generated list
-of every field in `Settings`.
+SQLite settings take precedence over environment variables and built-in defaults.
+Save changes validates edits and resets together before committing them and
+reloading the running backend. Reset removes a stored override on the next save.
+The backend leaves `os.environ` unchanged.
+
+The console sends `PUT /api/settings` with a `changes` object. Use strings to
+set fields and JSON null to remove stored overrides. For example,
+`{"changes":{"KB_ANSWER_TIMEOUT_SECONDS":"180","KB_ANSWER_MODEL":null}}`
+sets the timeout and removes the stored answer model. The individual POST and
+DELETE endpoints remain available. The same validation applies to both paths.
+
+Query-parser catalog overrides, developer toggles and source-specific advanced
+flags remain environment- or file-based configuration.
 
 ## Source Authentication
 
@@ -24,7 +30,7 @@ cache location under `data/tool_cache/bbdown/`, or to `KB_BBDOWN_PATH` when set.
 Supported login flows:
 
 - CLI: `./kb login-bilibili`
-- Web Console: Settings -> Bilibili -> QR Login
+- Web Console: Settings → Connections → Bilibili → QR Login
 
 The Web Console QR login calls Bilibili's web QR API and writes a BBDown-style
 `BBDown.data` cookie file. The Bilibili status check verifies whether the cookie
@@ -87,8 +93,11 @@ export KB_CODEX_WORKERS="8"
 
 Set `KB_ANSWER_BACKEND` independently. The default `openai_compatible` backend
 uses `KB_LLM_MODEL` unless you set `KB_ANSWER_MODEL`. With `codex_subagent`,
-answers use `KB_CODEX_MODEL` and `KB_CODEX_REASONING_EFFORT` from the Normalize
-section in Settings. The Answer Model field then shows the shared model.
+answers and Codex normalization share `KB_CODEX_MODEL` and
+`KB_CODEX_REASONING_EFFORT` under Settings → Models. Tasks previews backend
+and model selections. The API answer model under Advanced remains independent.
+Query parsing uses the API text model unless `KB_QUERY_PARSER_MODEL` is set
+in the environment.
 
 Embedding and rerank default to `KB_LLM_API_KEY` unless their own API keys are
 set:

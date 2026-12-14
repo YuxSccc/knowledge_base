@@ -184,7 +184,7 @@ Bilibili 登录：
 ./kb login-bilibili
 ```
 
-Web Console 的 Settings 页面也支持检测 Bilibili 登录状态，并通过二维码登录写入 BBDown cookie。Bilibili 空间页批量导入会复用该 cookie 做账号态权限预检，因此只会下载免费或当前账号有权限观看的付费/充电/课程视频；无权限视频和课程会被内部标记为跳过，后续重复同步同一空间页不会反复尝试下载。课程链接 `https://www.bilibili.com/cheese/play/ep...` 可以直接添加；空间页里识别到的课程条目会优先转换为对应的 cheese 链接再判断权限。
+Web Console 的 Settings → Connections 支持检测 Bilibili 登录状态，并通过二维码登录写入 BBDown cookie。Bilibili 空间页批量导入会复用该 cookie 做账号态权限预检，因此只会下载免费或当前账号有权限观看的付费/充电/课程视频；无权限视频和课程会被内部标记为跳过，后续重复同步同一空间页不会反复尝试下载。课程链接 `https://www.bilibili.com/cheese/play/ep...` 可以直接添加；空间页里识别到的课程条目会优先转换为对应的 cheese 链接再判断权限。
 
 如果 BBDown 未登录或 cookie 过期，部分受限视频可能只能下载试看片段。导入流程会用源视频时长和实际媒体时长做校验，发现明显截断时直接报错，不会静默写入残缺内容。
 
@@ -211,7 +211,7 @@ export KB_ZSXQ_USER_AGENT="..."
 ```
 
 如果未配置 token，或者 token 已过期，导入会直接报错。当前支持 `KB_ZSXQ_ACCESS_TOKEN` 环境变量，或 `.zsxq_credentials.json` 中的 `access_token`。
-Web Console 的 Settings 页面可以检测知识星球 token 是否仍有效。
+Web Console 的 Settings → Connections 可以检测知识星球 token 是否仍有效。
 
 腾讯会议录制：
 
@@ -557,6 +557,8 @@ export KB_RERANK_INSTRUCT="Given a user query for a personal investment knowledg
 
 `CanonicalQuery` 当前字段见 [`docs/elasticsearch_retrieval_v1.md`](docs/elasticsearch_retrieval_v1.md)。
 
+仅指定年月日的时间范围按上海时间覆盖首尾两天的全天。例如开始和结束都是同一天时，检索会包含当天 00:00:00 到 23:59:59 的内容。昨天、上周等日历范围也使用上海时间。带时区的时间戳保留原来的时间含义。
+
 当前 query parser 会把主题拆成：
 
 - `primary_topics`: 用户真正询问的核心对象
@@ -574,7 +576,7 @@ export KB_RERANK_INSTRUCT="Given a user query for a personal investment knowledg
 ./kb ask "最近周报讲了什么"
 ```
 
-使用 `codex_subagent` 回答时，问答和 Normalize 共用设置页 Normalize 下的 `Codex Model` 和推理强度。使用 `openai_compatible` 回答时，问答默认跟随 `KB_LLM_MODEL`，可通过 `KB_ANSWER_MODEL` 单独指定。
+使用 `codex_subagent` 回答时，问答和 Normalize 共用设置页 Models 下的 `Codex Model` 和推理强度。使用 `openai_compatible` 回答时，问答默认跟随 `KB_LLM_MODEL`，可通过 `KB_ANSWER_MODEL` 单独指定。
 
 ```bash
 export KB_ANSWER_MODEL="qwen3.8-flash"
@@ -618,21 +620,22 @@ localwebctl logs kb
 
 修改前端后，在仓库根目录运行 `npm --prefix web run build`，然后刷新统一入口。首次构建前先运行 `npm --prefix web ci`。修改 Python 后端后可用 `localwebctl restart kb` 重启服务。若系统提示需要管理员授权，使用 `sudo systemctl restart personal-kb.service`。
 
+在仓库根目录运行 `npm --prefix web test` 执行浏览器回归测试。测试通过 Playwright 拦截 API 并使用固定数据，不访问本机知识库。
+
 开发时运行 `npm --prefix web run dev` 可启用 Vite 热更新，`/api` 会转发给已经运行的 KB 后端。[Vite 开发页面](http://127.0.0.1:5173)
 
 在单独运行 KB 的环境中，先构建前端，再运行 `./kb web --host 127.0.0.1 --port 8000`。[独立访问入口](http://127.0.0.1:8000)
 
-当前页面能力：
+### 页面与常用操作
 
-- `Ask`: 调用正式 `ask`，渲染 Markdown 回答，左侧展示 SQLite 中的提问历史
-- `Evidence`: 按 item 分组展示 `[E1]` 证据卡，点击 card 会打开对应 item 并滚动到对应 normalized topic card
-- `Retrieval`: 分层查看 grouped hits、reranked cards、BM25 hits、vector hits
-- `Schema`: 查看 query parser 输出和 answerability
-- `Library`: 独立浏览 item，按来源过滤，查看 normalize 状态和 topic card 数量
-- `Add`: 粘贴 URL、本地路径、上传文档/视频或腾讯会议 `Copy as cURL (bash)`，后台执行 `add -> normalize -> classify-series -> index`
-- `Series`: 管理 series 定义，并手动触发全量 series 重扫
-- `Settings`: 管理常用运行配置，检测 Bilibili / 知识星球登录状态，并支持 Bilibili 二维码登录；数据库配置优先于环境变量，保存后立即重载服务运行时
-- `Normalized Note`: 美化展示 doc summary、terms、topic cards；V3 card 内可展开 details 和 tables，raw JSON 默认折叠
+- [Ask](http://kb.localhost:8787/#ask) 展示回答与历史记录。Evidence 按来源分组保留引用时的摘要，点击卡片可打开对应笔记。展开 Diagnostics 可查看 Retrieval 各阶段的候选标题和得分，以及 Schema 中的查询条件和可回答性。
+- [Library](http://kb.localhost:8787/#library) 每页 50 条。搜索覆盖全库的标题、作者、摘要、来源类型和 item ID。按来源或作者缩小范围后，状态计数会随之更新。选择「待处理」或「失败」可查看需要处理的记录。Normalize 已成功的条目点「继续」只补索引。
+- [Add](http://kb.localhost:8787/#add) 支持链接、本地路径、文件上传和腾讯会议的 `Copy as cURL (bash)`。Pipeline Status 优先展示活动任务。获取合集的条目清单后显示逐项进度。对有 item ID 的失败步骤，可点 Resume item 从该步骤继续。未成功保存的来源可能需要重新添加。
+- [Series](http://kb.localhost:8787/#series) 管理 series 定义并支持全量重扫。
+- [Settings](http://kb.localhost:8787/#settings) 在 Models 中设置共用模型，在 Tasks 中确认 Query parsing、Answer、Normalize 和 Video 的实际选择。Connections 管理 API 和来源登录，Advanced 包含独立的 API 回答模型、Embedding、检索和运行参数。修改与 Reset 一起点 Save changes 保存。服务会先校验整组改动，校验失败时保留草稿和原配置。
+- Normalized Note 展示 doc summary、terms 和 topic cards。V3 卡片内可展开 details 和 tables，原始 JSON 默认折叠。
+
+`GET /api/items` 不带参数时保留原有全量响应。分页客户端使用 `/api/items?page=1&page_size=50`，可附加 `q`、`source`、`creator` 和 `health`（`all`、`ok`、`warn` 或 `error`）。`counts` 在状态筛选前统计，`total` 是筛选后的条目数。列表使用 SQLite 摘要缓存，数据库发生写入后重新读取。
 
 小红书回放和腾讯会议录制的 URL 通常不是稳定知识来源链接，Web UI 默认不展示这两类 item 的 `Open source` 链接。
 
