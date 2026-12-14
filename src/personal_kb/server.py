@@ -7,7 +7,8 @@ import re
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from threading import Lock
+from typing import Any, Iterable
 from uuid import uuid4
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
@@ -19,12 +20,12 @@ from pydantic import BaseModel
 from . import __version__
 from .app import KnowledgeBaseApp
 from .auth import BilibiliAuthService, BilibiliQrSession, ZsxqAuthService
-from .config import AppPaths
+from .config import AppPaths, Settings
 from .documents import SUPPORTED_DOCUMENT_SUFFIXES
 from .local_video import SUPPORTED_LOCAL_VIDEO_SUFFIXES
 from .item_status import item_health
 from .server_jobs import AddJobManager
-from .server_settings import SETTINGS_CATALOG, settings_catalog_keys
+from .server_settings import SETTINGS_BY_KEY, SETTINGS_CATALOG, validate_setting_value
 from .series import list_series_definitions
 from .storage import item_paths
 
@@ -75,6 +76,11 @@ class SettingRequest(BaseModel):
     key: str
     value: str
     is_secret: bool = False
+
+
+class SettingsUpdateRequest(BaseModel):
+    # Validate individual values without including a submitted credential in error responses.
+    changes: dict[str, Any]
 
 
 class AskRequest(BaseModel):
@@ -351,9 +357,13 @@ def create_app(root: Path | None = None) -> FastAPI:
     def classify_all_series() -> dict[str, Any]:
         return {"results": kb.classify_series(None)}
 
+    settings_lock = Lock()
+
     @app.get("/api/settings")
     def list_settings() -> dict[str, Any]:
-        stored = {row["key"]: row for row in kb.db.list_app_settings()}
+        with settings_lock:
+            stored = {row["key"]: row for row in kb.db.list_app_settings()}
+            current_settings = kb.settings
         settings = []
         for spec in SETTINGS_CATALOG:
             key = spec["key"]
@@ -361,13 +371,14 @@ def create_app(root: Path | None = None) -> FastAPI:
             env_value = os.environ.get(key, "")
             value = str((row or {}).get("value") or "") or env_value
             if not value and spec.get("settings_attr"):
-                default_value = getattr(kb.settings, str(spec["settings_attr"]), "")
+                default_value = getattr(current_settings, str(spec["settings_attr"]), "")
                 value = "" if default_value is None else str(default_value)
             is_secret = bool(spec.get("is_secret") or (row or {}).get("is_secret"))
             source = "database" if row else ("environment" if key in os.environ else "default")
             settings.append(
                 {
                     **spec,
+                    "is_secret": is_secret,
                     "value": "" if is_secret else value,
                     "has_value": bool(value),
                     "masked_value": _mask_secret(value) if is_secret and value else "",
@@ -377,30 +388,73 @@ def create_app(root: Path | None = None) -> FastAPI:
             )
         return {"settings": settings}
 
+    def apply_settings_changes(
+        changes: dict[str, Any],
+        *,
+        legacy_secret: bool = False,
+        allow_unknown_reset: bool = False,
+    ) -> dict[str, Any]:
+        now = datetime.now(timezone.utc).isoformat()
+        upserts = []
+        resets = []
+        for key, value in changes.items():
+            spec = SETTINGS_BY_KEY.get(key)
+            if spec is None and not (allow_unknown_reset and value is None):
+                raise HTTPException(status_code=400, detail=f"unsupported setting: {key}")
+            if value is None:
+                resets.append(key)
+                continue
+            if not isinstance(value, str):
+                raise HTTPException(status_code=400, detail=f"{key} must be a string or null")
+            value = value.strip()
+            if not value:
+                raise HTTPException(status_code=400, detail=f"{key} cannot be empty; reset it to use env/default")
+            try:
+                validate_setting_value(key, value)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            upserts.append({
+                "key": key,
+                "value": value,
+                "is_secret": int(legacy_secret or SETTINGS_BY_KEY[key]["is_secret"]),
+                "updated_at": now,
+            })
+
+        def validate_candidate(rows: Iterable[dict[str, Any]]) -> Settings:
+            try:
+                candidate = kb.settings_from_overrides(rows)
+            except ValueError:
+                keys = ", ".join(changes)
+                raise HTTPException(status_code=400, detail=f"{keys}: the resulting configuration is invalid") from None
+            try:
+                for key in resets:
+                    if spec := SETTINGS_BY_KEY.get(key):
+                        validate_setting_value(key, str(getattr(candidate, spec["settings_attr"])))
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            return candidate
+
+        deleted = 0
+        if changes:
+            with settings_lock:
+                candidate, deleted = kb.db.apply_app_settings(upserts, resets, validate_candidate)
+                kb.reload_settings(candidate)
+        return {"updated": len(upserts), "deleted": deleted, "updated_at": now}
+
+    @app.put("/api/settings")
+    def update_settings(request: SettingsUpdateRequest) -> dict[str, Any]:
+        return apply_settings_changes(request.changes)
+
     @app.post("/api/settings")
     def upsert_setting(request: SettingRequest) -> dict[str, Any]:
         key = request.key.strip()
-        if key not in settings_catalog_keys():
-            raise HTTPException(status_code=400, detail=f"unsupported setting: {key}")
-        value = request.value.strip()
-        if not value:
-            raise HTTPException(status_code=400, detail="setting value cannot be empty; delete it to use env/default")
-        now = datetime.now(timezone.utc).isoformat()
-        row = {
-            "key": key,
-            "value": value,
-            "is_secret": 1 if request.is_secret else 0,
-            "updated_at": now,
-        }
-        kb.db.upsert_app_setting(row)
-        kb.reload_settings()
-        return {"key": key, "updated_at": now}
+        result = apply_settings_changes({key: request.value}, legacy_secret=request.is_secret)
+        return {"key": key, "updated_at": result["updated_at"]}
 
     @app.delete("/api/settings/{key}")
     def delete_setting(key: str) -> dict[str, Any]:
-        deleted = kb.db.delete_app_setting(key)
-        kb.reload_settings()
-        return {"deleted": deleted}
+        result = apply_settings_changes({key: None}, allow_unknown_reset=True)
+        return {"deleted": result["deleted"]}
 
     @app.post("/api/normalize")
     def normalize(request: NormalizeRequest) -> dict[str, Any]:

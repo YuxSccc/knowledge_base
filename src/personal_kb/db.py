@@ -1,10 +1,23 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable, TypeVar
 
 from .ask_history import ask_history_result
+
+
+_ValidatedSettings = TypeVar("_ValidatedSettings")
+_UPSERT_APP_SETTING = """
+    INSERT INTO app_settings (key, value, is_secret, updated_at)
+    VALUES (:key, :value, :is_secret, :updated_at)
+    ON CONFLICT(key) DO UPDATE SET
+        value = excluded.value,
+        is_secret = excluded.is_secret,
+        updated_at = excluded.updated_at
+"""
+_DELETE_APP_SETTING = "DELETE FROM app_settings WHERE key = ?"
 
 
 def _json_text(value: Any) -> str:
@@ -1174,23 +1187,35 @@ class Database:
         return [dict(row) for row in rows]
 
     def upsert_app_setting(self, row: dict[str, Any]) -> None:
-        self.conn.execute(
-            """
-            INSERT INTO app_settings (
-                key, value, is_secret, updated_at
-            ) VALUES (
-                :key, :value, :is_secret, :updated_at
-            )
-            ON CONFLICT(key) DO UPDATE SET
-                value = excluded.value,
-                is_secret = excluded.is_secret,
-                updated_at = excluded.updated_at
-            """,
-            row,
-        )
+        self.conn.execute(_UPSERT_APP_SETTING, row)
         self.conn.commit()
 
     def delete_app_setting(self, key: str) -> int:
-        cursor = self.conn.execute("DELETE FROM app_settings WHERE key = ?", (key,))
+        cursor = self.conn.execute(_DELETE_APP_SETTING, (key,))
         self.conn.commit()
         return int(cursor.rowcount or 0)
+
+    def apply_app_settings(
+        self,
+        upserts: list[dict[str, Any]],
+        resets: list[str],
+        validate: Callable[[Iterable[dict[str, Any]]], _ValidatedSettings],
+    ) -> tuple[_ValidatedSettings, int]:
+        # Use a dedicated connection so commits from other handlers cannot affect this transaction.
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("BEGIN IMMEDIATE")
+            candidate = {row["key"]: dict(row) for row in conn.execute("SELECT * FROM app_settings")}
+            for key in resets:
+                candidate.pop(key, None)
+            rows = []
+            for row in upserts:
+                key = row["key"]
+                is_secret = row["is_secret"] or candidate.get(key, {}).get("is_secret", 0)
+                updated = {**row, "is_secret": is_secret}
+                candidate[key] = updated
+                rows.append(updated)
+            settings = validate(candidate.values())
+            deleted = conn.executemany(_DELETE_APP_SETTING, ((key,) for key in resets)).rowcount
+            conn.executemany(_UPSERT_APP_SETTING, rows)
+        return settings, deleted

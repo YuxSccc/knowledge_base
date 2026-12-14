@@ -6,7 +6,7 @@ import re
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from .answer import AnswerService
 from .bilibili import BilibiliIngestor, is_bilibili_creator_url
@@ -66,8 +66,8 @@ class KnowledgeBaseApp:
             UrlRoute("zsxq_group", is_zsxq_group_url, self._add_zsxq_group),
         ]
 
-    def reload_settings(self) -> Settings:
-        self.settings = self._load_settings()
+    def reload_settings(self, settings: Settings | None = None) -> Settings:
+        self.settings = self._load_settings() if settings is None else settings
         self.bilibili = BilibiliIngestor(self.root, self.paths, self.settings, self.db)
         self.documents = LocalDocumentIngestor(self.root, self.paths, self.settings, self.db)
         self.local_video = LocalVideoIngestor(self.root, self.paths, self.settings, self.db)
@@ -83,8 +83,11 @@ class KnowledgeBaseApp:
         return self.settings
 
     def _load_settings(self) -> Settings:
+        return self.settings_from_overrides(self.db.list_app_settings())
+
+    def settings_from_overrides(self, overrides: Iterable[dict[str, Any]]) -> Settings:
         values = dict(os.environ)
-        for row in self.db.list_app_settings():
+        for row in overrides:
             key = str(row.get("key") or "").strip()
             value = str(row.get("value") or "")
             if key:

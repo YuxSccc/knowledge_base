@@ -9,6 +9,7 @@ from typing import Mapping
 DEFAULT_LLM_MODEL = "qwen3.8-flash"
 DEFAULT_VISUAL_MODEL = "qwen3.7-flash"
 DEFAULT_CODEX_MODEL = "gpt-6.2-sol"
+LLM_BACKENDS = ("openai_compatible", "codex_subagent")
 
 
 @dataclass(frozen=True)
@@ -119,13 +120,11 @@ class Settings:
         embedding_api_key = values.get("KB_EMBEDDING_API_KEY", llm_api_key).strip()
         rerank_api_key = values.get("KB_RERANK_API_KEY", llm_api_key).strip()
         normalize_backend = values.get("KB_NORMALIZE_BACKEND", "openai_compatible").strip()
-        if normalize_backend not in {"openai_compatible", "codex_subagent"}:
-            raise ValueError(
-                "KB_NORMALIZE_BACKEND must be one of: openai_compatible, codex_subagent"
-            )
+        if normalize_backend not in LLM_BACKENDS:
+            raise ValueError(f"KB_NORMALIZE_BACKEND must be one of: {', '.join(LLM_BACKENDS)}")
         answer_backend = values.get("KB_ANSWER_BACKEND", "openai_compatible").strip()
-        if answer_backend not in {"openai_compatible", "codex_subagent"}:
-            raise ValueError("KB_ANSWER_BACKEND must be one of: openai_compatible, codex_subagent")
+        if answer_backend not in LLM_BACKENDS:
+            raise ValueError(f"KB_ANSWER_BACKEND must be one of: {', '.join(LLM_BACKENDS)}")
         return cls(
             bbdown_path=Path(bbdown_path_value).expanduser().resolve() if bbdown_path_value else None,
             ffmpeg_path=values.get("KB_FFMPEG_PATH", "ffmpeg"),
