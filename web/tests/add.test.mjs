@@ -154,3 +154,21 @@ test("a list request in flight keeps its other jobs and the newly returned job",
   await pipeline.getByText(collection, { exact: true }).waitFor();
   assert.equal(await pipeline.getByText(newTarget, { exact: true }).isVisible(), true);
 });
+
+test("Retry starts at the failed stage and respects the job's disabled stages", async t => {
+  const failed = job("failed-normalize", "completed_with_errors", {
+    options: { extract: true, normalize: true, classify_series: false, index: true },
+    steps: [{ name: "normalize", item_id: "one", status: "failed", error: "Interrupted" }],
+  });
+  const requests = [];
+  const page = await openConsole(t, "add", {
+    "/api/add-jobs": { jobs: [failed] },
+    "/api/items/one/resume": req => {
+      requests.push(req.postDataJSON());
+      return job("retry-normalize", "queued", { mode: "resume_item", targets: ["one"] });
+    },
+  });
+  await page.getByRole("button", { name: "Resume item" }).click();
+  await page.getByText("Queued", { exact: true }).first().waitFor();
+  assert.deepEqual(requests, [{ extract: false, normalize: true, classify_series: false, index: true }]);
+});

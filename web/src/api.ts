@@ -76,11 +76,14 @@ export const api = {
   deleteItem(itemId: string): Promise<Record<string, unknown>> {
     return request(`/api/items/${encodeURIComponent(itemId)}`, { method: "DELETE" });
   },
-  resumeItem(itemId: string): Promise<AddJob> {
+  resumeItem(itemId: string, startAt = "extract", options?: AddJob["options"]): Promise<AddJob> {
+    const stages = ["extract", "normalize", "classify_series", "index"];
+    const start = Math.max(0, stages.indexOf(startAt));
+    const enabled = stages.map((name, i) => [name, i >= start && options?.[name] !== false]);
     return request(`/api/items/${encodeURIComponent(itemId)}/resume`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ extract: true, normalize: true, classify_series: true, index: true })
+      body: JSON.stringify(Object.fromEntries(enabled))
     });
   },
   series(): Promise<{ series: SeriesDefinition[] }> {

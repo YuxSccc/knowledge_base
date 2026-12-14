@@ -200,12 +200,12 @@ export function AddPage({
     }
   }
 
-  async function resumeItem(itemId: string) {
+  async function resumeItem(itemId: string, stage: string, options?: AddJob["options"]) {
     if (blockedResumes.has(itemId)) return;
     setResumingItems((items) => new Set([...items, itemId]));
     setJobsError("");
     try {
-      recordJob(await api.resumeItem(itemId));
+      recordJob(await api.resumeItem(itemId, stage, options));
     } catch (err) {
       setJobsError(String(err));
     } finally {
@@ -575,7 +575,7 @@ function jobPriority(job: AddJob) {
 function AddJobsView({ jobs, onCancel, onResume, blockedResumes }: {
   jobs: AddJob[];
   onCancel: (jobId: string) => void;
-  onResume: (itemId: string) => void;
+  onResume: (itemId: string, stage: string, options?: AddJob["options"]) => void;
   blockedResumes: Set<string>;
 }) {
   if (!jobs.length) {
@@ -633,7 +633,7 @@ function AddJobsView({ jobs, onCancel, onResume, blockedResumes }: {
 
 function JobProgress({ job, onResume, blockedResumes }: {
   job: AddJob;
-  onResume: (itemId: string) => void;
+  onResume: (itemId: string, stage: string, options?: AddJob["options"]) => void;
   blockedResumes: Set<string>;
 }) {
   const { counts, items, active } = jobProgress(job);
@@ -656,7 +656,7 @@ function JobProgress({ job, onResume, blockedResumes }: {
         <details className="job-logs job-failures" open={failures.length <= 3}>
           <summary>Failed items ({failures.length})</summary>
           <ul>
-            {failures.map(({ key, label, error, resumeId }) => (
+            {failures.map(({ key, label, error, resumeId, stage }) => (
               <li key={key}>
                 <div>
                   <strong>{label}</strong>
@@ -666,7 +666,7 @@ function JobProgress({ job, onResume, blockedResumes }: {
                   <button
                     className="secondary compact"
                     disabled={blockedResumes.has(resumeId)}
-                    onClick={() => onResume(resumeId)}
+                    onClick={() => onResume(resumeId, stage ?? "extract", job.options)}
                   >Resume item</button>
                 )}
               </li>
@@ -686,6 +686,7 @@ type JobProgressItem = {
   status: "completed" | "failed" | "remaining" | "skipped";
   error?: string;
   resumeId?: string;
+  stage?: string;
 };
 
 const stepLabels: Record<string, string> = {
@@ -732,6 +733,7 @@ function jobProgress(job: AddJob) {
         status: failed ? "failed" : step.status === "succeeded" && step.name === lastStage ? "completed" : "remaining",
         error: failed ? `${stage} · ${step.error || "Failed"}` : undefined,
         resumeId: failed ? itemId : undefined,
+        stage: step.name,
       });
     }
     if (job.status === "running" && step.status === "running") {
