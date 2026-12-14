@@ -78,22 +78,49 @@
   justify-content: flex-end;
   gap: 6px;
 }
-.library-row button.danger,
-.library-row .row-actions .secondary {
-  opacity: 0;
-  pointer-events: none;
-  transform: translateX(4px);
-  transition: opacity .16s, transform .16s, background .16s;
+@media (hover: hover) {
+  .library-row button.danger {
+    opacity: 0;
+    transition: opacity .16s;
+  }
+  .library-row:hover button.danger,
+  .library-row:focus-within button.danger { opacity: 1; }
 }
-.library-row:hover button.danger,
-.library-row:hover .row-actions .secondary,
-.library-row.active button.danger,
-.library-row.active .row-actions .secondary,
-.library-row:focus-within button.danger,
-.library-row:focus-within .row-actions .secondary {
-  opacity: 1;
-  pointer-events: auto;
-  transform: translateX(0);
+.library-open {
+  text-align: left;
+  overflow-wrap: anywhere;
+  background: transparent;
+  padding: 0;
+  border: 0;
+}
+.library-row small.library-failure {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--clay);
+}
+.library-row > span { min-width: 0; }
+.library-health {
+  display: flex;
+  gap: 3px;
+  flex-wrap: wrap;
+}
+.library-health button {
+  padding: 7px 12px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 20px;
+  font-size: 14px;
+  font-weight: 650;
+}
+.library-health button span { margin-left: 3px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.library-health button:hover { background: var(--line); }
+.library-health button[aria-pressed="true"] { color: var(--ink-inverse); background: var(--ink); }
+.library-health button[aria-pressed="true"] span { color: inherit; opacity: .8; }
+.library-progress {
+  padding: 10px 16px;
+  color: var(--moss);
+  font-size: 14px;
 }
 .library-toolbar, .library-pages {
   display: flex;

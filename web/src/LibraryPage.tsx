@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
-import type { ItemDetail, LibraryQuery, LibraryResult } from "./types";
+import type { ItemDetail, ItemSummary, LibraryQuery, LibraryResult } from "./types";
 import { Badge, type ConfirmRequest, EmptyState } from "./controls";
 import { ItemDetailView } from "./NoteView";
 import { safeSourceLink, formatDate } from "./formatting";
+
+const healthFilters = [["all", "全部"], ["ok", "正常"], ["warn", "待处理"], ["error", "失败"]] as const;
 
 export function LibraryPage({ confirmAction }: {
   confirmAction: (options: Omit<ConfirmRequest, "resolve">) => Promise<boolean>;
@@ -15,6 +17,8 @@ export function LibraryPage({ confirmAction }: {
   const [error, setError] = useState("");
   const [selectedId, setSelectedId] = useState<string>();
   const [detail, setDetail] = useState<ItemDetail>();
+  const [submitting, setSubmitting] = useState("");
+  const [submitted, setSubmitted] = useState<string[]>([]);
   const table = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -71,15 +75,42 @@ export function LibraryPage({ confirmAction }: {
     }
   }
 
-  async function resumeItem(itemId: string) {
+  async function resumeItem(item: ItemSummary) {
+    const id = item.item_id;
+    if (submitting || submitted.includes(id)) return;
+    const stage = item.normalized_status === "succeeded" ? "index"
+      : item.normalized_status === "failed" ? "normalize" : "extract";
+    setSubmitting(id);
+    setError("");
     try {
-      const job = await api.resumeItem(itemId);
-      window.alert(`已开始继续处理：${job.job_id.slice(0, 8)}。可在 Add 页面查看 Pipeline Status。`);
-      refresh();
+      await api.resumeItem(id, stage);
+      setSubmitted(previous => [...previous, id]);
     } catch (err) {
       setError(String(err));
+    } finally {
+      setSubmitting("");
     }
   }
+
+  function resumeButton(item: ItemSummary) {
+    if (!item.can_resume) return null;
+    const queued = submitted.includes(item.item_id);
+    return (
+      <button className="secondary compact" disabled={!!submitting || queued}
+        title={item.health_reason || "继续处理"} onClick={event => {
+          event.stopPropagation();
+          resumeItem(item);
+        }}>
+        {queued ? "已提交" : submitting === item.item_id ? "提交中" : "继续"}
+      </button>
+    );
+  }
+
+  const progress = submitted.length > 0 && (
+    <div role="status" className="library-progress">
+      已提交 {submitted.length} 条任务，<a href="#add">查看 Pipeline Status →</a>
+    </div>
+  );
 
   if (selectedId) {
     return (
@@ -91,12 +122,11 @@ export function LibraryPage({ confirmAction }: {
               {detail && safeSourceLink(detail.item) && (
                 <a className="source-link" href={detail.item.source_url} target="_blank">Open source</a>
               )}
-              {detail?.item.can_resume && (
-                <button className="secondary" onClick={() => resumeItem(selectedId)}>继续处理</button>
-              )}
+              {detail && resumeButton(detail.item)}
               <button className="danger" onClick={() => deleteItem(selectedId)}>删除</button>
             </span>
           </div>
+          {progress}
           {error && <div className="error">{error}</div>}
           {detail ? <ItemDetailView detail={detail} selectedCardIndex={null} />
             : !error && <EmptyState text="正在加载 normalized note..." />}
@@ -112,7 +142,7 @@ export function LibraryPage({ confirmAction }: {
       <section className="panel library-list library-list-full">
         <div className="panel-title">
           <span>Library {data && <small className="subtle">{data.total_items} items · {data.total_cards} cards</small>}</span>
-          <button className="ghost" disabled={loading} onClick={refresh}>Refresh</button>
+          <button className="ghost" disabled={loading || !!submitting} onClick={() => { setSubmitted([]); refresh(); }}>Refresh</button>
         </div>
         <div className="library-filters">
           <input type="search" className="input" aria-label="搜索 Library" placeholder="搜索标题、作者、摘要、item id"
@@ -129,20 +159,32 @@ export function LibraryPage({ confirmAction }: {
           </select>
         </div>
         <div className="library-toolbar">
+          <div role="group" aria-label="处理状态" className="library-health">
+            {healthFilters.map(([health, label]) => (
+              <button key={health} aria-pressed={(query.health ?? "all") === health}
+                onClick={() => setQuery({ ...query, health, page: 1 })}>
+                {label} <span>{data?.counts[health] ?? "–"}</span>
+              </button>
+            ))}
+          </div>
           <div className="library-pages">
             <span className="subtle" aria-live="polite">{loading ? "加载中…" : `${data?.total ?? 0} 条 · ${page} / ${lastPage}`}</span>
             <button className="ghost" disabled={loading || page <= 1} onClick={() => setQuery({ ...query, page: page - 1 })}>上一页</button>
             <button className="ghost" disabled={loading || page >= lastPage} onClick={() => setQuery({ ...query, page: page + 1 })}>下一页</button>
           </div>
         </div>
+        {progress}
         {error && <div className="error">{error}</div>}
         <div className="library-table" ref={table} aria-busy={loading}>
           {!error && !loading && !data?.items.length && <EmptyState text="没有符合条件的记录" />}
           {data?.items.map(item => (
             <div key={item.item_id} className="library-row" onClick={() => setSelectedId(item.item_id)}>
               <span>
-                <strong>{item.title}</strong>
+                <button className="library-open"><strong>{item.title}</strong></button>
                 <small>{item.item_id}</small>
+                {item.health_status === "error" && item.health_reason && (
+                  <small className="library-failure" title={item.health_reason}>{item.health_reason}</small>
+                )}
               </span>
               <span>{item.creator || "unknown"}{item.creator_inferred ? " · 推断" : ""}</span>
               <span>{formatDate(item.published_at)}</span>
@@ -154,18 +196,7 @@ export function LibraryPage({ confirmAction }: {
                 )}
               </span>
               <span className="row-actions">
-                {item.can_resume && (
-                  <button
-                    className="secondary compact"
-                    title={item.health_reason || "继续处理"}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      resumeItem(item.item_id);
-                    }}
-                  >
-                    继续
-                  </button>
-                )}
+                {resumeButton(item)}
                 <button
                   className="danger"
                   onClick={(event) => {
