@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 from typing import Any
+from zoneinfo import ZoneInfo
 
+
+QUERY_TIME_ZONE = ZoneInfo("Asia/Shanghai")
 
 ALLOWED_QUERY_MODES = {
     "discover_recent",

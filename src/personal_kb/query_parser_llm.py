@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass
-from datetime import date
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +13,7 @@ from .config import AppPaths, Settings
 from .db import Database
 from .llm_payloads import build_chat_completion_payload
 from .query_catalog import build_query_parser_catalog
-from .query_schema import CanonicalQuery
+from .query_schema import QUERY_TIME_ZONE, CanonicalQuery
 from .query_schema_prompt import one_shot_parser_prompt, parser_system_prompt
 
 
@@ -102,7 +102,7 @@ class RemoteOneShotQuerySchemaParser:
             db.close()
         catalog_payload = catalog.to_dict()
         catalog_payload["runtime_context"] = {
-            "current_date": date.today().isoformat(),
+            "current_date": datetime.now(QUERY_TIME_ZONE).date().isoformat(),
             "corpus_published_at_range": (manifest.get("queryable_item_pool") or {}).get("published_at_range") or {},
         }
         return catalog_payload, manifest

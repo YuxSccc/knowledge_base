@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import json
+from datetime import date, datetime, time, timezone
 from typing import Any
 
-from ..query_schema import CanonicalQuery
+from ..query_schema import QUERY_TIME_ZONE, CanonicalQuery
 from .embedding_identity import EMBEDDING_SPACE_FIELD
-from .utils import DEFAULT_DECAY_SCALE, RECENT_DECAY_SCALE, RECENT_HARD_FILTER_DAYS, _string_list, _to_ts
+from .utils import DEFAULT_DECAY_SCALE, RECENT_DECAY_SCALE, RECENT_HARD_FILTER_DAYS, _string_list
 
 
 def build_search_request(
@@ -237,8 +238,8 @@ def filters(canonical: CanonicalQuery, *, catalog: dict[str, Any] | None = None)
     if preset_filter:
         query_filters.append(preset_filter)
     range_filter: dict[str, Any] = {}
-    gte_ts = _to_ts(canonical.time_range.gte)
-    lte_ts = _to_ts(canonical.time_range.lte)
+    gte_ts = _query_time_bound(canonical.time_range.gte, end_of_day=False)
+    lte_ts = _query_time_bound(canonical.time_range.lte, end_of_day=True)
     if gte_ts is not None:
         range_filter["gte"] = gte_ts
     if lte_ts is not None:
@@ -246,6 +247,28 @@ def filters(canonical: CanonicalQuery, *, catalog: dict[str, Any] | None = None)
     if range_filter:
         query_filters.append({"range": {"published_at_ts": range_filter}})
     return query_filters
+
+
+def _query_time_bound(value: str | None, *, end_of_day: bool) -> int | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        day = date.fromisoformat(text)
+    except ValueError:
+        if text.endswith("Z"):
+            text = f"{text[:-1]}+00:00"
+        try:
+            instant = datetime.fromisoformat(text)
+        except ValueError:
+            return None
+        if instant.tzinfo is None:
+            instant = instant.replace(tzinfo=timezone.utc)
+    else:
+        # published_at_ts stores whole seconds, so an inclusive day ends at 23:59:59.
+        wall_time = time(23, 59, 59) if end_of_day else time.min
+        instant = datetime.combine(day, wall_time, QUERY_TIME_ZONE)
+    return int(instant.timestamp())
 
 
 def _identity_filter(canonical: CanonicalQuery, *, catalog: dict[str, Any] | None = None) -> dict[str, Any] | None:
@@ -274,16 +297,18 @@ def preset_time_filter(canonical: CanonicalQuery) -> dict[str, Any] | None:
         return None
     preset = canonical.time_range.preset
     if preset in {"recent", "latest"}:
-        return {"range": {"published_at": {"gte": f"now-{RECENT_HARD_FILTER_DAYS}d/d", "lte": "now"}}}
-    if preset == "yesterday":
-        return {"range": {"published_at": {"gte": "now-1d/d", "lt": "now/d"}}}
-    if preset == "last_week":
-        return {"range": {"published_at": {"gte": "now-1w/w", "lt": "now/w"}}}
-    if preset == "this_week":
-        return {"range": {"published_at": {"gte": "now/w", "lte": "now"}}}
-    if preset == "this_month":
-        return {"range": {"published_at": {"gte": "now/M", "lte": "now"}}}
-    return None
+        bounds = {"gte": f"now-{RECENT_HARD_FILTER_DAYS}d/d", "lte": "now"}
+    elif preset == "yesterday":
+        bounds = {"gte": "now-1d/d", "lt": "now/d"}
+    elif preset == "last_week":
+        bounds = {"gte": "now-1w/w", "lt": "now/w"}
+    elif preset == "this_week":
+        bounds = {"gte": "now/w", "lte": "now"}
+    elif preset == "this_month":
+        bounds = {"gte": "now/M", "lte": "now"}
+    else:
+        return None
+    return {"range": {"published_at": {**bounds, "time_zone": QUERY_TIME_ZONE.key}}}
 
 
 def expand_creator_terms(creators: list[str], *, catalog: dict[str, Any] | None = None) -> list[str]:

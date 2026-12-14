@@ -52,7 +52,10 @@ class EmbeddingDegradedSearchTests(unittest.TestCase):
                     result = service.retrieve(query)
                     bm25_request = result["retrieval_plan"]["bm25_request"]
                     bm25_query = _query_bool(bm25_request)
-                    self.assertIn({"range": {"published_at": {"gte": "now-1d/d", "lt": "now/d"}}}, bm25_query["filter"])
+                    self.assertIn(
+                        {"range": {"published_at": {"gte": "now-1d/d", "lt": "now/d", "time_zone": "Asia/Shanghai"}}},
+                        bm25_query["filter"],
+                    )
                     self.assertEqual(bm25_request["sort"][0], {"published_at_ts": {"order": "desc", "missing": "_last"}})
                     if should_match_all:
                         self.assertEqual(bm25_query["must"], [{"match_all": {}}])

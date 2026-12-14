@@ -843,7 +843,10 @@ class ElasticsearchTests(unittest.TestCase):
                     ElasticsearchRetrievalService(root=root, paths=paths, settings=settings, db=db).retrieve("之亦最近怎么看明泰铝业")
                     request = client_cls.return_value.search.call_args_list[0].args[0]
                     filters = _query_bool(request)["filter"]
-                    self.assertIn({"range": {"published_at": {"gte": "now-45d/d", "lte": "now"}}}, filters)
+                    self.assertIn(
+                        {"range": {"published_at": {"gte": "now-45d/d", "lte": "now", "time_zone": "Asia/Shanghai"}}},
+                        filters,
+                    )
                     function_score = request["query"]["function_score"]
                     self.assertEqual(
                         function_score["functions"][0]["gauss"]["published_at"],
@@ -951,7 +954,10 @@ class ElasticsearchTests(unittest.TestCase):
                 )
                 self.assertIn({"terms": {"source_type": ["xiaohongshu_live_replay"]}}, filters)
                 self.assertIn({"terms": {"series_ids": ["zhiyi_weekly_meeting"]}}, filters)
-                self.assertIn({"range": {"published_at": {"gte": "now-45d/d", "lte": "now"}}}, filters)
+                self.assertIn(
+                    {"range": {"published_at": {"gte": "now-45d/d", "lte": "now", "time_zone": "Asia/Shanghai"}}},
+                    filters,
+                )
             finally:
                 db.close()
 
@@ -965,12 +971,12 @@ class ElasticsearchTests(unittest.TestCase):
                 settings = _settings(root)
                 service = ElasticsearchRetrievalService(root=root, paths=paths, settings=settings, db=db)
                 expected = {
-                    "yesterday": {"range": {"published_at": {"gte": "now-1d/d", "lt": "now/d"}}},
-                    "last_week": {"range": {"published_at": {"gte": "now-1w/w", "lt": "now/w"}}},
-                    "this_week": {"range": {"published_at": {"gte": "now/w", "lte": "now"}}},
-                    "this_month": {"range": {"published_at": {"gte": "now/M", "lte": "now"}}},
+                    "yesterday": {"gte": "now-1d/d", "lt": "now/d"},
+                    "last_week": {"gte": "now-1w/w", "lt": "now/w"},
+                    "this_week": {"gte": "now/w", "lte": "now"},
+                    "this_month": {"gte": "now/M", "lte": "now"},
                 }
-                for preset, filter_clause in expected.items():
+                for preset, bounds in expected.items():
                     canonical = CanonicalQuery.from_dict(
                         {
                             "mode": "discover_recent",
@@ -979,6 +985,7 @@ class ElasticsearchTests(unittest.TestCase):
                         }
                     )
                     request = service._build_schema_filtered_candidate_request(canonical=canonical, catalog={}, size=30)
+                    filter_clause = {"range": {"published_at": {**bounds, "time_zone": "Asia/Shanghai"}}}
                     self.assertIn(filter_clause, request["query"]["bool"]["filter"])
             finally:
                 db.close()
