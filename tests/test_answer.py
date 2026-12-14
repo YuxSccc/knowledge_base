@@ -163,6 +163,9 @@ class AnswerServiceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tempdir:
             root = Path(tempdir)
             paths = AppPaths.from_root(root)
+            disk = root / "volume"
+            disk.mkdir()
+            paths.data_dir.symlink_to(disk, target_is_directory=True)
             paths.ensure()
             db = Database(paths.meta_db)
             try:
@@ -184,6 +187,7 @@ class AnswerServiceTests(unittest.TestCase):
 
                 def fake_run(command, **kwargs):  # type: ignore[no-untyped-def]
                     output_path = Path(command[command.index("-o") + 1])
+                    self.assertTrue(output_path.is_relative_to(disk.resolve()))
                     output_path.write_text("回答 [E1]\n", encoding="utf-8")
                     result = Mock()
                     result.returncode = 0

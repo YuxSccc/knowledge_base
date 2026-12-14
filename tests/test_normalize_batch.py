@@ -426,6 +426,10 @@ class NormalizeBatchTests(unittest.TestCase):
         self.assertEqual(parse_codex_token_usage("no usage here"), {})
 
     def test_codex_runner_accepts_marked_output_from_nonzero_exit(self) -> None:
+        disk = self.root / "volume"
+        disk.mkdir()
+        self.paths.tool_cache_dir.rmdir()
+        self.paths.tool_cache_dir.symlink_to(disk, target_is_directory=True)
         runner = CodexSubagentStageRunner(
             root=self.root,
             paths=self.paths,
@@ -434,6 +438,7 @@ class NormalizeBatchTests(unittest.TestCase):
 
         def fake_run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
             output_path = Path(command[command.index("-o") + 1])
+            self.assertTrue(output_path.is_relative_to(disk.resolve()))
             output_path.write_text("# Stage1 Chunk Note\n\n## Chunk Summary\n已生成。\n", encoding="utf-8")
             return subprocess.CompletedProcess(command, 1, stdout="tokens used\n123\n", stderr="transient shutdown")
 

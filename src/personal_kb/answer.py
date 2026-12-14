@@ -97,7 +97,8 @@ class AnswerService:
         codex_bin = _resolve_codex_bin(self.settings.codex_bin)
         prompt_text = _codex_answer_prompt(payload)
         run_id = stable_id("codex_answer", f"{utc_now_iso()}:{prompt_text}", length=24)
-        run_dir = self.paths.tool_cache_dir / "codex_answer_runs" / run_id
+        # Codex checks every parent of -o and rejects symlinks such as a relocated data directory.
+        run_dir = self.paths.tool_cache_dir.resolve() / "codex_answer_runs" / run_id
         run_dir.mkdir(parents=True, exist_ok=True)
         prompt_path = run_dir / "prompt.md"
         output_path = run_dir / "answer.md"
