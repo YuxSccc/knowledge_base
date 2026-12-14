@@ -4,6 +4,44 @@ import { fixtures, item, openConsole } from "./browser.mjs";
 
 const library = fixtures["/api/items"];
 
+test("selected Library filter and count have readable contrast in both themes", async t => {
+  const page = await openConsole(t, "library");
+  const filters = page.getByRole("group", { name: "处理状态" });
+  const selected = filters.getByRole("button", { pressed: true });
+  await page.getByText(item.title).waitFor();
+
+  for (const theme of ["light", "dark"]) {
+    if (await page.locator("html").getAttribute("data-theme") !== theme) {
+      await page.locator(".theme-toggle").click();
+      await page.locator(`html[data-theme="${theme}"]`).waitFor();
+    }
+    const ratios = await selected.evaluate(button => {
+      // Composite the translucent count over the same solid fill as the label.
+      const ctx = document.createElement("canvas").getContext("2d");
+      function luminance(color, opacity = 1) {
+        ctx.globalAlpha = opacity;
+        ctx.fillStyle = color;
+        ctx.fillRect(0, 0, 1, 1);
+        const [r, g, b] = Array.from(ctx.getImageData(0, 0, 1, 1).data, channel => {
+          const c = channel / 255;
+          return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      }
+      function contrast(element) {
+        const style = getComputedStyle(element);
+        const bg = luminance(getComputedStyle(button).backgroundColor);
+        const fg = luminance(style.color, Number(style.opacity));
+        return (Math.max(bg, fg) + 0.05) / (Math.min(bg, fg) + 0.05);
+      }
+      return { label: contrast(button), count: contrast(button.querySelector("span")) };
+    });
+    for (const [part, ratio] of Object.entries(ratios)) {
+      assert.ok(ratio >= 4.5, `${theme} filter ${part} contrast was ${ratio.toFixed(2)}:1`);
+    }
+  }
+});
+
 test("each tab requests only its own data and Series asks for facets with a single row", async t => {
   const calls = [];
   const page = await openConsole(t, "settings", {

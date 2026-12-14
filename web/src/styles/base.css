@@ -32,7 +32,7 @@
   color: #e8edf0;
   background: #0e1417;
   --ink: #e8edf0;
-  --ink-inverse: #f8fbff;
+  --ink-inverse: var(--app-bg);
   --muted: #a8b3b8;
   --subtle: #738086;
   --line: rgba(220, 235, 242, 0.14);
