@@ -1,12 +1,12 @@
 .add-workspace {
   display: grid;
-  grid-template-columns: minmax(720px, 1180px);
+  grid-template-columns: minmax(0, 1180px);
   gap: 18px;
   align-items: start;
   justify-content: center;
 }
 
-.add-main-column { display: grid; gap: 18px; }
+.add-main-column { display: grid; gap: 18px; min-width: 0; }
 .add-target-header {
   display: flex;
   justify-content: space-between;
@@ -190,6 +190,7 @@
   max-height: 620px;
   overflow: auto;
 }
+.job-panel-error { margin: 0 16px 12px; }
 .job-card {
   border: 1px solid var(--line);
   background: rgba(255, 250, 240, .7);
@@ -219,7 +220,6 @@
   justify-content: space-between;
   gap: 12px;
 }
-.job-card header strong { text-transform: capitalize; }
 .job-card header span, .job-card header small {
   display: block;
   color: var(--muted);
@@ -255,87 +255,59 @@
 :root[data-theme="dark"] .job-target {
   background: rgba(255, 255, 255, .045);
 }
-.step-row { display: flex; flex-wrap: wrap; gap: 6px; }
-.step-pill {
-  border-radius: 999px;
-  padding: 4px 8px;
-  background: rgba(33, 28, 22, .07);
-  color: var(--muted);
-  font-size: 11px;
-  font-weight: 850;
-}
-.step-pill.running { background: rgba(45, 95, 154, .12); color: var(--blue); }
-.step-pill.succeeded { background: rgba(63, 111, 92, .14); color: var(--moss); }
-.step-pill.failed { background: rgba(157, 52, 44, .12); color: #9b342c; }
-.pipeline-timeline {
-  --pipeline-line: rgba(33, 28, 22, .12);
+.job-progress {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
-  gap: 10px;
-  position: relative;
+  gap: 12px;
 }
-:root[data-theme="dark"] .pipeline-timeline {
-  --pipeline-line: rgba(244, 235, 219, .18);
-}
-.pipeline-stage {
-  position: relative;
-  display: grid;
-  justify-items: center;
-  gap: 7px;
-  min-width: 0;
-}
-.pipeline-stage::before {
-  content: "";
-  position: absolute;
-  top: 15px;
-  left: calc(-50% + 22px);
-  right: calc(50% + 22px);
-  height: 2px;
-  background: var(--pipeline-line);
-}
-.pipeline-stage:first-child::before { display: none; }
-.pipeline-node {
-  width: 32px;
-  height: 32px;
-  border-radius: 999px;
-  display: grid;
-  place-items: center;
-  border: 1px solid var(--line);
-  background: rgba(33, 28, 22, .07);
-  color: var(--muted);
-  font-weight: 950;
-  font-size: 12px;
-  box-shadow: 0 8px 20px rgba(28, 22, 17, .08);
-  transition: transform .18s ease, background .18s ease, color .18s ease;
-}
-.pipeline-label {
-  color: var(--muted);
-  font-size: 11px;
-  font-weight: 850;
-  letter-spacing: .02em;
-}
-.pipeline-stage.succeeded .pipeline-node {
-  background: rgba(63, 111, 92, .18);
-  color: var(--moss);
-  border-color: rgba(63, 111, 92, .36);
-}
-.pipeline-stage.running .pipeline-node {
-  background: rgba(45, 95, 154, .18);
+.job-progress:empty { display: none; }
+.job-card .job-active-step,
+:root[data-theme="dark"] .job-card .job-active-step {
   color: var(--blue);
-  border-color: rgba(45, 95, 154, .4);
-  animation: pipelinePulse 1.45s ease-in-out infinite;
+  font-size: 13px;
+  font-weight: 800;
 }
-.pipeline-stage.failed .pipeline-node {
-  background: rgba(157, 52, 44, .18);
-  color: var(--danger);
-  border-color: rgba(157, 52, 44, .4);
+.job-progress-counts {
+  display: grid;
+  gap: 6px;
 }
-.pipeline-stage.succeeded .pipeline-label { color: var(--moss); }
-.pipeline-stage.running .pipeline-label { color: var(--blue); }
-.pipeline-stage.failed .pipeline-label { color: var(--danger); }
-@keyframes pipelinePulse {
-  0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(45, 95, 154, .18); }
-  50% { transform: scale(1.06); box-shadow: 0 0 0 8px rgba(45, 95, 154, 0); }
+.job-progress-counts progress {
+  width: 100%;
+  height: 10px;
+  accent-color: var(--moss);
+}
+.job-progress-counts > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.job-failed-count { color: var(--danger); }
+.job-failures ul {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+}
+.job-failures li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 13px;
+}
+.job-failures li > div { flex: 1 1 18rem; min-width: 0; overflow-wrap: anywhere; }
+.job-failures li p { margin-top: 2px; font-size: 12px; }
+.job-progress a {
+  color: var(--blue);
+  font-size: 12px;
+  font-weight: 800;
 }
 @keyframes surface-in {
   from { opacity: 0; transform: translateY(5px); }

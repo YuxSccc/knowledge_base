@@ -1,0 +1,156 @@
+import assert from "node:assert/strict";
+import { setTimeout as delay } from "node:timers/promises";
+import { test } from "node:test";
+import { openConsole } from "./browser.mjs";
+
+const collection = "https://space.bilibili.com/123/lists/456";
+const timestamp = "2026-12-14T08:00:00+08:00";
+
+function deferred() {
+  let resolve;
+  const promise = new Promise(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+function job(jobId, status, fields = {}) {
+  return {
+    job_id: jobId, status, targets: [collection], current_target_index: 1, current_target: collection,
+    options: { normalize: true, classify_series: true, index: true },
+    steps: [], results: [], errors: [], logs: [], created_at: timestamp, updated_at: timestamp,
+    ...fields,
+  };
+}
+
+test("an active collection shows item progress and its current step above Add sources", async t => {
+  const rows = [
+    { item_id: "done", title: "Completed note", status: "downloaded" },
+    { item_id: "failed", title: "Failed note", status: "downloaded" },
+    { item_id: "active", title: "Active note", status: "downloaded" },
+    { item_id: "waiting", title: "Waiting note", status: "skipped", reason: "already_ingested" },
+    { source_url: "https://www.bilibili.com/video/unavailable", status: "failed", error: "Download rejected" },
+  ];
+  const steps = [
+    { name: "add", status: "failed", result: rows },
+    { name: "extract", item_id: "done", status: "succeeded" },
+    { name: "extract", item_id: "failed", status: "failed", error: "Transcript unavailable" },
+    { name: "extract", item_id: "active", status: "succeeded" },
+    { name: "normalize", item_id: "done", status: "succeeded" },
+    { name: "normalize", item_id: "active", status: "running" },
+  ];
+  const running = job("active-job", "running", { options: { classify_series: false, index: false }, steps });
+  const page = await openConsole(t, "add", { "/api/add-jobs": { jobs: [job("older-job", "succeeded"), running] } });
+  const pipeline = page.getByRole("region", { name: "Pipeline Status" });
+  const first = pipeline.locator("article").first();
+  await first.getByText("Running", { exact: true }).waitFor();
+  const sourcePosition = await page.getByText("Add Source", { exact: true }).boundingBox();
+  const pipelinePosition = await pipeline.boundingBox();
+  assert.ok(pipelinePosition.y < sourcePosition.y);
+  await first.getByText("1 completed", { exact: true }).waitFor();
+  await first.getByText("2 failed", { exact: true }).waitFor();
+  await first.getByText("2 remaining", { exact: true }).waitFor();
+  const progress = first.getByRole("progressbar", { name: "Item progress" });
+  assert.equal(await progress.getAttribute("max"), "5");
+  assert.equal(await progress.getAttribute("value"), "3");
+  await first.getByText("Normalize · Active note", { exact: true }).waitFor();
+});
+
+test("Resume submits only the selected failed item and displays the returned job", async t => {
+  const failed = job("failed-collection", "completed_with_errors", { steps: [
+    { name: "add", status: "failed", result: [
+      { item_id: "retry-me", title: "Persisted note", status: "downloaded" },
+      { source_url: "https://www.bilibili.com/video/not-saved", status: "failed", error: "Source not saved" },
+    ] },
+    { name: "extract", item_id: "retry-me", status: "failed", error: "Extract failed" },
+  ] });
+  const requests = [];
+  const page = await openConsole(t, "add", {
+    "/api/add-jobs": req => {
+      assert.equal(req.method(), "GET");
+      return { jobs: [failed] };
+    },
+    "/api/items/retry-me/resume": req => {
+      requests.push(req.method());
+      return job("resumed-job", "queued", { mode: "resume_item", targets: ["retry-me"], current_target: "" });
+    },
+  });
+  const pipeline = page.getByRole("region", { name: "Pipeline Status" });
+  const resume = pipeline.getByRole("button", { name: "Resume item" });
+  await resume.waitFor();
+  assert.equal(await resume.count(), 1);
+  assert.deepEqual(requests, []);
+  assert.equal(await pipeline.getByRole("link", { name: "Library" }).getAttribute("href"), "#library");
+  await resume.click();
+  await pipeline.locator("article").first().getByText("Queued", { exact: true }).waitFor();
+  assert.deepEqual(requests, ["POST"]);
+  assert.equal(await resume.isDisabled(), true);
+});
+
+test("Add job polling stays single-flight and stops once the jobs finish", async t => {
+  const active = job("running-job", "running");
+  const finished = job("running-job", "succeeded");
+  let reads = 0;
+  let itemReads = 0;
+  const poll = deferred();
+  const page = await openConsole(t, "add", {
+    "/api/add-jobs": async req => {
+      assert.equal(req.method(), "GET");
+      reads++;
+      if (reads === 1) return { jobs: [active] };
+      if (reads === 2) await poll.promise;
+      return { jobs: [finished] };
+    },
+    "/api/items": () => {
+      itemReads++;
+      return { items: [] };
+    },
+  });
+  const status = page.getByRole("region", { name: "Pipeline Status" });
+  await status.getByText("Running", { exact: true }).waitFor();
+  const initialItemReads = itemReads;
+  const refresh = status.getByRole("button", { name: "Refresh" });
+  await refresh.click();
+  try {
+    await delay(2200);
+    assert.equal(reads, 2);
+    assert.equal(await refresh.isDisabled(), true);
+  } finally {
+    poll.resolve();
+  }
+  await status.getByText("Succeeded", { exact: true }).waitFor();
+  await delay(2200);
+  assert.equal(reads, 2);
+  assert.equal(itemReads, initialItemReads);
+  await Promise.all([
+    page.waitForResponse(response => response.url().endsWith("/api/add-jobs")),
+    refresh.click(),
+  ]);
+  assert.equal(reads, 3);
+});
+
+test("a list request in flight keeps its other jobs and the newly returned job", async t => {
+  const listStarted = deferred();
+  const listRelease = deferred();
+  const newTarget = "https://www.bilibili.com/video/new";
+  const page = await openConsole(t, "add", {
+    "/api/add-jobs": async req => {
+      if (req.method() === "POST") {
+        assert.deepEqual(req.postDataJSON().targets, [newTarget]);
+        return job("new-job", "succeeded", { targets: [newTarget], current_target: newTarget });
+      }
+      listStarted.resolve();
+      await listRelease.promise;
+      return { jobs: [job("old-job", "succeeded")] };
+    },
+  });
+  const pipeline = page.getByRole("region", { name: "Pipeline Status" });
+  await listStarted.promise;
+  try {
+    await page.locator(".add-box").first().fill(newTarget);
+    await page.locator(".add-panel").getByRole("button", { name: "Add", exact: true }).click();
+    await pipeline.getByText(newTarget, { exact: true }).waitFor();
+  } finally {
+    listRelease.resolve();
+  }
+  await pipeline.getByText(collection, { exact: true }).waitFor();
+  assert.equal(await pipeline.getByText(newTarget, { exact: true }).isVisible(), true);
+});

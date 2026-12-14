@@ -1,14 +1,12 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import type { AddJob, AddPreset, AddTargetMetadata } from "./types";
 import { type ConfirmRequest, JsonBlock, EmptyState } from "./controls";
 import { formatDate } from "./formatting";
 
 export function AddPage({
-  refreshItems,
   confirmAction,
 }: {
-  refreshItems: () => void;
   confirmAction: (options: Omit<ConfirmRequest, "resolve">) => Promise<boolean>;
 }) {
   const [targets, setTargets] = useState<string[]>([""]);
@@ -29,16 +27,50 @@ export function AddPage({
   const [fileUploadMessage, setFileUploadMessage] = useState("");
   const [error, setError] = useState("");
   const [presetError, setPresetError] = useState("");
+  const [jobsError, setJobsError] = useState("");
+  const [jobsLoadError, setJobsLoadError] = useState("");
+  const [jobsRefreshing, setJobsRefreshing] = useState(false);
+  const [resumingItems, setResumingItems] = useState<Set<string>>(() => new Set());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const jobsRequest = useRef<Promise<void> | null>(null);
+  const updatedJobs = useRef<Map<string, AddJob> | null>(null);
+  const hasActiveJobs = jobs.some(isActiveJob);
+
+  const refreshJobs = useCallback(() => {
+    if (jobsRequest.current) return jobsRequest.current;
+    const concurrentUpdates = new Map<string, AddJob>();
+    updatedJobs.current = concurrentUpdates;
+    setJobsRefreshing(true);
+    jobsRequest.current = api.addJobs()
+      .then((response) => {
+        // Keep job updates returned by mutations that raced with this list request.
+        const latest = new Map(response.jobs.map((job) => [job.job_id, job]));
+        for (const [jobId, job] of concurrentUpdates) {
+          const listed = latest.get(jobId);
+          if (!listed || job.updated_at >= listed.updated_at) latest.set(jobId, job);
+        }
+        setJobs([...latest.values()]);
+        setJobsLoadError("");
+      })
+      .catch((err) => setJobsLoadError(String(err)))
+      .finally(() => {
+        jobsRequest.current = null;
+        updatedJobs.current = null;
+        setJobsRefreshing(false);
+      });
+    return jobsRequest.current;
+  }, []);
 
   useEffect(() => {
-    refreshPresets();
-    refreshJobs();
-    const timer = window.setInterval(() => {
-      refreshJobs();
-    }, 2000);
+    void refreshPresets();
+    void refreshJobs();
+  }, [refreshJobs]);
+
+  useEffect(() => {
+    if (!hasActiveJobs) return;
+    const timer = window.setInterval(refreshJobs, 2000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [hasActiveJobs, refreshJobs]);
 
   async function refreshPresets() {
     try {
@@ -50,16 +82,9 @@ export function AddPage({
     }
   }
 
-  async function refreshJobs() {
-    try {
-      const response = await api.addJobs();
-      setJobs(response.jobs);
-      if (response.jobs.some((job) => ["succeeded", "completed_with_errors"].includes(job.status))) {
-        refreshItems();
-      }
-    } catch (err) {
-      setError(String(err));
-    }
+  function recordJob(job: AddJob) {
+    updatedJobs.current?.set(job.job_id, job);
+    setJobs((previous) => [job, ...previous.filter((entry) => entry.job_id !== job.job_id)]);
   }
 
   async function submit(overrideTargets?: string[], overrideMetadata?: Record<string, AddTargetMetadata>) {
@@ -79,8 +104,7 @@ export function AddPage({
     }
     setError("");
     try {
-      await api.createAddJob(values, metadata);
-      await refreshJobs();
+      recordJob(await api.createAddJob(values, metadata));
     } catch (err) {
       setError(String(err));
     }
@@ -99,10 +123,10 @@ export function AddPage({
   async function submitFileUpload(files: File[], metadata: AddTargetMetadata) {
     setFileUploadMessage(`Uploading ${files.length} file${files.length > 1 ? "s" : ""}...`);
     try {
-      await api.createAddFileJob(files, metadata);
+      const job = await api.createAddFileJob(files, metadata);
       setFileMetadataDialog(null);
       setFileUploadMessage(`${files.length} 个文件已进入 Add pipeline。`);
-      await refreshJobs();
+      recordJob(job);
     } catch (err) {
       setFileUploadMessage("");
       setError(String(err));
@@ -161,11 +185,35 @@ export function AddPage({
   }
 
   async function cancelJob(jobId: string) {
+    setJobsError("");
     try {
-      await api.cancelAddJob(jobId);
-      await refreshJobs();
+      recordJob(await api.cancelAddJob(jobId));
     } catch (err) {
-      setError(String(err));
+      setJobsError(String(err));
+    }
+  }
+
+  const blockedResumes = new Set(resumingItems);
+  for (const job of jobs) {
+    if (job.mode === "resume_item" && isActiveJob(job)) {
+      for (const itemId of job.targets) blockedResumes.add(itemId);
+    }
+  }
+
+  async function resumeItem(itemId: string) {
+    if (blockedResumes.has(itemId)) return;
+    setResumingItems((items) => new Set([...items, itemId]));
+    setJobsError("");
+    try {
+      recordJob(await api.resumeItem(itemId));
+    } catch (err) {
+      setJobsError(String(err));
+    } finally {
+      setResumingItems((items) => {
+        const remaining = new Set(items);
+        remaining.delete(itemId);
+        return remaining;
+      });
     }
   }
 
@@ -200,9 +248,22 @@ export function AddPage({
     });
   }
 
+  const jobPanel = (
+    <section className="panel job-panel" aria-labelledby="add-pipeline-title">
+      <div className="panel-title">
+        <span id="add-pipeline-title">Pipeline Status</span>
+        <button className="ghost" disabled={jobsRefreshing} onClick={refreshJobs}>Refresh</button>
+      </div>
+      {jobsLoadError && <div className="error job-panel-error" role="alert">{jobsLoadError}</div>}
+      {jobsError && <div className="error job-panel-error" role="alert">{jobsError}</div>}
+      <AddJobsView jobs={jobs} onCancel={cancelJob} onResume={resumeItem} blockedResumes={blockedResumes} />
+    </section>
+  );
+
   return (
     <section className="add-workspace">
       <div className="add-main-column">
+        {jobs.length > 0 && jobPanel}
         <section className="panel add-panel">
           <div className="panel-title">
             <span>Add Source</span>
@@ -295,10 +356,7 @@ export function AddPage({
           </div>
         </section>
 
-        <section className="panel job-panel">
-          <div className="panel-title"><span>Pipeline Status</span><button className="ghost" onClick={refreshJobs}>Refresh</button></div>
-          <AddJobsView jobs={jobs} onCancel={cancelJob} />
-        </section>
+        {!jobs.length && jobPanel}
 
         {presetDialogOpen && (
           <div className="modal-backdrop" onClick={() => setPresetDialogOpen(false)}>
@@ -505,18 +563,40 @@ function TencentMeetingMetaDialog(props: {
   );
 }
 
-function AddJobsView({ jobs, onCancel }: { jobs: AddJob[]; onCancel: (jobId: string) => void }) {
+function isActiveJob(job: AddJob) {
+  return ["running", "pending", "queued"].includes(job.status);
+}
+
+function jobPriority(job: AddJob) {
+  if (job.status === "running") return 0;
+  return isActiveJob(job) ? 1 : 2;
+}
+
+function AddJobsView({ jobs, onCancel, onResume, blockedResumes }: {
+  jobs: AddJob[];
+  onCancel: (jobId: string) => void;
+  onResume: (itemId: string) => void;
+  blockedResumes: Set<string>;
+}) {
   if (!jobs.length) {
     return <EmptyState text="暂无任务" />;
   }
+  const orderedJobs = [...jobs].sort((left, right) =>
+    jobPriority(left) - jobPriority(right) || right.created_at.localeCompare(left.created_at)
+  );
   return (
     <div className="job-list">
-      {jobs.slice(0, 8).map((job) => (
+      {orderedJobs.slice(0, 8).map((job) => (
         <article key={job.job_id} className={`job-card ${job.status}`}>
           <header>
             <div>
-              <strong>{job.status}</strong>
-              <span>{job.current_target_index || 0}/{job.targets.length} · {formatDate(job.created_at)}</span>
+              <strong>{job.status.charAt(0).toUpperCase() + job.status.slice(1).replaceAll("_", " ")}</strong>
+              <span>
+                {job.current_target_index > 0
+                  ? `Source ${job.current_target_index} of ${job.targets.length}`
+                  : `${job.targets.length} ${job.targets.length === 1 ? "source" : "sources"}`}
+                {" · "}{formatDate(job.created_at)}
+              </span>
             </div>
             <div className="job-card-actions">
               {["queued", "pending"].includes(job.status) && (
@@ -528,8 +608,13 @@ function AddJobsView({ jobs, onCancel }: { jobs: AddJob[]; onCancel: (jobId: str
           <p className="job-target" title={job.current_target || job.targets[0]}>
             {formatJobTarget(job.current_target || job.targets[0])}
           </p>
-          <PipelineTimeline job={job} />
-          {!!job.errors?.length && <div className="error">{job.errors.map((error) => `${error.target}: ${error.error}`).join("\n")}</div>}
+          <JobProgress job={job} onResume={onResume} blockedResumes={blockedResumes} />
+          {!!job.errors?.length && (
+            <details className="job-logs">
+              <summary>Errors</summary>
+              <pre>{job.errors.map((error) => `${error.target}: ${error.error}`).join("\n")}</pre>
+            </details>
+          )}
           <details className="job-logs">
             <summary>Logs</summary>
             <pre>{(job.logs || []).slice(-40).join("\n")}</pre>
@@ -546,60 +631,116 @@ function AddJobsView({ jobs, onCancel }: { jobs: AddJob[]; onCancel: (jobId: str
   );
 }
 
-type PipelineStageState = "pending" | "running" | "succeeded" | "failed";
-
-function PipelineTimeline({ job }: { job: AddJob }) {
-  const stages = buildPipelineStages(job);
+function JobProgress({ job, onResume, blockedResumes }: {
+  job: AddJob;
+  onResume: (itemId: string) => void;
+  blockedResumes: Set<string>;
+}) {
+  const { counts, items, active } = jobProgress(job);
+  const failures = items.filter((item) => item.status === "failed");
   return (
-    <div className="pipeline-timeline" aria-label="Pipeline progress">
-      {stages.map((stage, index) => (
-        <div className={`pipeline-stage ${stage.status}`} key={stage.name}>
-          <span className="pipeline-node">{stage.status === "succeeded" ? "✓" : stage.status === "failed" ? "!" : index + 1}</span>
-          <span className="pipeline-label">{stage.label}</span>
+    <div className="job-progress">
+      {active && <p className="job-active-step" role="status">{active}</p>}
+      {!!items.length && (
+        <div className="job-progress-counts">
+          <progress aria-label="Item progress" value={items.length - counts.remaining} max={items.length} />
+          <div>
+            <span>{counts.completed} completed</span>
+            <span className={counts.failed ? "job-failed-count" : undefined}>{counts.failed} failed</span>
+            {counts.skipped > 0 && <span>{counts.skipped} skipped</span>}
+            <span>{counts.remaining} remaining</span>
+          </div>
         </div>
-      ))}
+      )}
+      {!!failures.length && (
+        <details className="job-logs job-failures" open={failures.length <= 3}>
+          <summary>Failed items ({failures.length})</summary>
+          <ul>
+            {failures.map(({ key, label, error, resumeId }) => (
+              <li key={key}>
+                <div>
+                  <strong>{label}</strong>
+                  <p>{error}</p>
+                </div>
+                {resumeId && (
+                  <button
+                    className="secondary compact"
+                    disabled={blockedResumes.has(resumeId)}
+                    onClick={() => onResume(resumeId)}
+                  >Resume item</button>
+                )}
+              </li>
+            ))}
+          </ul>
+          {failures.some((item) => !item.resumeId) && <a href="#library">Library</a>}
+        </details>
+      )}
+      {!failures.length && job.errors?.length > 0 && <a href="#library">Library</a>}
     </div>
   );
 }
 
-function buildPipelineStages(job: AddJob): Array<{ name: string; label: string; status: PipelineStageState }> {
-  const options = job.options || {};
-  const expected = job.mode === "resume_item"
-    ? [
-        ["retry_download", "Download", true],
-        ["extract", "Extract", options.extract !== false],
-        ["normalize", "Normalize", options.normalize !== false],
-        ["classify_series", "Series", options.classify_series !== false],
-        ["index", "Index", options.index !== false],
-      ]
-    : [
-        ["add", "Add", true],
-        ["extract", "Extract", true],
-        ["normalize", "Normalize", options.normalize !== false],
-        ["classify_series", "Series", options.classify_series !== false],
-        ["index", "Index", options.index !== false],
-      ];
-  const steps = (job.steps || []) as Array<{ name?: string; status?: string }>;
-  return expected
-    .filter(([, , enabled]) => Boolean(enabled))
-    .map(([name, label]) => ({
-      name: String(name),
-      label: String(label),
-      status: pipelineStageStatus(String(name), steps, job),
-    }));
-}
+type JobProgressItem = {
+  key: string;
+  label: string;
+  status: "completed" | "failed" | "remaining" | "skipped";
+  error?: string;
+  resumeId?: string;
+};
 
-function pipelineStageStatus(name: string, steps: Array<{ name?: string; status?: string }>, job: AddJob): PipelineStageState {
-  const matching = steps.filter((step) => step.name === name);
-  if (matching.some((step) => step.status === "failed")) return "failed";
-  if (matching.some((step) => step.status === "running")) return "running";
-  if (matching.some((step) => step.status === "succeeded")) return "succeeded";
-  if (job.status === "failed" || job.status === "completed_with_errors") {
-    const failedIndex = steps.findIndex((step) => step.status === "failed");
-    const thisIndex = steps.findIndex((step) => step.name === name);
-    if (thisIndex >= 0 && failedIndex >= 0 && thisIndex >= failedIndex) return "failed";
+const stepLabels: Record<string, string> = {
+  add: "Add", retry_download: "Download", extract: "Extract", normalize: "Normalize", classify_series: "Series", index: "Index",
+};
+
+function jobProgress(job: AddJob) {
+  const items = new Map<string, JobProgressItem>();
+  const steps = job.steps?.length ? job.steps : (job.results || []).flatMap((target) =>
+    target.steps?.length ? target.steps : [{ name: "add", result: target.add_results }]
+  );
+  const lastStage = ["index", "classify_series", "normalize", "extract"]
+    .find((name) => job.options?.[name] !== false) ?? "retry_download";
+  let active = "";
+
+  for (const step of steps) {
+    const stage = stepLabels[step.name] || step.name;
+    if (step.name === "add" && Array.isArray(step.result)) {
+      for (const row of step.result) {
+        const itemId = typeof row.item_id === "string" ? row.item_id : "";
+        const failed = ["failed", "rejected", "blocked", "unavailable", "skipped_unavailable"].includes(row.status);
+        if (!itemId && !failed) continue;
+        const skipped = row.status === "ignored" || (
+          row.status === "skipped" && !["already_ingested", "duplicate_content_sha256"].includes(row.reason)
+        );
+        const key = itemId || `source:${row.source_url || items.size}`;
+        items.set(key, {
+          key,
+          label: row.title || itemId || row.source_url || "Source",
+          status: failed ? "failed" : skipped ? "skipped" : "remaining",
+          error: row.error || row.error_text || row.reason || row.status,
+          resumeId: row.status === "unavailable" && itemId ? itemId : undefined,
+        });
+      }
+    }
+
+    const itemId = typeof step.item_id === "string" ? step.item_id : "";
+    if (itemId) {
+      const label = items.get(itemId)?.label || itemId;
+      const failed = step.status === "failed";
+      items.set(itemId, {
+        key: itemId,
+        label,
+        status: failed ? "failed" : step.status === "succeeded" && step.name === lastStage ? "completed" : "remaining",
+        error: failed ? `${stage} · ${step.error || "Failed"}` : undefined,
+        resumeId: failed ? itemId : undefined,
+      });
+    }
+    if (job.status === "running" && step.status === "running") {
+      active = itemId ? `${stage} · ${items.get(itemId)?.label}` : `${stage} · Discovering and ingesting source`;
+    }
   }
-  return "pending";
+  const counts = { completed: 0, failed: 0, remaining: 0, skipped: 0 };
+  for (const item of items.values()) counts[item.status]++;
+  return { items: [...items.values()], counts, active };
 }
 
 function formatJobTarget(value: string | undefined) {

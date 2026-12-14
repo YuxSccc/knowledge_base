@@ -221,7 +221,7 @@ function App() {
         />
       )}
 
-      {page === "add" && <AddPage refreshItems={refreshItems} confirmAction={confirmAction} />}
+      {page === "add" && <AddPage confirmAction={confirmAction} />}
       {page === "series" && <SeriesPage refreshItems={refreshItems} items={items} confirmAction={confirmAction} />}
       {page === "settings" && <SettingsPage />}
       {confirmRequest && <ConfirmDialog request={confirmRequest} onClose={closeConfirm} />}
