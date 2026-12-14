@@ -25,7 +25,7 @@ def item_health(
                 "reason": index_error or "index failed",
                 "can_resume": True,
             }
-        reason = "normalized note is newer than the ES index" if index_state == "succeeded" else "normalized note has not been indexed"
+        reason = "normalized note is newer than the local index" if index_state == "succeeded" else "normalized note has not been indexed"
         return {"status": "warn", "label": "Needs index", "reason": reason, "can_resume": True}
     if item_status == "indexed":
         return {"status": "ok", "label": "Ready", "reason": "", "can_resume": False}

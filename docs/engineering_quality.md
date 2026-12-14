@@ -9,8 +9,8 @@ goal; correctness, explicit state, and maintainability are.
 2. `extract` rebuilds local extracted artifacts from raw assets.
 3. `normalize` runs V3 staged normalization.
 4. `classify-series` writes user-facing series and organization metadata.
-5. `index` writes topic cards into Elasticsearch.
-6. `retrieve` and `ask` use the formal ES/vector/rerank path only.
+5. `index` writes topic cards, FTS5 terms and vectors to `data/search.sqlite`.
+6. `retrieve` and `ask` use BM25, exact cosine similarity, RRF and reranking.
 
 There is no formal transcript/source-text fallback search path.
 
@@ -37,9 +37,9 @@ There is no formal transcript/source-text fallback search path.
 - `visual_extraction.py` mixes local frame/OCR work, batch request construction,
   sync visual calls, and markdown rendering. Split local extraction from LLM
   visual interpretation.
-- `retrieval/search.py` is now a thin orchestration layer. Query-to-ES mapping
-  lives in `retrieval/query_builder.py`; BM25/vector merge, rerank application,
-  grouping, and answerability heuristics live in `retrieval/ranking.py`.
+- `retrieval/search.py` is now a thin orchestration layer. SQL filtering and retrieval
+  live in `retrieval/query_builder.py`. The BM25/vector merge, rerank application,
+  grouping and answerability checks live in `retrieval/ranking.py`.
   Future ranking experiments should happen in those focused modules, not in the
   service entrypoint.
 - `server.py` currently holds most web API routes in one factory. Split route
@@ -56,8 +56,8 @@ There is no formal transcript/source-text fallback search path.
   visual submission, and pending visual stages do not block `stage1_text`.
 - Replaced obsolete visual probe documentation with the formal V3 visual
   enhancement document.
-- Split Elasticsearch retrieval into `personal_kb.retrieval` modules while
-  keeping `personal_kb.elasticsearch` as a compatibility shim.
+- Keep Elasticsearch access confined to the one-time importer in
+  `personal_kb.retrieval.migrate`.
 - Split hybrid retrieval query construction and ranking/grouping helpers out
   of `retrieval/search.py`.
 - Moved normalize prompt construction and text chunk/input selection into

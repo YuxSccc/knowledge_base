@@ -65,13 +65,15 @@ def build_parser() -> argparse.ArgumentParser:
     classify_series_parser = subparsers.add_parser("classify-series", help="Classify normalized items into stable series metadata")
     classify_series_parser.add_argument("target", nargs="?", help="Item ID, URL, creator name, or omit for all items")
 
-    index_parser = subparsers.add_parser("index", help="Index normalized topic cards into Elasticsearch")
+    subparsers.add_parser("migrate-search", help="Copy verified vectors from the old ES index into a new search.sqlite")
+
+    index_parser = subparsers.add_parser("index", help="Index normalized topic cards in search.sqlite")
     index_parser.add_argument("target", nargs="?", help="Item ID, URL, creator name, or omit for all items")
-    index_parser.add_argument("--recreate", action="store_true", help="Delete and recreate the ES index before indexing")
+    index_parser.add_argument("--recreate", action="store_true", help="Delete and recreate the local index before indexing")
     index_parser.add_argument(
         "--batch",
         action="store_true",
-        help="Submit embedding requests with the OpenAI-compatible Batch File API before writing ES documents",
+        help="Submit embedding requests with the OpenAI-compatible Batch File API before writing local documents",
     )
     index_parser.add_argument(
         "--collect-only",
@@ -79,10 +81,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Only collect completed index embedding batch results; do not submit new requests",
     )
 
-    index_delete_parser = subparsers.add_parser("index-delete", help="Delete Elasticsearch topic card documents")
-    _add_delete_scope(index_delete_parser, "Delete the entire ES index")
+    index_delete_parser = subparsers.add_parser("index-delete", help="Delete locally indexed topic cards")
+    _add_delete_scope(index_delete_parser, "Delete the entire local index")
 
-    retrieve_parser = subparsers.add_parser("retrieve", help="Parse a natural-language query and retrieve topic cards from Elasticsearch")
+    retrieve_parser = subparsers.add_parser("retrieve", help="Parse a natural-language query and retrieve topic cards from the local index")
     retrieve_parser.add_argument("query", help="Natural-language query")
     retrieve_parser.add_argument("--limit", type=int, help="Maximum number of grouped items to return")
 
@@ -147,11 +149,7 @@ def _warn_if_index_unavailable(app: KnowledgeBaseApp) -> None:
     if health.get("ok"):
         return
     LOGGER.warning(
-        "Elasticsearch index is not reachable before web startup url=%s index=%s status_code=%s error=%s. "
-        "Search, ask, and index actions may fail until the Elasticsearch Docker service is running.",
-        health.get("url"),
-        health.get("index"),
-        health.get("status_code"),
+        "Local search index unavailable (%s). Run ./kb migrate-search or ./kb index if needed.",
         health.get("error_text"),
     )
 
@@ -222,6 +220,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "classify-series":
         print(json.dumps(app.classify_series(args.target), ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "migrate-search":
+        from .retrieval.migrate import migrate_search
+
+        print(json.dumps(migrate_search(paths=app.paths, settings=app.settings, db=app.db), indent=2))
         return 0
 
     if args.command == "index":

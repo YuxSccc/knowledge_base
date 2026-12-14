@@ -1,16 +1,11 @@
 from __future__ import annotations
 
-import json
 from datetime import date, datetime, time, timezone
 from typing import Any
 
-from ..config import Settings
-from ..storage import stable_id
 
-
-def index_cleanup_target(settings: Settings) -> str:
-    endpoint = (settings.es_url.rstrip("/"), settings.es_index)
-    return stable_id("es_target", json.dumps(endpoint), length=64)
+def index_cleanup_target() -> str:
+    return "sqlite:search.sqlite"
 
 
 def _to_ts(value: str | None) -> int | None:

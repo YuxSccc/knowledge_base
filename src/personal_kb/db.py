@@ -195,7 +195,7 @@ class Database:
 
             CREATE TABLE IF NOT EXISTS item_index_status (
                 item_id TEXT PRIMARY KEY,
-                backend TEXT NOT NULL DEFAULT 'elasticsearch',
+                backend TEXT NOT NULL DEFAULT 'sqlite',
                 status TEXT NOT NULL,
                 indexed_at TEXT,
                 note_updated_at TEXT,
@@ -837,7 +837,7 @@ class Database:
                 updated_at = excluded.updated_at
             """,
             {
-                "backend": "elasticsearch",
+                "backend": "sqlite",
                 "indexed_at": None,
                 "note_updated_at": None,
                 "document_count": 0,

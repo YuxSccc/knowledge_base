@@ -62,7 +62,7 @@ export function LibraryPage({ confirmAction }: {
   async function deleteItem(itemId: string) {
     if (!await confirmAction({
       title: "Delete item?",
-      body: "这会删除本地 item、normalized note 和 ES 索引。",
+      body: "这会删除本地 item、normalized note 和对应的本地检索卡片。",
       confirmLabel: "Delete",
       tone: "danger",
     })) return;

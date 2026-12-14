@@ -98,7 +98,7 @@ test("Library filters by health across the whole source and resumes only a missi
       const query = Object.fromEntries(url.searchParams);
       queries.push(query);
       const failed = { ...item, title: "Index error", health_status: "error", health_label: "Index failed",
-        health_reason: "ES offline", can_resume: true };
+        health_reason: "Index unavailable", can_resume: true };
       return { ...library, counts: { all: 100, ok: 96, error: 2, warn: 2 },
         items: [query.health === "error" ? failed : item] };
     },

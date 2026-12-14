@@ -5,7 +5,6 @@ import os
 import subprocess
 import sys
 import unittest
-from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -17,11 +16,12 @@ if str(SRC) not in sys.path:
 
 from personal_kb.app import KnowledgeBaseApp
 from personal_kb.ingest_common import register_file_asset
-from personal_kb.retrieval.embedding_identity import EmbeddingSpace, endpoint_identity
+from personal_kb.retrieval.embedding_identity import EmbeddingSpace
+from personal_kb.retrieval.local_index import LocalIndex
 from personal_kb.storage import item_paths, write_json
 
 NOW = "2026-06-01T00:00:00+00:00"
-INDEX_CLIENT = "personal_kb.retrieval.indexing.ElasticsearchClient"
+INDEX_CLIENT = "personal_kb.retrieval.indexing.LocalIndex"
 INDEX_UUID = "offline-test-index-uuid"
 
 
@@ -91,43 +91,41 @@ class OfflineCleanupTests(unittest.TestCase):
         self._seed("item_removed")
         self._seed("item_current")
         self._seed("item_failed")
+        vector = [0.1] * self.app.settings.embedding_dimension
+        with patch.object(self.app.index_service.embedding_client, "embed_texts", return_value=[vector]):
+            self.assertEqual([entry["status"] for entry in self.app.index()], ["indexed"] * 3)
         failed_note = self.app.db.get_normalized_note("item_failed")
         self.app.db.upsert_normalized_note({**failed_note, "status": "failed", "note_json": {}})
         with patch(INDEX_CLIENT) as client:
-            client.return_value.delete_items.side_effect = RuntimeError("Elasticsearch offline")
+            client.return_value.delete_items.side_effect = RuntimeError("index unavailable")
             deleted = self.app.delete_item("item_removed")
         self.assertEqual(deleted["count"], 1)
-        self.assertEqual(deleted["es_cleanup"]["status"], "failed")
+        self.assertEqual(deleted["index_cleanup"]["status"], "failed")
         self.assertIsNone(self.app.db.get_item("item_removed"))
         self.app.db.close()
         self.app = KnowledgeBaseApp(self.root)
 
-        hits = [
-            {
-                "_id": f"{item_id}::card::1",
-                "_score": 1.0,
-                "_source": {"item_id": item_id, "card_index": 1, "topic": item_id, "summary": "Example"},
-            }
-            for item_id in ("item_removed", "item_current", "item_failed")
-        ]
+        index = LocalIndex(paths=self.app.paths, settings=self.app.settings)
+        self.assertEqual(self.app.index_service.pending_index_cleanup(), ["item_removed"])
+        with index.reader() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM cards").fetchone()[0], 3)
         parse_artifact = SimpleNamespace(validated_schema={"mode": "topic_summary"}, catalog={}, to_dict=lambda: {})
         with (
             patch("personal_kb.retrieval.search.RemoteOneShotQuerySchemaParser") as parser,
-            patch("personal_kb.retrieval.search.ElasticsearchClient") as search_client,
-            patch.object(self.app.es_retrieval_service.embedding_client, "embed_query", return_value=[0.1]),
-            patch.object(self.app.es_retrieval_service.rerank_client, "rerank", side_effect=RuntimeError("unavailable")),
+            patch.object(self.app.retrieval_service.embedding_client, "embed_query", return_value=vector),
+            patch.object(self.app.retrieval_service.rerank_client, "rerank", side_effect=RuntimeError("unavailable")),
         ):
             parser.return_value.parse.return_value = parse_artifact
-            search_client.return_value.search.return_value = {"hits": {"hits": hits}}
-            retrieved = self.app.retrieve("example")
+            retrieved = self.app.retrieve("summary")
         self.assertEqual([hit["item_id"] for hit in retrieved["bm25_hits"]], ["item_current"])
         self.assertEqual([hit["item_id"] for hit in retrieved["vector_hits"]], ["item_current"])
 
-        with patch(INDEX_CLIENT) as client:
-            client.return_value.delete_items.return_value = {"deleted": 1}
-            retried = self.app.index_delete("item_removed")
+        retried = self.app.index_delete("item_removed")
         self.assertEqual(retried["item_ids"], ["item_removed"])
-        client.return_value.delete_items.assert_called_once_with(["item_removed"])
+        self.assertEqual(retried["result"]["deleted"], 1)
+        self.assertFalse(self.app.index_service.pending_index_cleanup())
+        with index.reader() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM cards").fetchone()[0], 2)
 
     def test_explicit_id_can_remove_orphan_from_before_cleanup_tracking(self) -> None:
         with patch(INDEX_CLIENT) as client:
@@ -136,33 +134,31 @@ class OfflineCleanupTests(unittest.TestCase):
         self.assertEqual(result["item_ids"], ["item_legacy_orphan"])
         client.return_value.delete_items.assert_called_once_with(["item_legacy_orphan"])
 
-    def test_pending_cleanup_stays_bound_to_its_elasticsearch_target(self) -> None:
+    def test_local_cleanup_leaves_legacy_target_history_untouched(self) -> None:
         self._seed("item_removed")
-        settings = self.app.settings
+        db = self.app.db
+        db.remember_index_target("legacy", "item_removed")
+        db.queue_index_cleanup("legacy", ["item_pending"])
         with patch(INDEX_CLIENT) as client:
-            client.return_value.delete_items.side_effect = RuntimeError("Elasticsearch offline")
+            client.return_value.delete_items.side_effect = RuntimeError("index unavailable")
             self.app.delete_item("item_removed")
-
-        self.app.settings = replace(settings, es_index="other-index")
-        self.app._es_index_service = None
-        with patch(INDEX_CLIENT) as client:
-            self.app.index_delete("item_removed")
-            client.return_value.delete_items.assert_not_called()
-
-        self.app.settings = settings
-        self.app._es_index_service = None
+        self.assertEqual(db.pending_index_cleanup("sqlite:search.sqlite"), ["item_removed"])
+        self.assertEqual(db.pending_index_cleanup("legacy"), ["item_pending"])
         with patch(INDEX_CLIENT) as client:
             client.return_value.delete_items.return_value = {"deleted": 1}
-            self.app.index_delete("item_removed")
+            self.app.index()
             client.return_value.delete_items.assert_called_once_with(["item_removed"])
+        self.assertEqual(db.pending_index_cleanup("sqlite:search.sqlite"), [])
+        self.assertEqual(db.pending_index_cleanup("legacy"), ["item_pending"])
+        self.assertEqual(db.get_index_generation("legacy", "item_removed"), 0)
 
     def test_delete_note_offline_is_retried_on_index(self) -> None:
         self._seed("item_note")
         with patch(INDEX_CLIENT) as client:
-            client.return_value.delete_items.side_effect = RuntimeError("Elasticsearch offline")
+            client.return_value.delete_items.side_effect = RuntimeError("index unavailable")
             deleted = self.app.delete_note("item_note")
         self.assertEqual(deleted["notes"]["count"], 1)
-        self.assertEqual(deleted["es_cleanup"]["status"], "failed")
+        self.assertEqual(deleted["index_cleanup"]["status"], "failed")
         self.assertIsNone(self.app.db.get_normalized_note("item_note"))
         with patch(INDEX_CLIENT) as client:
             client.return_value.delete_items.return_value = {"deleted": 1}
@@ -173,7 +169,7 @@ class OfflineCleanupTests(unittest.TestCase):
 
     def _pending_batch(self, *item_ids: str) -> None:
         items = [
-            {"item_id": item_id, "note_updated_at": NOW, "index_generation": 0}
+            {"item_id": item_id, "note_updated_at": NOW, "index_generation": 0, "document_count": 1}
             for item_id in item_ids
         ]
         documents = [
@@ -188,14 +184,10 @@ class OfflineCleanupTests(unittest.TestCase):
         write_json(
             self.app.paths.tool_cache_dir / "index_batches" / "pending" / "batch_existing.json",
             {
-                "schema_version": 2,
+                "schema_version": 3,
                 "batch_id": "batch_existing",
                 "embedding_space": EmbeddingSpace.from_settings(self.app.settings).metadata(),
-                "es_target": {
-                    "endpoint_id": endpoint_identity(self.app.settings.es_url),
-                    "index": self.app.settings.es_index,
-                    "index_uuid": INDEX_UUID,
-                },
+                "index_target": {"backend": "sqlite", "index_uuid": INDEX_UUID},
                 "items": items,
                 "documents": documents,
             },
@@ -216,11 +208,11 @@ class OfflineCleanupTests(unittest.TestCase):
         )
         with (
             patch.object(
-                self.app.es_index_service.embedding_client,
+                self.app.index_service.embedding_client,
                 "get_batch",
                 return_value={"status": "completed", "output_file_id": "output"},
             ),
-            patch.object(self.app.es_index_service.embedding_client, "download_file_text", return_value=output),
+            patch.object(self.app.index_service.embedding_client, "download_file_text", return_value=output),
         ):
             return self.app.index(collect_only=True)
 
@@ -233,7 +225,7 @@ class OfflineCleanupTests(unittest.TestCase):
             client.return_value.get_current_index_uuid.return_value = INDEX_UUID
             self.app.index_delete("item_removed")
             collected = self._collect_batch("item_removed", "item_current")
-        written = [call.args[0].item_id for call in client.return_value.index_document.call_args_list]
+        written = [doc.item_id for call in client.return_value.replace_item.call_args_list for doc in call.args[0]]
         self.assertEqual(written, ["item_current"])
         self.assertTrue(any(result.get("item_id") == "item_current" and result["status"] == "indexed" for result in collected))
         self.assertIsNone(self.app.db.get_item_index_status("item_removed"))
@@ -249,7 +241,7 @@ class OfflineCleanupTests(unittest.TestCase):
         client.return_value.get_current_index_uuid.assert_not_called()
         client.return_value.delete_index.assert_called_once_with(ignore_missing=True)
         client.return_value.ensure_index.assert_not_called()
-        client.return_value.index_document.assert_not_called()
+        client.return_value.replace_item.assert_not_called()
         self.assertIsNone(self.app.db.get_item_index_status("item_removed"))
 
     def test_force_extract_keeps_previous_files_note_and_index_if_document_processing_fails(self) -> None:
@@ -435,15 +427,15 @@ else:
                 self.assertEqual(self.app.db.get_normalized_note("item_video"), previous_note)
         client.return_value.delete_items.assert_not_called()
 
-    def test_successful_force_extract_publishes_new_files_even_if_es_unavailable(self) -> None:
+    def test_successful_force_extract_publishes_new_files_even_if_index_unavailable(self) -> None:
         self._seed("item_doc")
         paths = item_paths(self.app.paths, "item_doc")
         write_json(paths.extracted_dir / "source_text.json", {"old": True})
         with patch(INDEX_CLIENT) as client:
-            client.return_value.delete_items.side_effect = RuntimeError("Elasticsearch offline")
+            client.return_value.delete_items.side_effect = RuntimeError("index unavailable")
             result = self.app.extract("item_doc", force=True)[0]
         self.assertEqual(result["status"], "extracted")
-        self.assertEqual(result["es_cleanup"]["status"], "failed")
+        self.assertEqual(result["index_cleanup"]["status"], "failed")
         self.assertIn("First revision", (paths.extracted_dir / "source_text.txt").read_text())
         self.assertFalse((paths.normalized_dir / "structured_note.json").exists())
         self.assertIsNone(self.app.db.get_normalized_note("item_doc"))

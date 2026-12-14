@@ -110,19 +110,15 @@ export KB_RERANK_MODEL="qwen3-rerank"
 export KB_RERANK_TOP_N="30"
 ```
 
-Elasticsearch:
+Search runs in the KB process. It uses SQLite with FTS5 and JSON support,
+Jieba and NumPy. The index is `data/search.sqlite`. See [retrieval operations](retrieval.md#operations)
+for the one-time import of an existing Elasticsearch index, rebuilding after
+changing embedding settings and backup guidance.
 
-```bash
-export KB_ES_URL="http://127.0.0.1:9200"
-export KB_ES_INDEX="personal_kb_topic_cards"
-export KB_ES_TEXT_ANALYZER="smartcn"
-```
-
-`KB_ES_TEXT_ANALYZER` affects index creation. If it changes, recreate the index:
-
-```bash
-./kb index --recreate
-```
+Only `./kb migrate-search` reads the old `KB_ES_URL`, `KB_ES_INDEX`,
+`KB_ES_API_KEY`, `KB_ES_USERNAME`, `KB_ES_PASSWORD` and `KB_ES_TIMEOUT_SECONDS`.
+Saved settings take precedence over environment values. The importer defaults
+to `http://127.0.0.1:9200` and `personal_kb_topic_cards`.
 
 ## Visual Normalize
 

@@ -142,7 +142,7 @@ def test_unpaged_library_keeps_legacy_summary_response(populated_db: Database) -
     assert expected_items[0]["title"] == "Normalized report"
     assert expected_items[0]["topic_card_count"] == 2
     assert expected_items[0]["health_status"] == "ok"
-    assert expected_items[1]["health_reason"] == "normalized note is newer than the ES index"
+    assert expected_items[1]["health_reason"] == "normalized note is newer than the local index"
     assert expected_items[3]["creator_inferred"] is True
 
 
@@ -241,3 +241,13 @@ def test_library_does_not_cache_uncommitted_writes(populated_db: Database) -> No
     populated_db.conn.rollback()
 
     assert library.list_items(page=1)["items"][0]["creator"] == "Editor"
+
+
+def test_legacy_es_status_does_not_imply_a_ready_local_index(db):
+    _add_item(db, "legacy", 3, title="legacy")
+    _add_note(db, "legacy", schema_version=3)
+    db.upsert_item_index_status({"item_id": "legacy", "backend": "elasticsearch", "status": "succeeded",
+                                 "note_updated_at": STAMP, "updated_at": STAMP})
+    result = Library(db).list_items(page=1)["items"][0]
+    assert result["health_status"] == "warn"
+    assert result["can_resume"]

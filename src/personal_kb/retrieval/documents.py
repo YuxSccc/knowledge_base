@@ -9,18 +9,18 @@ from .utils import _dict_list, _document_ranking_text, _join_search_text, _strin
 
 
 @dataclass(frozen=True)
-class ElasticsearchTopicCardDocument:
+class TopicCardDocument:
     id: str
     item_id: str
     payload: dict[str, Any]
     embedding_text: str
 
 
-class ElasticsearchDocumentBuilder:
+class DocumentBuilder:
     def __init__(self, *, db: Database) -> None:
         self.db = db
 
-    def build(self, item: dict[str, Any]) -> list[ElasticsearchTopicCardDocument]:
+    def build(self, item: dict[str, Any]) -> list[TopicCardDocument]:
         note = self.db.get_normalized_note(str(item["item_id"]))
         if not note or note.get("status") != "succeeded":
             return []
@@ -56,7 +56,7 @@ class ElasticsearchDocumentBuilder:
             "doc_canonical_terms": _string_list(note_json.get("canonical_terms")),
             "doc_surface_terms": _string_list(note_json.get("surface_terms")),
         }
-        documents: list[ElasticsearchTopicCardDocument] = []
+        documents: list[TopicCardDocument] = []
         for index, card in enumerate(_dict_list(note_json.get("topic_cards")), start=1):
             details = _string_list(card.get("details"))
             tables = _dict_list(card.get("tables"))
@@ -92,7 +92,7 @@ class ElasticsearchDocumentBuilder:
                 ]
             )
             documents.append(
-                ElasticsearchTopicCardDocument(
+                TopicCardDocument(
                     id=f"{item_id}::card::{index}",
                     item_id=item_id,
                     payload=payload,

@@ -13,12 +13,13 @@ from .bilibili import BilibiliIngestor, is_bilibili_creator_url
 from .config import AppPaths, Settings
 from .db import Database
 from .documents import LocalDocumentIngestor, LocalDocumentUserMeta, is_supported_document_path
-from .elasticsearch import ElasticsearchIndexService, ElasticsearchRetrievalService
 from .extract import ExtractionService
 from .exporter import Exporter
 from .ingest_common import is_ready_item_status, is_skip_reingest_item_status
 from .local_video import LocalVideoIngestor, LocalVideoUserMeta, is_supported_local_video_path
 from .normalize import NormalizationService
+from .retrieval.indexing import IndexService
+from .retrieval.search import RetrievalService
 from .series import SeriesClassifier
 from .storage import item_paths
 from .tencent_meeting import MeetingUserMeta, TencentMeetingRecordingIngestor, is_tencent_meeting_curl_recipe
@@ -54,8 +55,8 @@ class KnowledgeBaseApp:
         self.exporter = Exporter()
         self.normalizer = NormalizationService(root=self.root, paths=self.paths, settings=self.settings, db=self.db)
         self.extractor = ExtractionService(root=self.root, paths=self.paths, settings=self.settings, db=self.db)
-        self._es_index_service: ElasticsearchIndexService | None = None
-        self._es_retrieval_service: ElasticsearchRetrievalService | None = None
+        self._index_service: IndexService | None = None
+        self._retrieval_service: RetrievalService | None = None
         self._answer_service: AnswerService | None = None
         self._url_routes = [
             UrlRoute("bilibili_collection", self._is_bilibili_collection_url, self._add_bilibili_collection),
@@ -77,8 +78,8 @@ class KnowledgeBaseApp:
         self.zsxq = ZsxqIngestor(self.root, self.paths, self.settings, self.db, self.documents)
         self.normalizer = NormalizationService(root=self.root, paths=self.paths, settings=self.settings, db=self.db)
         self.extractor = ExtractionService(root=self.root, paths=self.paths, settings=self.settings, db=self.db)
-        self._es_index_service = None
-        self._es_retrieval_service = None
+        self._index_service = None
+        self._retrieval_service = None
         self._answer_service = None
         return self.settings
 
@@ -95,7 +96,7 @@ class KnowledgeBaseApp:
         return Settings.from_mapping(self.root, values)
 
     def check_index_connection(self) -> dict[str, Any]:
-        return self.es_index_service.check_connection()
+        return self.index_service.check_connection()
 
     def add(self, target: str) -> list[dict[str, object]]:
         if is_tencent_meeting_curl_recipe(target):
@@ -327,11 +328,11 @@ class KnowledgeBaseApp:
         _validate_delete_scope(target, delete_all)
         items = self._resolve_items(target)
         item_ids = [str(item["item_id"]) for item in items]
-        with self.es_index_service.index_lock():
-            self.es_index_service.queue_local_index_cleanup(item_ids)
+        with self.index_service.index_lock():
+            self.index_service.queue_local_index_cleanup(item_ids)
             note_result = self.normalizer.delete_notes(item_ids)
-        es_cleanup = self.es_index_service.delete_items_best_effort(items) if item_ids else None
-        return {"notes": note_result, "es_cleanup": es_cleanup}
+        index_cleanup = self.index_service.delete_items_best_effort(items) if item_ids else None
+        return {"notes": note_result, "index_cleanup": index_cleanup}
 
     def delete_item(self, target: str | None = None, *, delete_all: bool = False) -> dict[str, Any]:
         _validate_delete_scope(target, delete_all)
@@ -343,8 +344,8 @@ class KnowledgeBaseApp:
                 deleted = self.zsxq.delete_sync_state(target)
                 return {"status": "deleted", "item_ids": [], "count": 0, "sync_cleanup": {"deleted": deleted}}
             return {"status": "deleted", "item_ids": [], "count": 0}
-        with self.es_index_service.index_lock():
-            self.es_index_service.queue_local_index_cleanup(item_ids)
+        with self.index_service.index_lock():
+            self.index_service.queue_local_index_cleanup(item_ids)
             note_result = self.normalizer.delete_notes(item_ids)
             removed_dirs: list[str] = []
             for item_id in item_ids:
@@ -353,7 +354,7 @@ class KnowledgeBaseApp:
                     shutil.rmtree(item_dir, ignore_errors=True)
                     removed_dirs.append(str(item_dir))
             deleted_count = self.db.delete_items(item_ids)
-        es_cleanup = self.es_index_service.delete_items_best_effort(items)
+        index_cleanup = self.index_service.delete_items_best_effort(items)
         if target is not None and is_zsxq_group_url(target):
             sync_cleanup = {"deleted": self.zsxq.delete_sync_state(target)}
         return {
@@ -362,7 +363,7 @@ class KnowledgeBaseApp:
             "count": deleted_count,
             "note_cleanup": note_result,
             "removed_dirs": removed_dirs,
-            "es_cleanup": es_cleanup,
+            "index_cleanup": index_cleanup,
             "sync_cleanup": sync_cleanup,
         }
 
@@ -383,15 +384,15 @@ class KnowledgeBaseApp:
         if recreate and target is not None:
             return [{"status": "rejected", "reason": "recreate_requires_full_index", "target": target}]
         if collect_only:
-            return self.es_index_service.index_items_batch([], collect_only=True)
+            return self.index_service.index_items_batch([], collect_only=True)
         items = self._resolve_items(target)
-        if not items and (target is not None or not self.es_index_service.pending_index_cleanup()):
+        if not items and (target is not None or not self.index_service.pending_index_cleanup()):
             return []
         if use_batch:
-            return self.es_index_service.index_items_batch(items, recreate=recreate)
+            return self.index_service.index_items_batch(items, recreate=recreate)
         attempt_started_at = utc_now_iso()
         try:
-            return self.es_index_service.index_items(items, recreate=recreate)
+            return self.index_service.index_items(items, recreate=recreate)
         except Exception as exc:
             self._mark_unattempted_index_failures(items, attempt_started_at=attempt_started_at, error_text=str(exc))
             raise
@@ -411,7 +412,7 @@ class KnowledgeBaseApp:
             self.db.upsert_item_index_status(
                 {
                     "item_id": item_id,
-                    "backend": "elasticsearch",
+                    "backend": "sqlite",
                     "status": "failed",
                     "indexed_at": None,
                     "note_updated_at": note.get("updated_at"),
@@ -424,17 +425,17 @@ class KnowledgeBaseApp:
     def index_delete(self, target: str | None = None, *, delete_all: bool = False) -> dict[str, Any]:
         _validate_delete_scope(target, delete_all)
         if delete_all:
-            return self.es_index_service.delete_items(delete_all=True)
+            return self.index_service.delete_items(delete_all=True)
         items = self._resolve_items(target)
-        # Older releases could delete the local row before recording ES cleanup.
+        # Older releases could delete the local row before recording index cleanup.
         if not items and target is not None and target.startswith("item_"):
             known_targets = self.db.index_targets_for_item(target)
-            if not known_targets or self.es_index_service.cleanup_target in known_targets:
+            if not known_targets or self.index_service.cleanup_target in known_targets:
                 items = [{"item_id": target}]
-        return self.es_index_service.delete_items(items, delete_all=False)
+        return self.index_service.delete_items(items, delete_all=False)
 
     def retrieve(self, query: str, *, limit: int | None = None) -> dict[str, Any]:
-        return self.es_retrieval_service.retrieve(query, limit=limit)
+        return self.retrieval_service.retrieve(query, limit=limit)
 
     def ask(self, query: str, *, limit: int | None = None) -> dict[str, Any]:
         return self.answer_service.answer(query, limit=limit)
@@ -594,16 +595,16 @@ class KnowledgeBaseApp:
         return "bilibili.com/video/" in url or "bilibili.com/cheese/play/" in url or "b23.tv/" in url
 
     @property
-    def es_index_service(self) -> ElasticsearchIndexService:
-        if self._es_index_service is None:
-            self._es_index_service = ElasticsearchIndexService(paths=self.paths, settings=self.settings, db=self.db)
-        return self._es_index_service
+    def index_service(self) -> IndexService:
+        if self._index_service is None:
+            self._index_service = IndexService(paths=self.paths, settings=self.settings, db=self.db)
+        return self._index_service
 
     @property
-    def es_retrieval_service(self) -> ElasticsearchRetrievalService:
-        if self._es_retrieval_service is None:
-            self._es_retrieval_service = ElasticsearchRetrievalService(root=self.root, paths=self.paths, settings=self.settings, db=self.db)
-        return self._es_retrieval_service
+    def retrieval_service(self) -> RetrievalService:
+        if self._retrieval_service is None:
+            self._retrieval_service = RetrievalService(root=self.root, paths=self.paths, settings=self.settings, db=self.db)
+        return self._retrieval_service
 
     @property
     def answer_service(self) -> AnswerService:

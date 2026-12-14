@@ -89,7 +89,7 @@ class AnswerServiceTests(unittest.TestCase):
                     "usage": {"total_tokens": 10},
                 }
                 with (
-                    patch("personal_kb.answer.ElasticsearchRetrievalService.retrieve", return_value=retrieval_artifact),
+                    patch("personal_kb.answer.RetrievalService.retrieve", return_value=retrieval_artifact),
                     patch("personal_kb.answer.httpx.post", return_value=response) as post,
                 ):
                     result = AnswerService(root=root, paths=paths, settings=settings, db=db).answer("之亦怎么看大豆")
@@ -148,7 +148,7 @@ class AnswerServiceTests(unittest.TestCase):
                 response.raise_for_status.return_value = None
                 response.json.return_value = {"choices": [{"message": {"content": "回答"}}]}
                 with (
-                    patch("personal_kb.answer.ElasticsearchRetrievalService.retrieve", return_value=retrieval_artifact),
+                    patch("personal_kb.answer.RetrievalService.retrieve", return_value=retrieval_artifact),
                     patch("personal_kb.answer.httpx.post", return_value=response) as post,
                 ):
                     result = AnswerService(root=root, paths=paths, settings=settings, db=db).answer("最新一期周报讲了什么")

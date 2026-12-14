@@ -7,8 +7,7 @@ from ..query_schema import CanonicalQuery
 from .utils import _join_search_text, _string_list
 
 
-def normalize_hits(*, raw: dict[str, Any], canonical: CanonicalQuery, retrieval_source: str) -> list[dict[str, Any]]:
-    rows = ((raw.get("hits") or {}).get("hits") or []) if isinstance(raw, dict) else []
+def normalize_hits(*, rows: list[dict[str, Any]], canonical: CanonicalQuery, retrieval_source: str) -> list[dict[str, Any]]:
     hits: list[dict[str, Any]] = []
     for row in rows:
         source = row.get("_source") or {}
@@ -161,19 +160,17 @@ def _prefers_chronological_item_order(*, canonical: CanonicalQuery) -> bool:
 
 def assess_answerability(
     *,
-    raw: dict[str, Any],
+    total_hits: int,
     hits: list[dict[str, Any]],
     grouped: list[dict[str, Any]],
     canonical: CanonicalQuery,
 ) -> dict[str, Any]:
-    total = ((raw.get("hits") or {}).get("total") or {}) if isinstance(raw, dict) else {}
-    total_hits = total.get("value", 0) if isinstance(total, dict) else 0
     matched_topic_hits = sum(1 for hit in hits[:10] if hit.get("matched_terms"))
     reasons: list[str] = []
     status = "ok"
     if not hits or not grouped:
         status = "no_results"
-        reasons.append("elasticsearch_returned_no_hits")
+        reasons.append("no_matching_cards")
     return {
         "status": status,
         "reasons": reasons,

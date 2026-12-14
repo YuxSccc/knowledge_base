@@ -57,13 +57,6 @@ class Settings:
     llm_debug_prompt: str
     zsxq_access_token: str
     zsxq_user_agent: str
-    es_url: str = "http://127.0.0.1:9200"
-    es_api_key: str = ""
-    es_username: str = ""
-    es_password: str = ""
-    es_index: str = "personal_kb_topic_cards"
-    es_text_analyzer: str = "smartcn"
-    es_timeout_seconds: int = 30
     embedding_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
     embedding_api_key: str = ""
     embedding_model: str = "text-embedding-v4"
@@ -144,13 +137,6 @@ class Settings:
             llm_debug_prompt=values.get("KB_LLM_DEBUG_PROMPT", "").strip(),
             zsxq_access_token=values.get("KB_ZSXQ_ACCESS_TOKEN", "").strip(),
             zsxq_user_agent=values.get("KB_ZSXQ_USER_AGENT", "").strip(),
-            es_url=values.get("KB_ES_URL", "http://127.0.0.1:9200").strip().rstrip("/"),
-            es_api_key=values.get("KB_ES_API_KEY", "").strip(),
-            es_username=values.get("KB_ES_USERNAME", "").strip(),
-            es_password=values.get("KB_ES_PASSWORD", "").strip(),
-            es_index=values.get("KB_ES_INDEX", "personal_kb_topic_cards").strip(),
-            es_text_analyzer=values.get("KB_ES_TEXT_ANALYZER", "smartcn").strip(),
-            es_timeout_seconds=int(values.get("KB_ES_TIMEOUT_SECONDS", "30")),
             embedding_base_url=embedding_base_url,
             embedding_api_key=embedding_api_key,
             embedding_model=values.get("KB_EMBEDDING_MODEL", "text-embedding-v4").strip(),

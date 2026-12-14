@@ -31,14 +31,14 @@ def test_item_health_succeeded_note_with_failed_index_is_resumable() -> None:
         {"status": "succeeded", "updated_at": "2026-05-01T00:00:00+00:00"},
         {
             "status": "failed",
-            "error_text": "es unavailable",
+            "error_text": "index unavailable",
             "note_updated_at": "2026-05-01T00:00:00+00:00",
         },
     )
 
     assert health["status"] == "error"
     assert health["label"] == "Index failed"
-    assert health["reason"] == "es unavailable"
+    assert health["reason"] == "index unavailable"
     assert health["can_resume"] is True
 
 

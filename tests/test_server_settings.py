@@ -18,3 +18,7 @@ def test_settings_catalog_attrs_exist_on_settings() -> None:
         attr = row.get("settings_attr")
         if attr:
             assert attr in settings_fields, row["key"]
+
+
+def test_legacy_es_config_is_not_an_editable_runtime_setting():
+    assert not any(key.startswith("KB_ES_") for key in settings_catalog_keys())

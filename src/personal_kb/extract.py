@@ -20,7 +20,7 @@ from .local_video import LocalVideoIngestor
 from .media_common import MediaItemPipeline
 from .normalize import NormalizationService
 from .pdf_images import PdfImageExtractionService
-from .retrieval.indexing import ElasticsearchIndexService
+from .retrieval.indexing import IndexService
 from .storage import item_paths, rel_path, sha256_file, stable_id, write_json
 from .tencent_meeting import TencentMeetingRecordingIngestor
 from .transcription import Transcriber
@@ -64,7 +64,7 @@ class ExtractionService:
         self.visual = VideoVisualExtractionService(root=root, paths=paths, settings=settings, db=db)
         self.pdf_images = PdfImageExtractionService(root=root, paths=paths, db=db)
         self.normalizer = NormalizationService(root=root, paths=paths, settings=settings, db=db)
-        self.indexer = ElasticsearchIndexService(paths=paths, settings=settings, db=db)
+        self.indexer = IndexService(paths=paths, settings=settings, db=db)
 
     def extract_items(
         self,
@@ -123,7 +123,7 @@ class ExtractionService:
         if cleanup is None and item_id in self.indexer.pending_index_cleanup():
             cleanup = self.indexer.delete_items_best_effort([item])
         if cleanup:
-            result["es_cleanup"] = cleanup
+            result["index_cleanup"] = cleanup
         return result
 
     def _extract_media_item(
@@ -403,7 +403,7 @@ class ExtractionService:
             and not (self.root / str(asset["rel_path"])).exists()
         )
         cleanup_needed = self._delete_normalized_outputs(item) if invalidate_note else False
-        # Once local invalidation commits, the SQLite queue owns Elasticsearch retries.
+        # Once local invalidation commits, the SQLite queue owns index retries.
         # Discard the rollback checkpoint before removing the publication marker.
         (work_dir / "before.json").unlink(missing_ok=True)
         pending.unlink()

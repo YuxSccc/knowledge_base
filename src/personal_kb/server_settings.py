@@ -42,11 +42,6 @@ SETTINGS_CATALOG: list[dict[str, Any]] = [
     {"key": "KB_RERANK_API_KEY", "label": "Rerank API Key", "group": "Rerank", "is_secret": True, "settings_attr": "rerank_api_key"},
     {"key": "KB_RERANK_MODEL", "label": "Rerank Model", "group": "Rerank", "is_secret": False, "settings_attr": "rerank_model"},
     {"key": "KB_RERANK_TOP_N", "label": "Rerank Top N", "group": "Rerank", "is_secret": False, "settings_attr": "rerank_top_n"},
-    {"key": "KB_ES_URL", "label": "Elasticsearch URL", "group": "Elasticsearch", "is_secret": False, "settings_attr": "es_url"},
-    {"key": "KB_ES_INDEX", "label": "Elasticsearch Index", "group": "Elasticsearch", "is_secret": False, "settings_attr": "es_index"},
-    {"key": "KB_ES_TEXT_ANALYZER", "label": "Elasticsearch Text Analyzer", "group": "Elasticsearch", "is_secret": False, "settings_attr": "es_text_analyzer"},
-    {"key": "KB_ES_USERNAME", "label": "Elasticsearch Username", "group": "Elasticsearch", "is_secret": False, "settings_attr": "es_username"},
-    {"key": "KB_ES_PASSWORD", "label": "Elasticsearch Password", "group": "Elasticsearch", "is_secret": True, "settings_attr": "es_password"},
     {"key": "KB_ZSXQ_ACCESS_TOKEN", "label": "知识星球 Access Token", "group": "Sources", "is_secret": True, "settings_attr": "zsxq_access_token"},
     {"key": "KB_ASR_MODEL", "label": "ASR Model", "group": "ASR", "is_secret": False, "settings_attr": "asr_model"},
     {"key": "KB_ASR_DEVICE", "label": "ASR Device", "group": "ASR", "is_secret": False, "settings_attr": "asr_device"},
@@ -81,7 +76,7 @@ _CHOICES = {
         "int8", "int8_float32", "int8_float16", "int8_bfloat16", "int16",
     ),
 }
-_URL_KEYS = {"KB_LLM_BASE_URL", "KB_EMBEDDING_BASE_URL", "KB_ES_URL"}
+_URL_KEYS = {"KB_LLM_BASE_URL", "KB_EMBEDDING_BASE_URL"}
 
 
 def settings_catalog_keys() -> set[str]:

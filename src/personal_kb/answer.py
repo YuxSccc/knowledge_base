@@ -11,7 +11,7 @@ import httpx
 
 from .config import AppPaths, Settings
 from .db import Database
-from .elasticsearch import ElasticsearchRetrievalService
+from .retrieval.search import RetrievalService
 from .llm_payloads import build_chat_completion_payload
 from .normalization.backends import parse_codex_token_usage
 from .query_parser_llm import normalize_llm_base_url
@@ -49,7 +49,7 @@ class AnswerService:
         self.paths = paths
         self.settings = settings
         self.db = db
-        self.retrieval = ElasticsearchRetrievalService(root=root, paths=paths, settings=settings, db=db)
+        self.retrieval = RetrievalService(root=root, paths=paths, settings=settings, db=db)
 
     def answer(self, query: str, *, limit: int | None = None) -> dict[str, Any]:
         retrieval_artifact = self.retrieval.retrieve(query, limit=limit)

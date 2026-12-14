@@ -7,79 +7,61 @@ from unittest.mock import Mock, patch
 import pytest
 
 from personal_kb import query_parser_llm
-from personal_kb.query_schema import CanonicalQuery, TimeRange
-from personal_kb.retrieval.query_builder import (
-    build_schema_filtered_candidate_request,
-    build_search_request,
-    build_vector_search_request,
-    filters,
-)
+from personal_kb.query_schema import TimeRange
+from personal_kb.retrieval.query_builder import time_bounds
 from personal_kb.retrieval.utils import _to_ts
 
+# Monday at 00:01 in Shanghai, still Sunday in UTC.
+NOW = datetime(2026, 12, 13, 16, 1, tzinfo=timezone.utc)
 
-def test_same_day_range_includes_the_full_shanghai_day_in_every_search() -> None:
-    canonical = CanonicalQuery(
-        mode="discover_recent",
-        time_range=TimeRange(gte="2026-12-13", lte="2026-12-13"),
-    )
-    bm25 = build_search_request(query="", canonical=canonical, limit=5)
-    candidates = build_schema_filtered_candidate_request(canonical=canonical, catalog={}, size=5)
-    vector = build_vector_search_request(
-        canonical=canonical,
-        catalog={},
-        query_vector=[0.1],
-        embedding_space_id="test",
-        size=5,
-    )
-    bounds = {
-        "gte": int(datetime(2026, 12, 12, 16, tzinfo=timezone.utc).timestamp()),
-        "lte": int(datetime(2026, 12, 13, 15, 59, 59, tzinfo=timezone.utc).timestamp()),
-    }
-    expected = {"range": {"published_at_ts": bounds}}
-    assert expected in bm25["query"]["bool"]["filter"]
-    assert expected in candidates["query"]["bool"]["filter"]
-    assert expected in vector["query"]["script_score"]["query"]["bool"]["filter"]
+
+def test_same_day_range_includes_the_full_shanghai_day() -> None:
+    start, end = time_bounds(TimeRange(gte="2026-12-13", lte="2026-12-13"), NOW)
+    assert start == int(datetime(2026, 12, 12, 16, tzinfo=timezone.utc).timestamp())
+    assert end == int(datetime(2026, 12, 13, 15, 59, 59, tzinfo=timezone.utc).timestamp())
 
     # Date-only documents already in the index store midnight UTC.
     indexed = _to_ts("2026-12-13")
     assert indexed == int(datetime(2026, 12, 13, tzinfo=timezone.utc).timestamp())
-    assert bounds["gte"] <= indexed <= bounds["lte"]
+    assert start <= indexed <= end
 
 
-@pytest.mark.parametrize(("upper_bound", "utc_end"), [
-    ("2026-12-13T21:30:00+08:00", datetime(2026, 12, 13, 13, 30, tzinfo=timezone.utc)),
-    ("2026-12-13T13:30:00Z", datetime(2026, 12, 13, 13, 30, tzinfo=timezone.utc)),
-    ("2026-12-13T13:30:00", datetime(2026, 12, 13, 13, 30, tzinfo=timezone.utc)),
-    ("2026-12-13 21:30:00+08:00", datetime(2026, 12, 13, 13, 30, tzinfo=timezone.utc)),
-])
+@pytest.mark.parametrize(
+    ("upper_bound", "utc_end"),
+    [
+        ("2026-12-13T21:30:00+08:00", datetime(2026, 12, 13, 13, 30, tzinfo=timezone.utc)),
+        ("2026-12-13T13:30:00Z", datetime(2026, 12, 13, 13, 30, tzinfo=timezone.utc)),
+        ("2026-12-13T13:30:00", datetime(2026, 12, 13, 13, 30, tzinfo=timezone.utc)),
+        ("2026-12-13 21:30:00+08:00", datetime(2026, 12, 13, 13, 30, tzinfo=timezone.utc)),
+    ],
+)
 def test_timed_bounds_keep_the_time_and_offset(upper_bound: str, utc_end: datetime) -> None:
-    canonical = CanonicalQuery(
-        mode="discover_recent",
-        time_range=TimeRange(gte="2026-12-13T09:30:00-04:00", lte=upper_bound),
-    )
+    bounds = time_bounds(TimeRange(gte="2026-12-13T09:30:00-04:00", lte=upper_bound), NOW)
     instant = int(utc_end.timestamp())
-    assert filters(canonical) == [{"range": {"published_at_ts": {"gte": instant, "lte": instant}}}]
+    assert bounds == (instant, instant)
 
 
 def test_one_sided_date_end_covers_the_last_local_second_and_overrides_preset() -> None:
-    canonical = CanonicalQuery(
-        mode="discover_recent", time_range=TimeRange(preset="recent", lte="2026-12-13"),
-    )
+    bounds = time_bounds(TimeRange(preset="recent", lte="2026-12-13"), NOW)
     last_local_second = int(datetime(2026, 12, 13, 15, 59, 59, tzinfo=timezone.utc).timestamp())
-    assert filters(canonical) == [{"range": {"published_at_ts": {"lte": last_local_second}}}]
+    assert bounds == (None, last_local_second)
 
 
-@pytest.mark.parametrize(("preset", "range_bounds"), [
-    ("yesterday", {"gte": "now-1d/d", "lt": "now/d"}),
-    ("last_week", {"gte": "now-1w/w", "lt": "now/w"}),
-    ("this_week", {"gte": "now/w", "lte": "now"}),
-    ("this_month", {"gte": "now/M", "lte": "now"}),
-    ("recent", {"gte": "now-45d/d", "lte": "now"}),
-    ("latest", {"gte": "now-45d/d", "lte": "now"}),
-])
-def test_relative_presets_round_at_shanghai_calendar_boundaries(preset: str, range_bounds: dict[str, str]) -> None:
-    canonical = CanonicalQuery(mode="discover_recent", time_range=TimeRange(preset=preset))
-    assert filters(canonical) == [{"range": {"published_at": {**range_bounds, "time_zone": "Asia/Shanghai"}}}]
+@pytest.mark.parametrize(
+    ("preset", "start", "end"),
+    [
+        ("yesterday", "2026-12-13", "2026-12-13T23:59:59"),
+        ("last_week", "2026-12-07", "2026-12-13T23:59:59"),
+        ("this_week", "2026-12-14", None),
+        ("this_month", "2026-12-01", None),
+        ("recent", "2026-10-30", None),
+        ("latest", "2026-10-30", None),
+    ],
+)
+def test_relative_presets_round_at_shanghai_calendar_boundaries(preset: str, start: str, end: str | None) -> None:
+    lower = datetime.fromisoformat(f"{start}T00:00:00+08:00")
+    upper = datetime.fromisoformat(f"{end}+08:00") if end else NOW
+    assert time_bounds(TimeRange(preset=preset), NOW) == (int(lower.timestamp()), int(upper.timestamp()))
 
 
 def test_parser_catalog_uses_shanghai_date_when_host_is_still_on_previous_day(tmp_path: Path) -> None:

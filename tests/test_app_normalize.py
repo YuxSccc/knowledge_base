@@ -109,7 +109,7 @@ class AppNormalizeTests(unittest.TestCase):
     def test_index_recreate_is_rejected_for_single_target(self) -> None:
         self._upsert_item("item_ready", status="extracted")
 
-        with patch.object(self.app.es_index_service, "index_items", return_value=[]) as index_mock:
+        with patch.object(self.app.index_service, "index_items", return_value=[]) as index_mock:
             result = self.app.index("item_ready", recreate=True)
 
         index_mock.assert_not_called()
@@ -141,19 +141,19 @@ class AppNormalizeTests(unittest.TestCase):
             }
         )
 
-        with patch.object(self.app.es_index_service, "index_items", side_effect=RuntimeError("es unavailable")):
+        with patch.object(self.app.index_service, "index_items", side_effect=RuntimeError("index unavailable")):
             with self.assertRaises(RuntimeError):
                 self.app.index("item_ready")
 
         index_status = self.app.db.get_item_index_status("item_ready")
         self.assertEqual(index_status["status"], "failed")
         self.assertEqual(index_status["note_updated_at"], now)
-        self.assertEqual(index_status["error_text"], "es unavailable")
+        self.assertEqual(index_status["error_text"], "index unavailable")
 
     def test_index_batch_uses_embedding_batch_service(self) -> None:
         self._upsert_item("item_ready", status="extracted")
 
-        with patch.object(self.app.es_index_service, "index_items_batch", return_value=[{"status": "submitted"}]) as index_mock:
+        with patch.object(self.app.index_service, "index_items_batch", return_value=[{"status": "submitted"}]) as index_mock:
             result = self.app.index("item_ready", use_batch=True)
 
         self.assertEqual(result, [{"status": "submitted"}])
@@ -162,7 +162,7 @@ class AppNormalizeTests(unittest.TestCase):
 
     def test_index_collect_only_collects_embedding_batch_without_resolving_items(self) -> None:
         with patch.object(self.app, "_resolve_items", side_effect=AssertionError("target should not be resolved")), patch.object(
-            self.app.es_index_service,
+            self.app.index_service,
             "index_items_batch",
             return_value=[{"status": "pending_batch"}],
         ) as index_mock:
@@ -171,7 +171,7 @@ class AppNormalizeTests(unittest.TestCase):
         self.assertEqual(result, [{"status": "pending_batch"}])
         index_mock.assert_called_once_with([], collect_only=True)
 
-    def test_delete_note_removes_local_note_when_es_cleanup_fails(self) -> None:
+    def test_delete_note_removes_local_note_when_index_cleanup_fails(self) -> None:
         now = "2026-05-03T00:00:00+00:00"
         self._upsert_item("item_delete_note", status="extracted")
         self.app.db.upsert_normalized_note(
@@ -188,12 +188,12 @@ class AppNormalizeTests(unittest.TestCase):
             }
         )
 
-        with patch.object(self.app.es_index_service, "delete_items", side_effect=RuntimeError("Bad Gateway")):
+        with patch.object(self.app.index_service, "delete_items", side_effect=RuntimeError("Bad Gateway")):
             result = self.app.delete_note("item_delete_note")
 
         self.assertEqual(result["notes"]["count"], 1)
-        self.assertEqual(result["es_cleanup"]["status"], "failed")
-        self.assertEqual(result["es_cleanup"]["error_text"], "Bad Gateway")
+        self.assertEqual(result["index_cleanup"]["status"], "failed")
+        self.assertEqual(result["index_cleanup"]["error_text"], "Bad Gateway")
         self.assertIsNone(self.app.db.get_normalized_note("item_delete_note"))
 
 

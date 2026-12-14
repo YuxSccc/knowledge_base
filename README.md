@@ -11,8 +11,8 @@
 1. `add` 采集原始来源并抽取文本。
 2. `normalize` 用云端模型生成模板化 Markdown，再由本地 parser 转成 `structured_note.json`。
 3. `classify-series` 给 normalized note 回填稳定 `series` / `organizations` 元数据。
-4. `index` 把 Normalize V3 `topic_cards` 同步到 Elasticsearch。
-5. `retrieve` 调用远程 query parser，并用 Elasticsearch BM25 + dense vector + qwen3-rerank 输出检索 artifact。
+4. `index` 把 Normalize V3 `topic_cards` 写入本地 `data/search.sqlite`。
+5. `retrieve` 调用远程 query parser，使用本地 BM25 和向量检索筛选候选，再交给 qwen3-rerank 排序。
 6. `ask` 基于 `retrieve` 的证据包调用 LLM 生成带引用的回答。
 
 ## 支持来源
@@ -80,7 +80,7 @@
 - 小红书直播回放：Node.js、npm、Playwright Chromium、`ffmpeg`
 - YouTube：`yt-dlp` Python 包，`pip install -e .` 会安装
 - 视频视觉增强：`tesseract`
-- 检索：Elasticsearch 8，建议安装 `analysis-smartcn` 插件
+- 本地检索需要 SQLite FTS5 和 JSON 支持。安装项目时会安装 Jieba 和 NumPy，日常使用无需 Docker。
 - LLM / embedding / rerank：配置对应云端 API key
 
 安装 Python 包：
@@ -119,7 +119,8 @@ bash scripts/setup_xhs_downloader.sh
 
 ## 目录
 
-- `data/meta.sqlite`: 主数据库
+- `data/meta.sqlite` 保存资料元数据、笔记、问答历史和设置
+- `data/search.sqlite` 保存本地检索卡片、FTS5 索引和向量
 - `data/items/<item_id>/raw/`: 原件与来源元数据
 - `data/items/<item_id>/extracted/`: 转写、文本抽取和可选视频视觉 artifact
 - `data/items/<item_id>/normalized/`: `model_note.md`、`structured_note.json` 和 `raw_model_output.json`
@@ -127,7 +128,7 @@ bash scripts/setup_xhs_downloader.sh
 - `data/tool_cache/`: BBDown、normalize batch 等工具缓存
 - `exports/`: 手工导出的可读文本，非正式检索输入
 
-`data/qdrant` 已从当前架构移除。正式检索不再使用本地 Qdrant、SQLite FTS 或 transcript fallback。RRF 只用于合并 BM25 与 vector 候选，不作为独立 fallback。
+检索使用 Normalize 后的卡片。RRF 合并 BM25 与向量候选，Rerank 不可用时沿用 RRF 顺序。
 
 ## CLI
 
@@ -148,6 +149,7 @@ bash scripts/setup_xhs_downloader.sh
 - `extract`
 - `normalize`
 - `classify-series`
+- `migrate-search`
 - `index`
 - `index-delete`
 - `retrieve`
@@ -266,7 +268,7 @@ Web Console 的 Add 页面支持保存预设。适合 B站空间页、知识星�
 
 说明：
 
-- `--force` 会重新生成抽取产物。普通抽取会在原件或缓存变化时更新。新抽取成功后才替换本地抽取产物并作废对应的 normalized note。ES 不可用时，旧卡片会从检索中排除，待清理任务保留在本地。
+- `--force` 会重新生成抽取产物。普通抽取会在原件或缓存变化时更新。新抽取成功后才替换本地抽取产物并作废对应的 normalized note。本地检索库暂时无法写入时，旧卡片会从检索中排除，待清理任务保留在本地。
 - `--no-visual` 只重建文本/ASR，不生成视频帧和 OCR artifact。
 - 视频会重跑 ASR；有 `raw_video` 的视频会额外做本地抽帧和 OCR。
 - Bilibili 新导入默认保存 `raw_video`；历史条目如果只有 `raw_audio`，可用 `python scripts/backfill_bilibili_raw_video.py` 补齐视频原件。该脚本不会删除音频或 transcript。
@@ -406,37 +408,17 @@ Web Console 的 `Series` 页面可以维护 series 定义：
 
 保存后的 series 定义写入本地 SQLite；代码内置定义只作为兜底。
 
-## Elasticsearch Retrieval
+## 本地检索索引
 
-配置：
+索引和主库位于同一个 `data/` 目录。原始资料、笔记和问答记录沿用原位置。运行 `python scripts/check_environment.py --required-only` 可检查本地检索依赖。
 
-```bash
-export KB_ES_URL="http://127.0.0.1:9200"
-export KB_ES_INDEX="personal_kb_topic_cards"
-export KB_ES_TEXT_ANALYZER="smartcn"
-```
+### 从 Elasticsearch 迁移
 
-可选：
+保留旧 ES 服务并暂停导入，先备份 `data/meta.sqlite`，然后在首次执行本地索引之前运行一次 `./kb migrate-search`。它逐张校验卡片和向量空间，复用旧向量，不调用 Embedding。验证检索成功后即可停掉 KB 的 ES 容器。迁移命令不会覆盖已有的 `data/search.sqlite`。缺少可用的旧向量时，使用 `./kb index` 从现有笔记创建索引，会产生 Embedding 用量。
 
-```bash
-export KB_ES_API_KEY="..."
-export KB_ES_USERNAME="elastic"
-export KB_ES_PASSWORD="..."
-export KB_ES_TIMEOUT_SECONDS="30"
-```
+### 日常同步
 
-中文分词：
-
-- 当前默认使用 Elasticsearch 官方 `analysis-smartcn` 插件提供的 `smartcn` analyzer。
-- 如果本地 ES 容器未安装插件，`./kb index --recreate` 会在创建 index 时失败。
-- 安装示例：
-
-```bash
-docker exec personal-kb-es /usr/share/elasticsearch/bin/elasticsearch-plugin install --batch analysis-smartcn
-docker restart personal-kb-es
-```
-
-同步：
+索引按 item 在 SQLite 事务内更新。已索引且内容相同的卡片组会跳过。以下命令按需选择。
 
 ```bash
 ./kb index
@@ -444,25 +426,24 @@ docker restart personal-kb-es
 ./kb index --collect-only
 ./kb index "creator_name"
 ./kb index item_44f156d20fefb8ba
-./kb index --recreate
 ```
 
-`index --batch` 使用 OpenAI-compatible Batch File API 提交 embedding 请求。它先收集与当前 embedding 配置和 ES 索引匹配的已完成批次，再为需要更新的 topic card 提交新请求。`index --collect-only` 只收集兼容批次。`--recreate` 只能用于全量索引，配合 `--batch` 时会为重建的索引提交新请求。
+`index --batch` 使用 OpenAI-compatible Batch File API 提交 embedding 请求。它先收集与当前 embedding 配置和本地索引匹配的已完成批次，再为需要更新的 topic card 提交新请求。`index --collect-only` 只收集兼容批次。`--recreate` 只能用于全量索引，配合 `--batch` 时会为重建的索引提交新请求。
 
-首次升级到记录 embedding 向量空间的版本，或更换 embedding 服务地址、模型、维度后，需要执行全量 `./kb index --recreate`，也可以用新的 `KB_ES_INDEX` 执行 `./kb index`，保留原索引。重建前，旧索引仍可用于 BM25 检索和重排。批处理恢复方式见[运维说明](docs/elasticsearch_retrieval_v1.md#operational-notes)。
+更换 Embedding 服务地址、模型或维度后，已有索引仍可用 BM25 和 Rerank。确认需要全量重新生成向量时运行 `./kb index --recreate`。这个操作会清空当前检索索引并消耗 Embedding 用量。详见[迁移与恢复说明](docs/retrieval.md#operations)。
 
-删除 ES 索引文档：
+删除本地检索卡片可使用下列命令。
 
 ```bash
 ./kb index-delete item_44f156d20fefb8ba
 ./kb index-delete --all
 ```
 
-成功删除索引文档后，删除前提交的 embedding batch 不会将这些文档写回 ES。需要再次索引时可以重新运行 `index`。
+成功删除索引文档后，删除前提交的 embedding batch 不会将这些文档写回新索引。需要再次索引时可以重新运行 `index`。
 
-Elasticsearch 正式检索只索引 Normalize V2/V3 `topic_cards`，不包含 transcript 或 source_text fallback。新 normalize 只产 V3，V2 仅作为迁移期可读可索引格式。
+本地检索只索引 Normalize V2/V3 `topic_cards`，不包含 transcript 或 source_text fallback。新 normalize 只产 V3，V2 仅作为迁移期可读可索引格式。
 
-每个 topic card 是一条 ES document。主要字段包括：
+每个 topic card 在本地保留以下主要字段。
 
 - `item_id`
 - `title`
@@ -483,7 +464,7 @@ Elasticsearch 正式检索只索引 Normalize V2/V3 `topic_cards`，不包含 tr
 - `canonical_terms`
 - `surface_terms`
 
-当前正式检索使用 BM25 + `smartcn` 中文分词 + dense vector + RRF 候选合并 + qwen3-rerank。所有候选都先应用 parser 生成的 metadata/time filter，不使用 transcript/source_text fallback chunk。
+Jieba 对卡片和查询做相同的中文分词。SQLite FTS5 用 BM25 找关键词，NumPy 计算精确余弦相似度，RRF 合并去重后交给 qwen3-rerank。所有候选都先应用 parser 生成的 metadata/time filter，不使用 transcript/source_text fallback chunk。
 
 V3 检索语义：
 
@@ -526,14 +507,8 @@ export KB_RERANK_API_KEY="..."
 export KB_RERANK_INSTRUCT="Given a user query for a personal investment knowledge base, rank the candidate notes by whether they directly answer the query."
 ```
 
-`KB_RETRIEVAL_RERANK_CANDIDATES` 控制送入 rerank 的候选数量，`KB_RERANK_TOP_N` 控制 rerank API 返回数量。当前默认都是 `30`，适合当前约 600 篇文档的规模。
+`KB_RETRIEVAL_RERANK_CANDIDATES` 控制送入 rerank 的候选数量，`KB_RERANK_TOP_N` 控制 rerank API 返回数量。两者默认均为 `30`。
 `text-embedding-v4` 当前实测 batch size 不能超过 `10`，因此默认 `KB_EMBEDDING_BATCH_SIZE=10`。
-
-升级到 hybrid retrieval 后需要重建 ES mapping 和 embedding：
-
-```bash
-./kb index --recreate
-```
 
 检索：
 
@@ -547,15 +522,14 @@ export KB_RERANK_INSTRUCT="Given a user query for a personal investment knowledg
 - 原始 query
 - validated `CanonicalQuery`
 - parser artifact
-- BM25 request / raw response
-- vector request / raw response
+- 本地 BM25 和向量候选、向量状态与 Embedding 用量
 - RRF merged candidates
 - rerank request / raw response
 - 标准化 hits
 - item-level grouped hits
 - `answerability`，用于标记 `ok` 或 `no_results`
 
-`CanonicalQuery` 当前字段见 [`docs/elasticsearch_retrieval_v1.md`](docs/elasticsearch_retrieval_v1.md)。
+`CanonicalQuery` 当前字段见 [本地检索说明](docs/retrieval.md)。
 
 仅指定年月日的时间范围按上海时间覆盖首尾两天的全天。例如开始和结束都是同一天时，检索会包含当天 00:00:00 到 23:59:59 的内容。昨天、上周等日历范围也使用上海时间。带时区的时间戳保留原来的时间含义。
 
@@ -565,7 +539,7 @@ export KB_RERANK_INSTRUCT="Given a user query for a personal investment knowledg
 - `secondary_topics`: 上位概念或相关扩展
 - `intent_terms`: 观点、计划、风险、总结等问法意图词
 
-检索时 `primary_topics` 权重最高；`secondary_topics` 和 `intent_terms` 只做补充。BM25 top30 与 vector top30 都必须先应用同一套 schema filter。`recent/latest` 会先限制最近 45 天，再用 15 天时间衰减加权；`yesterday/last_week/this_week/this_month` 会转成 ES date math 硬过滤；未指定时间范围时默认只用 90 天时间衰减加权，不做硬过滤。
+检索时 `primary_topics` 权重最高，`secondary_topics` 和 `intent_terms` 用于补充评分。BM25 和向量候选使用相同的筛选条件。`recent/latest` 会先限制最近 45 天，BM25 再用 15 天半衰期加权。`yesterday/last_week/this_week/this_month` 按上海时间转换为日历范围。未指定时间范围时，BM25 采用 90 天半衰期，不限制发布日期。
 
 ## Ask
 
@@ -651,7 +625,7 @@ localwebctl logs kb
 ./kb delete-note item_44f156d20fefb8ba
 ```
 
-`delete-note` 会移除本地 normalized note，并清理对应的 ES topic cards。
+`delete-note` 会移除本地 normalized note，并清理对应的 检索卡片。
 
 删除整个 item：
 
@@ -659,7 +633,7 @@ localwebctl logs kb
 ./kb delete-item item_44f156d20fefb8ba
 ```
 
-`delete-item` 会移除本地 item 记录和文件，并清理对应的 ES topic cards。ES 不可用时，本地删除照常完成，旧卡片会从检索中排除。恢复后可以运行 `./kb index-delete <item_id>` 重试清理，即使该条目已经删除。常规索引也会重试待清理任务。
+`delete-item` 会移除本地 item 记录和文件，并清理对应的 检索卡片。本地检索库暂时无法写入时，本地删除照常完成，旧卡片会从检索中排除。恢复后可以运行 `./kb index-delete <item_id>` 重试清理，即使该条目已经删除。常规索引也会重试待清理任务。
 
 ## ASR 配置
 
@@ -683,7 +657,7 @@ KB_ASR_MODEL=large-v3 ./kb add "<url>"
 - PDF 已抽取图片候选，但暂未把 PDF 图片送入视觉 LLM 和 normalize
 - 知识星球当前只内置一个 group 的抓取规则
 - Series classifier 暂时不是 LLM 版本
-- Elasticsearch 当前使用 BM25 + vector + rerank，但尚未接入同义词或领域词典
+- Jieba 尚未接入专用的领域词典或同义词表
 - `ask` 只总结 normalized topic card summaries，不读取原文全文；如果 V3 summary 过窄，回答层不会自动读取 details/tables
 - 未 normalized 成功的 item 不参与正式检索
 - 缺少 `schema_version: 3` 的旧 normalized note 会在新 normalize 时重跑；V2 仅在迁移期允许索引

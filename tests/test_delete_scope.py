@@ -32,7 +32,7 @@ def test_cli_requires_exactly_one_delete_scope(command, method, monkeypatch):
 def test_application_rejects_ambiguous_delete_before_resolving_items(command, method, tmp_path):
     app = KnowledgeBaseApp(tmp_path)
     app._resolve_items = Mock(side_effect=AssertionError("unscoped deletion"))
-    app._es_index_service = Mock()
+    app._index_service = Mock()
     operation = getattr(app, method)
     with pytest.raises(ValueError, match="target"):
         operation()
@@ -40,4 +40,4 @@ def test_application_rejects_ambiguous_delete_before_resolving_items(command, me
         operation(" ")
     with pytest.raises(ValueError, match="target"):
         operation("item_one", delete_all=True)
-    app._es_index_service.delete_items.assert_not_called()
+    app._index_service.delete_items.assert_not_called()

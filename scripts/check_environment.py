@@ -9,14 +9,12 @@ knowledge-base operation.
 from __future__ import annotations
 
 import argparse
-import os
+import sqlite3
 import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.error import URLError
-from urllib.request import Request, urlopen
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -94,22 +92,25 @@ def check_xhs_install() -> list[CheckResult]:
     return results
 
 
-def check_elasticsearch() -> CheckResult:
-    url = os.getenv("KB_ES_URL", "http://127.0.0.1:9200").rstrip("/")
-    request = Request(url, method="GET")
+def check_search_sqlite() -> CheckResult:
+    conn = sqlite3.connect(":memory:")
     try:
-        with urlopen(request, timeout=3) as response:  # noqa: S310 - local/dev diagnostic URL
-            return CheckResult("elasticsearch", True, f"{url} -> HTTP {response.status}", required=False)
-    except URLError as exc:
-        return CheckResult("elasticsearch", False, f"{url} unavailable ({exc})", required=False)
-    except Exception as exc:  # pragma: no cover - defensive environment check
-        return CheckResult("elasticsearch", False, f"{url} unavailable ({exc})", required=False)
+        conn.execute("CREATE VIRTUAL TABLE probe USING fts5(text)")
+        conn.execute("SELECT value FROM json_each('[1]')")
+        return CheckResult("sqlite", True, f"{sqlite3.sqlite_version} with FTS5 and JSON")
+    except sqlite3.Error as exc:
+        return CheckResult("sqlite", False, str(exc))
+    finally:
+        conn.close()
 
 
 def collect_checks(include_optional: bool) -> list[CheckResult]:
     checks = [
         check_command("ffmpeg", "ffmpeg", "-version"),
         check_command("ffprobe", "ffprobe", "-version"),
+        check_search_sqlite(),
+        check_python_package("jieba", "jieba"),
+        check_python_package("numpy", "numpy"),
         check_python_package("fastapi", "fastapi"),
         check_python_package("httpx", "httpx"),
         check_python_package("pdfplumber", "pdfplumber"),
@@ -119,7 +120,6 @@ def collect_checks(include_optional: bool) -> list[CheckResult]:
         checks.extend(
             [
                 check_command("tesseract", "tesseract", "--version", required=False),
-                check_elasticsearch(),
                 *check_xhs_install(),
             ]
         )

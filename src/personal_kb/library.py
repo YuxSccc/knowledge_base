@@ -146,7 +146,8 @@ class Library:
             FROM items
             LEFT JOIN creators ON creators.creator_id = items.creator_id
             LEFT JOIN normalized_notes AS notes ON notes.item_id = items.item_id
-            LEFT JOIN item_index_status AS index_status ON index_status.item_id = items.item_id
+            LEFT JOIN item_index_status AS index_status
+                ON index_status.item_id = items.item_id AND index_status.backend = 'sqlite'
             ORDER BY items.source_published_at DESC, items.sequence_no ASC, items.title ASC, items.item_id ASC
             """
         )
@@ -185,6 +186,8 @@ def item_summary(
     topic_card_count: int | None = None,
 ) -> dict[str, Any]:
     note_json = (note or {}).get("note_json") or {}
+    if index_status and index_status.get("backend", "sqlite") != "sqlite":
+        index_status = None
     health = item_health(item, note, index_status)
     if topic_card_count is None:
         topic_card_count = len(note_json.get("topic_cards") or [])
