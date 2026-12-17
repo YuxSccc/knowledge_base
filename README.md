@@ -4,7 +4,7 @@
 
 个人投研知识库工具。当前项目仍在开发中，不保留旧命令兼容。
 
-当前版本：`0.1.8`。版本变更见 [CHANGELOG.md](CHANGELOG.md)。
+当前版本为 `0.1.9`。版本变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 正式链路：
 

@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.1.9 - 2026-12-17
+
+### Normalize
+
+- Add defaults to research. Up to 40,000 characters of trimmed source text, the writer reads the source directly using the full V3 research rules. Longer inputs retain resumable extraction and a final merge. Set `KB_NORMALIZE_SINGLE_PASS_CHARS` to change the threshold. `KB_NORMALIZE_CHUNK_CHARS` continues to set the extraction chunk size independently.
+- Choose 观点与经验 in Add or use `./kb normalize ITEM_ID --mode insights` for interviews, lectures and articles. The writer reads the full text in one call, including long transcripts. Inputs beyond the model context limit can fail. Library displays the article with Bilibili timestamp links.
+- The add-jobs, add-files and normalize APIs accept `normalize_mode`. Opening the database adds the item-level mode with a research default. Retries retain it. Completed V3 notes are skipped. Final runs keep the `stage2_merge` identifier and record the number of text passes.
+
+### Search and Web Console
+
+- SQLite FTS5, Jieba and NumPy now provide local BM25 and exact vector search. The existing fusion and Qwen reranking steps remain. The running KB no longer requires Elasticsearch or Docker Desktop.
+- Library supports server-side paging, filters and retry actions. Add shows active jobs and supports resuming failed steps. Unpaged Library API requests retain the prior response format.
+- Ask keeps answers, evidence excerpts and source links while dropping large intermediate payloads. Date filters cover whole days in Asia/Shanghai. Settings shows model choices by task and validates changes before saving. Codex works with relocated storage, and importing the ASGI factory leaves the default database closed.
+- Codex defaults to `gpt-6.2-sol` with high reasoning effort. API defaults are `qwen3.8-flash` for text and `qwen3.7-flash` for visuals. Saved overrides still apply.
+
+### Upgrade and rollback
+
+- Back up the metadata database before first startup. The one-time Ask history migration discards raw diagnostic payloads while retaining displayed evidence. Install updated dependencies and use SQLite with FTS5 and JSON.
+- To reuse a compatible ES index, run `./kb migrate-search` before creating the local index. Otherwise run `./kb index` to build it. Pending ES embedding batches need resubmission. An existing local index stays in place. Rebuild the web bundle and restart the service after active Add jobs finish.
+- To roll back, restore the code and web bundle from `v0.1.8` and reconnect the previous ES index. Reconcile items changed after cutover. Recover discarded diagnostics from the pre-upgrade backup.
+
+### Verification
+
+- Passed 321 Python tests and 21 subtests, 17 Chromium tests, the production web build, required environment checks, whitespace checks and Ruff on changed Python files with the test import bootstrap exception. Built the source distribution and rebuilt the wheel from it.
+- Six recorded Normalize replays produced 67 cards and skipped repeat submissions. Earlier search migration checks matched 5,088 indexed cards across 907 notes. Background imports run independently of this release.
+
 ## 0.1.8 - 2026-12-03
 
 - Bind vector reuse and retrieval to the embedding provider, endpoint, model, and dimension. Pending embedding batches verify the Elasticsearch destination and index UUID before collection. A legacy or mismatched index remains searchable by BM25 with reranking.
