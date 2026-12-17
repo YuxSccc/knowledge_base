@@ -12,7 +12,7 @@ capture reliably.
 3. Every candidate frame is OCR'd locally with Tesseract.
 4. `normalize --batch` sends compact OCR summaries to the visual selection model.
 5. Selected frames are sent to the visual recognition model.
-6. Stage2 merge consumes stage1 text notes plus `vision_notes.md`.
+6. The final writer combines `vision_notes.md` with the full text for direct writing or with extracted notes for longer research materials.
 
 The final `structured_note.json` must not expose frame IDs, image paths, token
 usage, or visual source debug labels. Those remain internal diagnostics.

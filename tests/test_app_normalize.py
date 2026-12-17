@@ -49,6 +49,24 @@ class AppNormalizeTests(unittest.TestCase):
             }
         )
 
+    def test_existing_items_default_to_research_and_mode_survives_reopening(self) -> None:
+        self._upsert_item("item_existing", status="extracted")
+        with self.app.db.conn:
+            self.app.db.conn.execute("ALTER TABLE items DROP COLUMN normalize_mode")
+        self.app.db.close()
+        self.app = KnowledgeBaseApp(self.root)
+        self.assertEqual(self.app.db.get_item("item_existing")["normalize_mode"], "research")
+        with (
+            patch.object(self.app, "_ensure_export_assets"),
+            patch.object(self.app.normalizer, "normalize_items", return_value=[]) as normalize,
+        ):
+            self.app.normalize("item_existing", normalize_mode="insights")
+            self.assertEqual(normalize.call_args.args[0][0]["normalize_mode"], "insights")
+        self.app.db.close()
+        self.app = KnowledgeBaseApp(self.root)
+        self._upsert_item("item_existing", status="extracted")
+        self.assertEqual(self.app.db.get_item("item_existing")["normalize_mode"], "insights")
+
     def test_global_normalize_excludes_failed_items(self) -> None:
         self._upsert_item("item_ready", status="extracted")
         self._upsert_item("item_failed", status="failed")

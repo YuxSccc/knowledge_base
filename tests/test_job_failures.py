@@ -20,6 +20,18 @@ def add_job(manager):
     return manager.create(targets=["collection"], metadata_by_target={}, normalize=True, classify_series=True, index=True)
 
 
+def test_collection_remembers_insights_for_unavailable_items_without_running_them(pipeline):
+    manager, kb = pipeline
+    kb.add.return_value = [
+        {"item_id": "offline", "status": "skipped", "reason": "marked_unavailable"},
+        {"item_id": "ready", "status": "transcribed"},
+    ]
+    manager.create(targets=["collection"], metadata_by_target={}, normalize_mode="insights",
+                   normalize=True, classify_series=True, index=True)
+    kb.db.set_normalize_mode.assert_called_once_with(["offline", "ready"], "insights")
+    kb.normalize.assert_called_once_with("ready")
+
+
 def test_mixed_add_and_normalize_failures_do_not_stop_healthy_siblings(pipeline):
     manager, kb = pipeline
     kb.add.return_value = [

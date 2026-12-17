@@ -197,3 +197,26 @@ def test_library_paging_is_opt_in_and_validated(tmp_path: Path) -> None:
     assert result["counts"] == {"all": 0, "ok": 0, "warn": 0, "error": 0}
     for params in ({"page": 0}, {"page_size": 10001}, {"health": "bogus"}):
         assert client.get("/api/items", params=params).status_code == 422
+
+
+def test_add_insights_saves_mode_for_every_file_and_rejects_unknown_mode(tmp_path: Path) -> None:
+    client = TestClient(create_app(tmp_path))
+    assert client.get("/api/add-jobs").json()["normalize_modes"] == ["research", "insights"]
+    assert client.post("/api/add-jobs", json={"targets": ["x"], "normalize_mode": "typo"}).status_code == 422
+    assert client.post("/api/normalize", json={"target": "x", "normalize_mode": "typo"}).status_code == 422
+    response = client.post("/api/add-files", files=[
+        ("files", ("first.txt", b"first text", "text/plain")),
+        ("files", ("second.txt", b"second text", "text/plain")),
+    ], data={"normalize_mode": "insights", "normalize": "false", "classify_series": "false", "index": "false"})
+    assert response.status_code == 200
+    for _ in range(150):
+        job = client.get("/api/add-jobs/" + response.json()["job_id"]).json()
+        if job["status"] == "succeeded":
+            break
+        time.sleep(0.02)
+    assert job["status"] == "succeeded", job["errors"]
+    kb = KnowledgeBaseApp(tmp_path)
+    try:
+        assert [item["normalize_mode"] for item in kb.db.list_items()] == ["insights", "insights"]
+    finally:
+        kb.db.close()

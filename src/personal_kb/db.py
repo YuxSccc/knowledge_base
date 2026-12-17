@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, TypeVar
 
 from .ask_history import ask_history_result
+from .config import NORMALIZE_MODES
 
 
 _ValidatedSettings = TypeVar("_ValidatedSettings")
@@ -84,6 +85,7 @@ class Database:
                 sequence_no INTEGER,
                 variant_label TEXT,
                 source_native TEXT NOT NULL DEFAULT '{}',
+                normalize_mode TEXT NOT NULL DEFAULT 'research',
                 status TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 FOREIGN KEY (creator_id) REFERENCES creators(creator_id)
@@ -277,7 +279,30 @@ class Database:
             """
         )
         self.conn.commit()
+        self._ensure_normalize_mode()
         self._migrate_ask_history()
+
+    def _ensure_normalize_mode(self) -> None:
+        def has_column() -> bool:
+            return any(row["name"] == "normalize_mode" for row in self.conn.execute("PRAGMA table_info(items)"))
+
+        if not has_column():
+            with self.conn:
+                self.conn.execute("BEGIN IMMEDIATE")
+                if not has_column():
+                    self.conn.execute("ALTER TABLE items ADD COLUMN normalize_mode TEXT NOT NULL DEFAULT 'research'")
+
+    def set_normalize_mode(self, item_ids: Iterable[str], mode: str) -> None:
+        """Remember the choice across extraction failures without relabelling completed notes."""
+        if mode not in NORMALIZE_MODES:
+            raise ValueError("unknown normalize mode")
+        with self.conn:
+            self.conn.executemany(
+                """UPDATE items SET normalize_mode = ? WHERE item_id = ?
+                   AND NOT EXISTS (SELECT 1 FROM normalized_notes
+                                   WHERE item_id = items.item_id AND status = 'succeeded')""",
+                ((mode, item_id) for item_id in item_ids),
+            )
 
     def _migrate_ask_history(self) -> None:
         if self.conn.execute("PRAGMA user_version").fetchone()[0] != 0:

@@ -81,6 +81,8 @@ Normalize backend settings:
 
 ```bash
 export KB_NORMALIZE_BACKEND="openai_compatible"  # or codex_subagent
+export KB_NORMALIZE_SINGLE_PASS_CHARS="40000"
+export KB_NORMALIZE_CHUNK_CHARS="48000"
 export KB_CODEX_BIN="codex"
 export KB_CODEX_MODEL="gpt-6.2-sol"
 export KB_CODEX_REASONING_EFFORT="high"
@@ -90,6 +92,8 @@ export KB_CODEX_WORKERS="8"
 `openai_compatible` uses the configured chat API and Batch File support.
 `codex_subagent` uses local Codex exec calls for `stage1_text` and
 `stage2_merge`. Visual stages still use the visual LLM model settings below.
+
+For research, `KB_NORMALIZE_SINGLE_PASS_CHARS` is the inclusive character limit for direct writing. Longer inputs use extraction chunks sized by `KB_NORMALIZE_CHUNK_CHARS` followed by a merge. Insights always uses one writing call with the entire source. See [Normalize V3](normalize_v3.md) for input selection, counting and retry behavior.
 
 Set `KB_ANSWER_BACKEND` independently. The default `openai_compatible` backend
 uses `KB_LLM_MODEL` unless you set `KB_ANSWER_MODEL`. With `codex_subagent`,

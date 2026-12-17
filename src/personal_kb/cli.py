@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from .app import KnowledgeBaseApp
+from .config import NORMALIZE_MODES
 
 LOGGER = logging.getLogger(__name__)
 
@@ -21,7 +22,7 @@ def build_parser() -> argparse.ArgumentParser:
     batch_add_parser = subparsers.add_parser("batch-add", help="Read a text file and run kb add for each non-empty line")
     batch_add_parser.add_argument("file", help="Text file containing one source target per line")
 
-    login_parser = subparsers.add_parser("login-bilibili", help="Run BBDown QR-code login and create/update BBDown.data")
+    subparsers.add_parser("login-bilibili", help="Run BBDown QR-code login and create/update BBDown.data")
 
     export_parser = subparsers.add_parser("export", help="Export ingested transcript files with readable names")
     export_parser.add_argument("target", help="Creator name, creator space URL, item ID, or supported video URL")
@@ -50,6 +51,7 @@ def build_parser() -> argparse.ArgumentParser:
     extract_parser.add_argument("--no-visual", action="store_true", help="Skip local video frame/OCR artifact preparation")
 
     normalize_parser = subparsers.add_parser("normalize", help="Generate structured_note.json for items")
+    normalize_parser.add_argument("--mode", choices=NORMALIZE_MODES, help="Choose how to edit unfinished items")
     normalize_parser.add_argument("target", nargs="?", help="Item ID, video URL, creator name, creator space URL, or omit for all items")
     normalize_parser.add_argument(
         "--batch",
@@ -215,7 +217,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "normalize":
-        print(json.dumps(app.normalize(args.target, use_batch=args.batch, collect_only=args.collect_only), ensure_ascii=False, indent=2))
+        results = app.normalize(args.target, use_batch=args.batch, collect_only=args.collect_only, normalize_mode=args.mode)
+        print(json.dumps(results, ensure_ascii=False, indent=2))
         return 0
 
     if args.command == "classify-series":

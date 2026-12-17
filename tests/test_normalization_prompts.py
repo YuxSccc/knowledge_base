@@ -13,6 +13,34 @@ from personal_kb.normalization.prompts import build_stage1_prompt, build_stage2_
 
 
 class NormalizationPromptTests(unittest.TestCase):
+    def test_single_pass_research_uses_full_editorial_rules_and_original_evidence(self) -> None:
+        item = {"source_type": "pdf_document", "title": "某公司年报"}
+        visual = {"content": "图中数字 123", "status": "cached"}
+        direct, meta = build_stage2_prompt(item=item, source_text="本期报告原文", visual_state=visual)
+        merge, merge_meta = build_stage2_prompt(
+            item=item, stage1_notes=[{"chunk_index": 1, "content": "中间笔记"}], visual_state=visual
+        )
+        self.assertIn("## 完整原文\n本期报告原文", direct)
+        self.assertIn("图中数字 123", direct)
+        self.assertNotIn("Stage1", direct)
+        self.assertNotIn("Stage2", direct)
+        self.assertNotIn("<!-- chunk", direct)
+        for rule in (
+            "## 元数据推断规则", "## Topic Card 拆分规则", "## ASR 与不确定实体规则",
+            "## 字段准入规则", "## Time Sensitivity 判断", "## Visual Evidence 使用规则",
+            "## Tables 规则", "## Summary / Details 规则", "必须包含该 card 的核心对象、判断、关键数字或风险",
+            "100-220 个中文字符", "不得进入 Instruments、Entities、Canonical Terms", "Inferred Creator:",
+        ):
+            self.assertIn(rule, direct)
+            self.assertIn(rule, merge)
+        self.assertEqual(
+            direct.split("## 输出模板")[1].split("Item metadata:")[0],
+            merge.split("## 输出模板")[1].split("Item metadata:")[0],
+        )
+        self.assertEqual((meta["normalize_mode"], meta["text_passes"], meta["stage1_chunks"]), ("research", 1, 0))
+        self.assertEqual((merge_meta["text_passes"], merge_meta["stage1_chunks"]), (2, 1))
+        self.assertIn("## Stage1 Text Notes", merge)
+
     def test_stage_prompts_reject_low_confidence_asr_entities_in_terms(self) -> None:
         item = {
             "item_id": "item_prompt",

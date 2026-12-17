@@ -21,7 +21,7 @@ from pydantic import BaseModel
 from . import __version__
 from .app import KnowledgeBaseApp
 from .auth import BilibiliAuthService, BilibiliQrSession, ZsxqAuthService
-from .config import AppPaths, Settings
+from .config import NORMALIZE_MODES, AppPaths, NormalizeMode, Settings
 from .documents import SUPPORTED_DOCUMENT_SUFFIXES
 from .local_video import SUPPORTED_LOCAL_VIDEO_SUFFIXES
 from .library import Library, item_summary
@@ -50,6 +50,7 @@ class AddPresetRequest(BaseModel):
 class AddJobRequest(BaseModel):
     targets: list[str]
     metadata_by_target: dict[str, dict[str, str]] = {}
+    normalize_mode: NormalizeMode | None = None
     normalize: bool = True
     classify_series: bool = True
     index: bool = True
@@ -92,6 +93,7 @@ class AskRequest(BaseModel):
 class NormalizeRequest(BaseModel):
     target: str | None = None
     batch: bool = False
+    normalize_mode: NormalizeMode | None = None
 
 
 class IndexRequest(BaseModel):
@@ -195,6 +197,7 @@ def create_app(root: Path | None = None) -> FastAPI:
         return add_jobs.create(
             targets=targets,
             metadata_by_target=request.metadata_by_target,
+            normalize_mode=request.normalize_mode,
             normalize=request.normalize,
             classify_series=request.classify_series,
             index=request.index,
@@ -204,6 +207,7 @@ def create_app(root: Path | None = None) -> FastAPI:
     async def create_add_file_job(
         files: list[UploadFile] = File(...),
         metadata_json: str = Form(default="{}"),
+        normalize_mode: NormalizeMode | None = Form(default=None),
         normalize: bool = Form(default=True),
         classify_series: bool = Form(default=True),
         index: bool = Form(default=True),
@@ -242,6 +246,7 @@ def create_app(root: Path | None = None) -> FastAPI:
         return add_jobs.create(
             targets=targets,
             metadata_by_target=metadata_by_target,
+            normalize_mode=normalize_mode,
             normalize=normalize,
             classify_series=classify_series,
             index=index,
@@ -249,7 +254,7 @@ def create_app(root: Path | None = None) -> FastAPI:
 
     @app.get("/api/add-jobs")
     def list_add_jobs() -> dict[str, Any]:
-        return {"jobs": add_jobs.list()}
+        return {"jobs": add_jobs.list(), "normalize_modes": NORMALIZE_MODES}
 
     @app.get("/api/add-jobs/{job_id}")
     def get_add_job(job_id: str) -> dict[str, Any]:
@@ -465,7 +470,7 @@ def create_app(root: Path | None = None) -> FastAPI:
 
     @app.post("/api/normalize")
     def normalize(request: NormalizeRequest) -> dict[str, Any]:
-        return {"results": kb.normalize(request.target, use_batch=request.batch)}
+        return {"results": kb.normalize(request.target, use_batch=request.batch, normalize_mode=request.normalize_mode)}
 
     @app.post("/api/classify-series")
     def classify_series(request: TargetRequest) -> dict[str, Any]:

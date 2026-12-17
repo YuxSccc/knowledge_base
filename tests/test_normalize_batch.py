@@ -152,6 +152,22 @@ def _collect_in_process(
         db.close()
 
 
+INSIGHTS_MARKDOWN = """# Normalized Note
+
+讲者讨论了两次亲自验证的经验。
+
+## 工具做完后为什么闲置
+
+工具可以自动挑照片，仍需手动取卡。[00:12:00]
+
+他后来把精力放到输入环节。[00:13:20]
+
+## 新模型如何比较
+
+他用同一项旧任务比较两版配置。
+"""
+
+
 class FakeStageRunner:
     def __init__(self, *, stage2_content: str = MODEL_MARKDOWN) -> None:
         self.stage2_content = stage2_content
@@ -271,9 +287,213 @@ class NormalizeBatchTests(unittest.TestCase):
         assert loaded is not None
         return loaded
 
+    def test_insights_single_pass_keeps_all_speech_and_searchable_paragraphs(self) -> None:
+        self._create_item("item_voice", source_type="bilibili_video")
+        self.db.set_normalize_mode(["item_voice"], "insights")
+        item = self.db.get_item("item_voice")
+        files = item_paths(self.paths, "item_voice")
+        (files.extracted_dir / "transcript.md").write_text("逐句时间戳" * 10000)
+        runner = FakeStageRunner(stage2_content=INSIGHTS_MARKDOWN)
+        self.service.stage_runner = runner
+        with (
+            patch.object(runner, "run_stage2", wraps=runner.run_stage2) as finish,
+            patch.object(self.service, "_ensure_visual_state", return_value={"content": "画面补充"}),
+        ):
+            result = self.service.normalize_items([item])
+        self.assertEqual(result[0]["status"], "normalized")
+        self.assertEqual((runner.stage1_calls, runner.stage2_calls), (0, 1))
+        prompt = finish.call_args.kwargs["prompt_text"]
+        self.assertIn("sparse 内容", prompt)
+        self.assertIn("画面补充", prompt)
+        self.assertNotIn("投研", prompt)
+        self.assertEqual(finish.call_args.kwargs["prompt_meta"]["text_passes"], 1)
+        self.assertFalse(self.service._stage1_manifest_path("item_voice").exists())
+        note = self.db.get_normalized_note("item_voice")["note_json"]
+        self.assertEqual(note["normalize_mode"], "insights")
+        self.assertEqual(note["schema_version"], 3)
+        self.assertEqual(len(note["topic_cards"]), 2)
+        card = note["topic_cards"][0]
+        self.assertIn("取卡", card["summary"])
+        self.assertEqual(card["details"], ["他后来把精力放到输入环节。[00:13:20]"])
+        self.assertEqual(card["evidence_refs"], ["00:12:00", "00:13:20"])
+        self.assertEqual(self.service.normalize_items([item])[0]["status"], "skipped")
+        self.db.set_normalize_mode(["item_voice"], "research")
+        self.assertEqual(self.db.get_item("item_voice")["normalize_mode"], "insights")
+
+    def _long_research(self, item_id: str, *, source_type: str = "text_document") -> dict[str, object]:
+        """Above the direct limit but small enough for one resumable extraction."""
+        item = self._create_item(item_id, source_type=source_type)
+        self.service._normalize_input_path(item_id).write_text("研" * 40_001, encoding="utf-8")
+        return item
+
+    def test_research_routes_at_the_inclusive_limit_using_the_full_text(self) -> None:
+        for length, chunks in [(39_999, 0), (40_000, 0), (40_001, 1), (48_001, 2)]:
+            with self.subTest(length=length):
+                passes = 2 if chunks else 1
+                item_id = f"item_length_{length}"
+                item = self._create_item(item_id, source_type="tencent_meeting_recording")
+                text = "报告开始" + "研" * (length - 8) + "报告结束"
+                files = item_paths(self.paths, item_id)
+                (files.extracted_dir / "transcript.md").write_text("  " + text + "\n", encoding="utf-8")
+                runner = FakeStageRunner()
+                self.service.stage_runner = runner
+                with (
+                    patch.object(runner, "run_stage2", wraps=runner.run_stage2) as finish,
+                    patch.object(self.service, "_ensure_visual_state", return_value={"content": "图表证据"}),
+                ):
+                    self.assertEqual(self.service.normalize_items([item])[0]["status"], "normalized")
+                self.assertEqual(runner.stage1_calls, chunks)
+                self.assertEqual(runner.stage2_calls, 1)
+                self.assertEqual(self.service._stage1_manifest_path(item_id).exists(), passes == 2)
+                prompt = finish.call_args.kwargs["prompt_text"]
+                self.assertIn("图表证据", prompt)
+                self.assertNotIn("sparse 内容", prompt)
+                final_run, = (r for r in self.db.list_normalize_stage_runs(item_id) if r["stage"] == STAGE2_MERGE)
+                self.assertEqual(final_run["metadata_json"]["text_passes"], passes)
+                self.assertEqual(final_run["metadata_json"]["stage1_chunks"], chunks)
+                if passes == 1:
+                    self.assertIn(text, prompt)
+                    self.assertNotIn("Stage1", prompt)
+                else:
+                    self.assertIn("第一阶段完成", prompt)
+                    self.assertNotIn("报告开始", prompt)
+
+    def test_research_pass_limit_is_independent_of_extraction_chunk_size(self) -> None:
+        item = self._create_item("item_limit")
+        self.service.settings = Settings.from_mapping(self.root, {
+            "KB_NORMALIZE_SINGLE_PASS_CHARS": "6000",
+            "KB_NORMALIZE_CHUNK_CHARS": "4000",
+        })
+        path = self.service._normalize_input_path("item_limit")
+        path.write_text("研" * 6000, encoding="utf-8")
+        self.assertEqual(self.service._prepare_text(item, use_batch=True), ([], "研" * 6000))
+        path.write_text("研" * 6001, encoding="utf-8")
+        requests, direct = self.service._prepare_text(item, use_batch=True)
+        self.assertIsNone(direct)
+        self.assertEqual([r["prompt_meta"]["chunk_chars"] for r in requests], [4000, 2001])
+
+    def test_direct_batch_waits_for_visual_evidence_without_submitting_text_extraction(self) -> None:
+        item = self._create_item("item_direct_video", source_type="bilibili_video")
+        selecting = {"ready": False, "stage": VISUAL_SELECT_STAGE, "status": "needs_selection", "requests": [
+            {"item_id": item["item_id"]}
+        ]}
+        with (
+            patch.object(self.service, "_visual_batch_state", side_effect=[selecting, {"ready": True}]),
+            patch.object(self.service, "_visual_state", return_value={"content": "视觉补充"}),
+            patch.object(self.service, "_submit_batch_requests", return_value=("batch", self.root)) as submit,
+        ):
+            self.service.normalize_items([item], use_batch=True)
+            self.service.normalize_items([item], use_batch=True)
+        self.assertEqual([c.kwargs["stage"] for c in submit.call_args_list], [VISUAL_SELECT_STAGE, STAGE2_MERGE])
+        prompt = submit.call_args.kwargs["requests"][0]["prompt_text"]
+        self.assertIn("视觉补充", prompt)
+        self.assertIn("sparse 内容", prompt)
+        self.assertFalse(self.service._stage1_manifest_path("item_direct_video").exists())
+
+    def test_short_research_ignores_old_intermediate_files(self) -> None:
+        item = self._long_research("item_existing")
+        self._write_ready_stage1("item_existing", content="过时的中间稿")
+        self.service._normalize_input_path("item_existing").write_text("新原文", encoding="utf-8")
+        runner = FakeStageRunner()
+        self.service.stage_runner = runner
+        with patch.object(runner, "run_stage2", wraps=runner.run_stage2) as finish:
+            self.assertEqual(self.service.normalize_items([item])[0]["status"], "normalized")
+        self.assertIn("新原文", finish.call_args.kwargs["prompt_text"])
+        self.assertNotIn("过时的中间稿", finish.call_args.kwargs["prompt_text"])
+        self.assertEqual(runner.stage1_calls, 0)
+
+    def test_existing_two_pass_note_is_untouched_even_if_new_route_would_be_direct(self) -> None:
+        item = self._long_research("item_done")
+        runner = FakeStageRunner()
+        self.service.stage_runner = runner
+        self.assertEqual(self.service.normalize_items([item])[0]["status"], "normalized")
+        self.assertEqual((runner.stage1_calls, runner.stage2_calls), (1, 1))
+        before = self.db.get_normalized_note("item_done")
+        self.service._normalize_input_path("item_done").write_text("短原文", encoding="utf-8")
+        with patch.object(self.service, "_text_input", side_effect=AssertionError("should skip first")):
+            for backend, batch in [("openai_compatible", False), ("openai_compatible", True), ("codex_subagent", True)]:
+                self.service.settings = replace(self.settings, normalize_backend=backend)
+                result = self.service.normalize_items([item], use_batch=batch)
+                self.assertEqual(result[0]["reason"], "already_normalized_v3")
+        self.assertEqual(self.db.get_normalized_note("item_done"), before)
+        self.assertEqual((runner.stage1_calls, runner.stage2_calls), (1, 1))
+
+    def test_insights_long_input_retries_whole_text_without_extracting_or_truncating(self) -> None:
+        item = self._create_item("item_long")
+        item["normalize_mode"] = "insights"
+        text = "开场经历" + "作者经历\n" * 20_000 + "[02:30:00] 结尾反例"
+        (item_paths(self.paths, "item_long").extracted_dir / "source_text.md").write_text(text, encoding="utf-8")
+        runner = FakeStageRunner(stage2_content="# Normalized Note\n\n只有导读")
+        self.service.stage_runner = runner
+        with (
+            patch.object(runner, "run_stage2", wraps=runner.run_stage2) as finish,
+            patch.object(self.service, "_split_text", side_effect=AssertionError("insights should never split")),
+        ):
+            self.assertEqual(self.service.normalize_items([item])[0]["status"], "failed")
+            self.assertNotEqual(self.db.get_normalized_note("item_long")["status"], "succeeded")
+            runner.stage2_content = INSIGHTS_MARKDOWN
+            self.assertEqual(self.service.normalize_items([item])[0]["status"], "normalized")
+        self.assertEqual((runner.stage1_calls, runner.stage2_calls), (0, 2))
+        for call in finish.call_args_list:
+            self.assertEqual(call.kwargs["prompt_meta"]["text_passes"], 1)
+            self.assertIn(text, call.kwargs["prompt_text"])
+            self.assertNotIn("投研", call.kwargs["prompt_text"])
+        self.assertFalse(self.service._stage1_manifest_path("item_long").exists())
+
+    def test_batch_and_codex_queue_route_research_and_insights_independently(self) -> None:
+        short = self._create_item("item_short")
+        report = self._long_research("item_report")
+        talk = self._long_research("item_talk")
+        talk["normalize_mode"] = "insights"
+        self.service._normalize_input_path("item_talk").write_text("谈话" * 30_000 + "结尾", encoding="utf-8")
+        with patch.object(self.service, "_submit_batch_requests", return_value=("batch", self.root)) as submit:
+            self.service.normalize_items([short, report, talk], use_batch=True)
+        stages = {call.kwargs["stage"]: call.kwargs["requests"] for call in submit.call_args_list}
+        self.assertEqual([r["item_id"] for r in stages[STAGE1_TEXT]], ["item_report"])
+        direct = stages[STAGE2_MERGE]
+        self.assertEqual([r["item_id"] for r in direct], ["item_short", "item_talk"])
+        self.assertEqual([r["prompt_meta"]["normalize_mode"] for r in direct], ["research", "insights"])
+        self.assertIn("sparse 内容", direct[0]["prompt_text"])
+        self.assertIn("结尾", direct[1]["prompt_text"])
+        self.service.settings = replace(self.settings, normalize_backend="codex_subagent", codex_workers=1)
+        runner = FakeStageRunner()
+        self.service.stage_runner = runner
+        results = self.service.normalize_items([short, report], use_batch=True)
+        self.assertEqual([r["status"] for r in results], ["normalized", "normalized"])
+        self.assertEqual((runner.stage1_calls, runner.stage2_calls), (1, 2))
+        runner.stage2_content = INSIGHTS_MARKDOWN
+        self.assertEqual(self.service.normalize_items([talk], use_batch=True)[0]["status"], "normalized")
+        self.assertEqual((runner.stage1_calls, runner.stage2_calls), (1, 3))
+
+    def test_insights_codex_queue_and_api_batch_both_go_direct(self) -> None:
+        item = self._create_item("item_direct")
+        item["normalize_mode"] = "insights"
+        runner = FakeStageRunner(stage2_content=INSIGHTS_MARKDOWN)
+        self.service.stage_runner = runner
+        with patch.object(self.service, "_submit_batch_requests", return_value=("batch", self.root)) as submit:
+            self.service.normalize_items([item], use_batch=True)
+        submit.assert_called_once()
+        self.assertEqual(submit.call_args.kwargs["stage"], STAGE2_MERGE)
+        requests = submit.call_args.kwargs["requests"]
+        self.assertIn("sparse 内容", requests[0]["prompt_text"])
+        results = self.service._process_completed_stage2_batch(
+            {"batch_id": "batch", "items": requests},
+            [{"custom_id": requests[0]["custom_id"], "response": {"body": {
+                "choices": [{"message": {"content": INSIGHTS_MARKDOWN}}]
+            }}}],
+            [],
+        )
+        self.assertEqual(results[0]["status"], "normalized")
+        self.assertEqual(self.db.get_normalized_note("item_direct")["note_json"]["normalize_mode"], "insights")
+        item2 = self._create_item("item_queue")
+        item2["normalize_mode"] = "insights"
+        self.service.settings = replace(self.settings, normalize_backend="codex_subagent")
+        self.assertEqual(self.service.normalize_items([item2], use_batch=True)[0]["status"], "normalized")
+        self.assertEqual((runner.stage1_calls, runner.stage2_calls), (0, 1))
+
     def _write_ready_stage1(self, item_id: str, *, content: str = "# Stage1 Chunk Note\n\n## Chunk Summary\n已完成第一阶段。\n") -> None:
         item = self.db.get_item(item_id)
-        requests = self.service._build_stage1_batch_requests(item)
+        requests, _ = self.service._prepare_text(item, use_batch=True)
         manifest = {"model": self.settings.llm_model, "batch_id": "fixture-stage1", "items": requests}
         output = [
             {
@@ -483,7 +703,7 @@ class NormalizeBatchTests(unittest.TestCase):
         item = self._create_item("item_stage2_prompt_rules")
         prompt_text, prompt_meta = self.service._build_stage2_prompt(
             item=item,
-            stage1_notes=[{"chunk_index": 1, "content": "# Stage1 Chunk Note\n\n## Chunk Summary\n包含投研内容和广告。"}],
+            text=[{"chunk_index": 1, "content": "# Stage1 Chunk Note\n\n## Chunk Summary\n包含投研内容和广告。"}],
             visual_state={"status": "skipped_no_video", "content": ""},
         )
 
@@ -536,7 +756,7 @@ class NormalizeBatchTests(unittest.TestCase):
         self.assertEqual(note["provider"], "codex_subagent")
         self.assertEqual(note["model_name"], "codex_subagent:gpt-5.5")
         self.assertIsNone(self.db.get_item_index_status("item_codex_sync"))
-        self.assertEqual(fake_runner.stage1_calls, 1)
+        self.assertEqual(fake_runner.stage1_calls, 0)
         self.assertEqual(fake_runner.stage2_calls, 1)
 
     def test_codex_batch_uses_local_queue_without_remote_batch_manifest(self) -> None:
@@ -699,14 +919,15 @@ class NormalizeBatchTests(unittest.TestCase):
         self.assertEqual(len(manifests), 1)
         manifest = json.loads(manifests[0].read_text(encoding="utf-8"))
         request_payload = json.loads(Path(manifest["request_file"]).read_text(encoding="utf-8").strip())
-        self.assertEqual(request_payload["custom_id"], "item_batch_submit::stage1_text::0001")
+        self.assertEqual(request_payload["custom_id"], "item_batch_submit::stage2_merge")
+        self.assertEqual(manifest["items"][0]["prompt_meta"]["text_passes"], 1)
         self.assertIn("sparse 内容", request_payload["body"]["messages"][0]["content"])
         note = self.db.get_normalized_note("item_batch_submit")
         self.assertEqual(note["status"], "submitted")
 
     def test_batch_submit_upload_failure_leaves_no_pending_state(self) -> None:
-        item = self._create_item("item_batch_upload_failure")
-        requests = self.service._build_stage1_batch_requests(item)
+        item = self._long_research("item_batch_upload_failure")
+        requests, _ = self.service._prepare_text(item, use_batch=True)
 
         with (
             patch.object(self.service, "_upload_batch_file", side_effect=RuntimeError("upload failed")),
@@ -726,8 +947,8 @@ class NormalizeBatchTests(unittest.TestCase):
         self.assertEqual(self.db.list_normalize_stage_runs("item_batch_upload_failure"), [])
 
     def test_batch_submit_create_failure_leaves_no_pending_state(self) -> None:
-        item = self._create_item("item_batch_create_failure")
-        requests = self.service._build_stage1_batch_requests(item)
+        item = self._long_research("item_batch_create_failure")
+        requests, _ = self.service._prepare_text(item, use_batch=True)
 
         with (
             patch.object(self.service, "_upload_batch_file", return_value="file_batch_input"),
@@ -746,8 +967,8 @@ class NormalizeBatchTests(unittest.TestCase):
         self.assertEqual(self.db.list_normalize_stage_runs("item_batch_create_failure"), [])
 
     def test_completed_stage1_batch_writes_ready_chunk_manifest(self) -> None:
-        item = self._create_item("item_stage1_completed")
-        requests = self.service._build_stage1_batch_requests(item)
+        item = self._long_research("item_stage1_completed")
+        requests, _ = self.service._prepare_text(item, use_batch=True)
         manifest = {
             "schema_version": 3,
             "stage": STAGE1_TEXT,
@@ -779,8 +1000,8 @@ class NormalizeBatchTests(unittest.TestCase):
         self.assertIn("第一阶段完成", self.service._stage1_chunk_path("item_stage1_completed", 1).read_text(encoding="utf-8"))
 
     def test_completed_stage1_batch_marks_missing_output_failed(self) -> None:
-        item = self._create_item("item_stage1_missing_output")
-        requests = self.service._build_stage1_batch_requests(item)
+        item = self._long_research("item_stage1_missing_output")
+        requests, _ = self.service._prepare_text(item, use_batch=True)
         manifest = {
             "schema_version": 3,
             "stage": STAGE1_TEXT,
@@ -799,7 +1020,7 @@ class NormalizeBatchTests(unittest.TestCase):
         self.assertEqual(note["status"], "failed")
 
     def test_batch_stage2_submits_only_after_stage1_ready_and_visual_skipped(self) -> None:
-        item = self._create_item("item_stage2_ready")
+        item = self._long_research("item_stage2_ready")
         self._write_ready_stage1("item_stage2_ready", content="# Stage1 Chunk Note\n\n## Chunk Summary\n可用于第二阶段。\n")
         submit_calls: list[dict[str, object]] = []
 
@@ -868,7 +1089,7 @@ class NormalizeBatchTests(unittest.TestCase):
             return f"batch_{stage}", self.service._batch_root() / f"batch_{stage}.json"
 
         with (
-            patch.object(self.service, "_build_stage1_batch_requests", return_value=[stage1_request]),
+            patch.object(self.service, "_prepare_text", return_value=([stage1_request], None)),
             patch.object(
                 self.service,
                 "_visual_batch_state",
@@ -885,7 +1106,7 @@ class NormalizeBatchTests(unittest.TestCase):
         self.assertEqual([row["stage"] for row in results if row.get("status") == "submitted"], [STAGE1_TEXT, VISUAL_SELECT_STAGE])
 
     def test_batch_visual_recognize_waits_and_does_not_submit_stage2(self) -> None:
-        item = self._create_item("item_video_recognize", source_type="tencent_meeting_recording")
+        item = self._long_research("item_video_recognize", source_type="tencent_meeting_recording")
         self._write_ready_stage1("item_video_recognize")
         recognize_request = {
             "custom_id": "item_video_recognize::visual_frame_recognize::0001",
@@ -917,7 +1138,7 @@ class NormalizeBatchTests(unittest.TestCase):
         self.assertNotIn(STAGE2_MERGE, [row.get("stage") for row in results])
 
     def test_pending_visual_batch_is_not_resubmitted(self) -> None:
-        item = self._create_item("item_pending_visual", source_type="tencent_meeting_recording")
+        item = self._long_research("item_pending_visual", source_type="tencent_meeting_recording")
         self._write_pending_manifest("batch_pending_visual", [item], stage=VISUAL_SELECT_STAGE)
         batch_payload = {"id": "batch_pending_visual", "status": "in_progress", "request_counts": {"total": 1}}
         with (
@@ -973,8 +1194,8 @@ class NormalizeBatchTests(unittest.TestCase):
         self.assertEqual(submitted_stages, [STAGE1_TEXT, VISUAL_SELECT_STAGE])
 
     def test_stage1_error_does_not_create_ready_state_or_stage2(self) -> None:
-        item = self._create_item("item_stage1_error")
-        requests = self.service._build_stage1_batch_requests(item)
+        item = self._long_research("item_stage1_error")
+        requests, _ = self.service._prepare_text(item, use_batch=True)
         manifest = {
             "schema_version": 3,
             "stage": STAGE1_TEXT,
@@ -1354,11 +1575,11 @@ class NormalizeBatchTests(unittest.TestCase):
         self.assertEqual(by_item[text["item_id"]]["status"], "normalized")
 
     def test_quota_legacy_stage1_is_recomputed_once_without_verified_provenance(self) -> None:
-        item = self._create_item("item_legacy_stage1")
+        item = self._long_research("item_legacy_stage1")
         with patch.object(
             self.service, "_chat_completion", return_value={"choices": [{"message": {"content": "old paid content"}}]}
         ):
-            self.service._run_stage1_sync(item)
+            self.service._prepare_text_sync(item)
 
         run, = self.db.list_normalize_stage_runs(str(item["item_id"]))
         metadata = dict(run["metadata_json"])
@@ -1375,8 +1596,8 @@ class NormalizeBatchTests(unittest.TestCase):
         with patch.object(
             service, "_chat_completion", return_value={"choices": [{"message": {"content": "new verified content"}}]}
         ) as completion:
-            notes = service._run_stage1_sync(item)
-            retried_notes = service._run_stage1_sync(item)
+            notes = service._prepare_text_sync(item)
+            retried_notes = service._prepare_text_sync(item)
 
         self.assertEqual(notes[0]["content"].strip(), "new verified content")
         self.assertEqual(retried_notes, notes)
@@ -1402,7 +1623,7 @@ class NormalizeBatchTests(unittest.TestCase):
         self.assertTrue((self.service._batch_root() / "batch_created_concurrently.json").exists())
 
     def test_quota_sync_retry_reuses_stage1_after_stage2_failure(self) -> None:
-        item = self._create_item("item_sync_stage2_retry")
+        item = self._long_research("item_sync_stage2_retry")
         stage1 = {"choices": [{"message": {"content": "# Stage1 Chunk Note\n\n用于重试的内容。"}}]}
         stage2 = {"choices": [{"message": {"content": MODEL_MARKDOWN}}]}
         with patch.object(
@@ -1420,19 +1641,19 @@ class NormalizeBatchTests(unittest.TestCase):
         for change in ("input", "prompt", "model", "endpoint", "backend", "artifact"):
             with self.subTest(change=change):
                 item_id = f"item_stage1_cache_{change}"
-                item = self._create_item(item_id)
+                item = self._long_research(item_id)
                 settings = self.settings
                 cached = "# Stage1 Chunk Note: paid content"
                 fresh = "# Stage1 Chunk Note: fresh content"
                 with patch.object(
                     self.service, "_chat_completion", return_value={"choices": [{"message": {"content": cached}}]}
                 ) as completion:
-                    self.service._run_stage1_sync(item)
-                    self.assertEqual(self.service._run_stage1_sync(item)[0]["content"].strip(), cached)
+                    self.service._prepare_text_sync(item)
+                    self.assertEqual(self.service._prepare_text_sync(item)[0]["content"].strip(), cached)
                 self.assertEqual(completion.call_count, 1)
 
                 if change == "input":
-                    self.service._normalize_input_path(item_id).write_text("changed source material", encoding="utf-8")
+                    self.service._normalize_input_path(item_id).write_text("changed source material" + "研" * 40_001, encoding="utf-8")
                 elif change == "prompt":
                     item = {**item, "title": "新的提示词上下文"}
                 elif change == "model":
@@ -1447,21 +1668,21 @@ class NormalizeBatchTests(unittest.TestCase):
                 service = NormalizationService(root=self.root, paths=self.paths, settings=settings, db=self.db)
                 if change == "backend":
                     service.stage_runner = FakeStageRunner()
-                    notes = service._run_stage1_sync(item)
+                    notes = service._prepare_text_sync(item)
                     self.assertEqual(service.stage_runner.stage1_calls, 1)
                     self.assertNotIn(cached, notes[0]["content"])
                 else:
                     with patch.object(
                         service, "_chat_completion", return_value={"choices": [{"message": {"content": fresh}}]}
                     ) as next_completion:
-                        notes = service._run_stage1_sync(item)
+                        notes = service._prepare_text_sync(item)
                     next_completion.assert_called_once()
                     self.assertEqual(notes[0]["content"].strip(), fresh)
 
     def test_quota_batch_retry_submits_only_failed_stage1_chunks(self) -> None:
         item_id = "item_batch_chunk_retry"
         item = self._create_item(item_id)
-        chunks = ["first source segment", "second source segment"]
+        self.service._normalize_input_path(item_id).write_text("文" * 48_001, encoding="utf-8")
         submitted_payloads = []
 
         def upload(request_file: Path) -> str:
@@ -1493,7 +1714,6 @@ class NormalizeBatchTests(unittest.TestCase):
             "errors": json.dumps({"custom_id": f"{item_id}::{STAGE1_TEXT}::0002", "error": {"message": "quota exceeded"}}),
         }
         with (
-            patch.object(self.service, "_split_text", return_value=chunks),
             patch.object(self.service, "_upload_batch_file", side_effect=upload),
             patch.object(self.service, "_create_batch", side_effect=create),
             patch.object(self.service, "_get_batch", side_effect=get_batch),

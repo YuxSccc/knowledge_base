@@ -294,7 +294,10 @@ class KnowledgeBaseApp:
     def list_up_videos(self, space_url: str) -> list[str]:
         return self.bilibili.list_creator_videos(space_url)
 
-    def normalize(self, target: str | None = None, *, use_batch: bool = False, collect_only: bool = False) -> list[dict[str, Any]]:
+    def normalize(
+        self, target: str | None = None, *, use_batch: bool = False, collect_only: bool = False,
+        normalize_mode: str | None = None,
+    ) -> list[dict[str, Any]]:
         if collect_only:
             if target is not None:
                 raise ValueError("normalize --collect-only does not support target; it only collects pending batch results")
@@ -308,6 +311,9 @@ class KnowledgeBaseApp:
             if target is None:
                 return []
             raise ValueError(f"no ingested items found for target: {target}")
+        if normalize_mode is not None:
+            self.db.set_normalize_mode((str(item["item_id"]) for item in items), normalize_mode)
+            items = [dict(item, normalize_mode=normalize_mode) for item in items]
         ready_items, skipped_items = self._split_normalize_ready_items(items)
         for item in ready_items:
             self._ensure_export_assets(item)

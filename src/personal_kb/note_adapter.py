@@ -35,8 +35,13 @@ class MarkdownNoteParseError(ValueError):
     pass
 
 
-def canonicalize_model_note(markdown_text: str, *, item: dict[str, Any], generated_at: str) -> dict[str, Any]:
-    payload = parse_model_note_markdown(markdown_text)
+def canonicalize_model_note(
+    markdown_text: str, *, item: dict[str, Any], generated_at: str, mode: str = "research"
+) -> dict[str, Any]:
+    if mode == "insights":
+        payload = _parse_article(markdown_text, title=_as_string(item.get("title")))
+    else:
+        payload = parse_model_note_markdown(markdown_text)
     cards = payload["topic_cards"]
     inferred_creator = _inferred_creator(payload, item)
     organizations = _note_organizations(payload, item)
@@ -53,6 +58,7 @@ def canonicalize_model_note(markdown_text: str, *, item: dict[str, Any], generat
         ]
     )
     return {
+        **({"normalize_mode": mode} if mode == "insights" else {}),
         "schema_version": payload["schema_version"],
         "creator": _as_string(item.get("creator_name")),
         "inferred_creator": inferred_creator,
@@ -76,6 +82,56 @@ def canonicalize_model_note(markdown_text: str, *, item: dict[str, Any], generat
         "surface_terms": surface_terms,
         "topic_cards": cards,
         "quality_flags": payload["quality_flags"],
+    }
+
+
+def _parse_article(markdown_text: str, *, title: str) -> dict[str, Any]:
+    """Keep paragraphs in reading order. The lead of each section is also its retrieval summary."""
+    text = _strip_markdown_fence(markdown_text).strip()
+    header, _, body = text.partition("\n")
+    if header.strip() != "# Normalized Note":
+        raise MarkdownNoteParseError("missing insights note header")
+    sections = re.split(r"(?m)^##[ \t]+([^\n]+)$", body)
+    intro = sections[0].strip()
+    if intro.startswith("Canonical Title:"):
+        title_line, _, intro = intro.partition("\n")
+        title = title_line.split(":", 1)[1].strip() or title
+    if not intro.strip() or len(sections) < 3:
+        raise MarkdownNoteParseError("insights note needs an introduction and at least one section")
+    cards = []
+    for heading, content in zip(sections[1::2], sections[2::2]):
+        if not heading.strip() or not content.strip():
+            raise MarkdownNoteParseError("empty insights section")
+        summary, *details = re.split(r"\n\s*\n", content.strip())
+        cards.append({
+            "topic": heading.strip(),
+            "types": ["viewpoint"],
+            "summary": summary,
+            "details": details,
+            "tables": [],
+            "canonical_terms": [],
+            "surface_terms": [],
+            "instruments": [],
+            "entities": [],
+            "time_horizon": "",
+            "evidence_refs": _dedupe(re.findall(r"\[(\d{2,}:[0-5]\d:[0-5]\d)\]", content)),
+            "quality_flags": [],
+        })
+    _reject_visual_debug_refs([intro, *cards])
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "canonical_title": title or cards[0]["topic"],
+        "source_shape": "mixed",
+        "coverage_density": "unknown",
+        "time_sensitivity": "unknown",
+        "doc_description": "",
+        "doc_summary": intro.strip(),
+        "primary_topics": [card["topic"] for card in cards],
+        "secondary_topics": [],
+        "canonical_terms": [],
+        "surface_terms": [],
+        "topic_cards": cards,
+        "quality_flags": [],
     }
 
 

@@ -2,24 +2,36 @@
 
 Normalize V3 is the current standard normalize pipeline.
 
-## Pipeline
+## Choosing a mode
 
-1. Select extracted text in priority order: `source_text.md`, `transcript.md`, `source_text.txt`, `transcript.txt`, `transcript_sparse.md`.
-2. Split full text into chunks and run stage1 text extraction. Outputs are saved under `normalized/stage1_text/chunk_*.md`.
-3. For video items, build cached visual artifacts under `extracted/visual/`: scene frame manifest, OCR output, selected frame list, vision notes, and visual cost diagnostics.
-4. Run stage2 merge over stage1 notes plus optional visual notes.
-5. Parse final V3 Markdown locally into `normalized/structured_note.json`.
+Add defaults to **投研资料** (`research`). Select **观点与经验** (`insights`) for talks, interviews or personal accounts. Each submission applies its choice to all files and collection members. The CLI accepts `./kb normalize ITEM_ID --mode insights`. The optional API field is `normalize_mode` on `/api/add-jobs`, `/api/add-files` and `/api/normalize`. Items retain their mode across retries. Existing rows default to `research` when the database first adds `items.normalize_mode`.
 
-Only the final V3 note is written to `normalized_notes` as `succeeded`. Stage outputs are tracked in `normalize_stage_runs`.
+Completed V3 notes are skipped before selecting a text path. A new threshold or mode choice does not regenerate those notes, relabel them or require reindexing.
 
-Video visual extraction details are documented in
-[`visual_enhanced_normalize.md`](visual_enhanced_normalize.md).
+## Research
+
+1. Read the first available file in this order — `source_text.md`, `transcript.md`, `source_text.txt`, `transcript.txt`, `transcript_sparse.md`. Count characters after trimming the outer whitespace. Retain timestamps. The count excludes prompt instructions and visual notes.
+2. Up to and including `KB_NORMALIZE_SINGLE_PASS_CHARS` (default 40,000), send the full source directly to the V3 writer. No stage1 files are created or read.
+3. For longer sources, extract text notes in chunks under `normalized/stage1_text/chunk_*.md`. `KB_NORMALIZE_CHUNK_CHARS` controls extraction size independently (default 48,000). Even a single extraction chunk still goes through a subsequent merge. Retries can reuse verified chunks.
+4. The final prompt shares the same editorial rules, metadata inference, evidence handling, summary requirements and V3 output template across both paths. Only the input-specific instructions and the source section differ.
+
+## Insights
+
+The writer always reads the full text in a single call. For video, it prefers `transcript_sparse.md` where available. This groups adjacent timestamps and retains the speech. A source that exceeds the provider's context limit can fail. KB does not silently trim it or fall back to chunk extraction.
+
+The writer selects distinctive observations, first-hand details and counterexamples and may omit secondary topics. The local parser maps the lead to `doc_summary`, each section heading to a topic, its first paragraph to `summary` and subsequent paragraphs to `details`. The V3 note carries `normalize_mode: insights` for the Library reader. Library links Bilibili timestamps to the original video.
+
+## Common behavior
+
+Both modes use the configured text backend and reasoning settings. Video tasks independently prepare [optional visual evidence](visual_enhanced_normalize.md). Only the final parsed V3 note in `normalized/structured_note.json` is stored in `normalized_notes` with status `succeeded`.
+
+The final writing call keeps the existing `stage2_merge` identifier for sync, Codex queue and remote Batch File jobs. Read `normalize_stage_runs.metadata_json.text_passes` on new final calls to distinguish direct writing (1) from a merge (2). A two-pass item may use several extraction calls. Visual processing and indexing are counted separately.
 
 ## Topic Card Semantics
 
 `topic_cards` remain the only formal retrieval unit.
 
-- `summary`: 100-220 Chinese characters, used by BM25, embedding, rerank, and ask answer context.
+- `summary` is the first paragraph for insights. Research summaries target 100–220 Chinese characters. BM25, embedding, rerank and Ask use this field.
 - `details`: reading details for frontend evidence drill-down; excluded from embedding/rerank/answer context.
 - `tables`: structured reading tables for frontend evidence drill-down; excluded from embedding/rerank/answer context and indexed in BM25 only through low-weight `tables_text`.
 
@@ -48,7 +60,7 @@ OpenAI-compatible batch mode uses Batch File only.
 - Different stages and models are not mixed in one manifest.
 - Each `normalize --batch` run collects completed batches, advances ready items, submits new stage batches, then exits without polling.
 - Video visual LLM work is batchable too: pending visual batches are skipped, completed visual outputs are written back under `extracted/visual/`.
-- Stage2 is submitted only when all stage1 chunk notes exist and visual notes have completed or been skipped for non-video items.
+- Final writing waits for all required chunk notes and completion or skipping of the visual stage.
 
 Codex batch mode is a local queue. It uses isolated Codex exec calls per item
 and writes the same `normalize_stage_runs`/`normalized_notes` records as the

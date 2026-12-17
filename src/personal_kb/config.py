@@ -3,13 +3,16 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping
+from typing import Literal, Mapping, get_args
 
 
 DEFAULT_LLM_MODEL = "qwen3.8-flash"
 DEFAULT_VISUAL_MODEL = "qwen3.7-flash"
 DEFAULT_CODEX_MODEL = "gpt-6.2-sol"
+DEFAULT_RESEARCH_SINGLE_PASS_CHARS = 40_000
 LLM_BACKENDS = ("openai_compatible", "codex_subagent")
+NormalizeMode = Literal["research", "insights"]
+NORMALIZE_MODES = get_args(NormalizeMode)
 
 
 @dataclass(frozen=True)
@@ -80,6 +83,7 @@ class Settings:
     answer_max_cards_per_item: int = 3
     answer_backend: str = "openai_compatible"
     normalize_backend: str = "openai_compatible"
+    normalize_single_pass_chars: int = DEFAULT_RESEARCH_SINGLE_PASS_CHARS
     normalize_chunk_chars: int = 48000
     codex_bin: str = "codex"
     codex_model: str = DEFAULT_CODEX_MODEL
@@ -167,6 +171,7 @@ class Settings:
             answer_max_cards_per_item=int(values.get("KB_ANSWER_MAX_CARDS_PER_ITEM", "3")),
             answer_backend=answer_backend,
             normalize_backend=normalize_backend,
+            normalize_single_pass_chars=int(values.get("KB_NORMALIZE_SINGLE_PASS_CHARS", DEFAULT_RESEARCH_SINGLE_PASS_CHARS)),
             normalize_chunk_chars=int(values.get("KB_NORMALIZE_CHUNK_CHARS", "48000")),
             codex_bin=values.get("KB_CODEX_BIN", "codex").strip(),
             codex_model=values.get("KB_CODEX_MODEL", DEFAULT_CODEX_MODEL).strip(),

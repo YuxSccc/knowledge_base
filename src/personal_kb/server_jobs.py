@@ -43,6 +43,7 @@ class AddJobManager:
         *,
         targets: list[str],
         metadata_by_target: dict[str, dict[str, str]] | None,
+        normalize_mode: str | None = None,
         normalize: bool,
         classify_series: bool,
         index: bool,
@@ -53,6 +54,7 @@ class AddJobManager:
             "status": "queued",
             "targets": targets,
             "metadata_by_target": metadata_by_target or {},
+            "normalize_mode": normalize_mode,
             "options": {
                 "normalize": normalize,
                 "classify_series": classify_series,
@@ -189,6 +191,10 @@ class AddJobManager:
                     metadata = job["metadata_by_target"].get(target) or {}
                     added = self._run_step(job_id, target_result, "add", lambda: self._add_target(target, metadata))
                     target_result["add_results"] = added["result"]
+                    if job.get("normalize_mode"):
+                        # Unavailable videos also need the selection when resumed later.
+                        all_ids = [row["item_id"] for row in added["result"] or [] if row.get("item_id")]
+                        self.kb.db.set_normalize_mode(all_ids, job["normalize_mode"])
                     item_ids = _item_ids_from_add_result(added["result"])
 
                 # Each stage receives only items whose previous stage completed.

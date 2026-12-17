@@ -7,7 +7,7 @@ goal; correctness, explicit state, and maintainability are.
 
 1. `add` creates raw assets and source metadata.
 2. `extract` rebuilds local extracted artifacts from raw assets.
-3. `normalize` runs V3 staged normalization.
+3. `normalize` writes V3 notes directly or extracts and merges longer research materials.
 4. `classify-series` writes user-facing series and organization metadata.
 5. `index` writes topic cards, FTS5 terms and vectors to `data/search.sqlite`.
 6. `retrieve` and `ask` use BM25, exact cosine similarity, RRF and reranking.
@@ -21,7 +21,8 @@ There is no formal transcript/source-text fallback search path.
 - Keep raw/extracted/normalized/indexed stages separate. Intermediate outputs
   must not be marked as final normalized notes.
 - Batch stages are independent. `stage1_text` and visual stages can advance in
-  parallel; `stage2_merge` waits for both dependencies.
+  parallel for long research. The final writer waits for the required visual
+  work and uses the full text directly when extraction is unnecessary.
 - `extract` is item-serial by design. `ffmpeg`, OCR, and ASR already consume
   multiple CPU/GPU resources internally.
 - `topic_cards.summary` is the primary retrieval and answer context. `details`

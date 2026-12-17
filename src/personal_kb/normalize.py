@@ -17,7 +17,7 @@ from .llm_payloads import build_chat_completion_payload
 from .note_adapter import canonicalize_model_note, is_v3_structured_note
 from .normalization import (
     OpenAICompatibleLLMClient,
-    PROMPT_PLACEHOLDER,
+    PROMPT_PLACEHOLDER as PROMPT_PLACEHOLDER,
     STAGE1_TEXT,
     STAGE2_MERGE,
     build_stage1_prompt,
@@ -38,6 +38,7 @@ from .normalization.artifacts import (
 )
 from .normalization.batch_store import InvalidBatchManifest, NormalizeBatchStore
 from .normalization.backends import StageRunner, build_stage_runner, stage_result_to_raw_payload
+from .normalization.insights import insights_prompt
 from .storage import item_paths, sha256_file, stable_id, write_json
 from .utils import utc_now_iso
 from .visual_extraction import VIDEO_SOURCE_TYPES, VideoVisualExtractionService, VISUAL_RECOGNIZE_STAGE, VISUAL_SELECT_STAGE
@@ -48,6 +49,9 @@ _sanitize_source_text_for_prompt = sanitize_source_text_for_prompt
 _sha256_text = sha256_text
 _VISUAL_BATCH_STATE_LOCK = threading.Lock()
 _MAX_LOCKED_BATCH_ITEMS = 256
+
+# A complete source for direct writing, or verified research notes for a merge.
+WritingInput = str | list[dict[str, Any]]
 
 
 class NormalizationService:
@@ -182,10 +186,10 @@ class NormalizationService:
                         continue
                 requests = []
                 if STAGE1_TEXT in item_pending:
-                    stage1_state = {"ready": False, "status": "pending_batch"}
+                    text_state = {"ready": False, "status": "pending_batch"}
                 else:
-                    requests = self._build_stage1_batch_requests(item)
-                    stage1_state = self._stage1_state(item)
+                    requests, direct = self._prepare_text(item, use_batch=True)
+                    text_state = {"ready": True, "direct": direct} if direct is not None else self._stage1_state(item)
                 stage1_requests.extend(requests)
                 pending_visual_stage = next(
                     (
@@ -216,17 +220,19 @@ class NormalizationService:
                     requests = list(visual_state.get("requests") or [])
                     visual_recognize_requests.extend(requests)
                     queued_for_item = queued_for_item or bool(requests)
-                if stage1_state["ready"] and visual_state["ready"] and not item_pending:
-                    stage2 = self._build_stage2_batch_request(item, stage1_state=stage1_state, visual_state=self._visual_state(item))
+                if text_state["ready"] and visual_state["ready"] and not item_pending:
+                    stage2 = self._build_stage2_batch_request(
+                        item, text_state=text_state, visual_state=self._visual_state(item)
+                    )
                     stage2_requests.append(stage2)
                     queued_for_item = True
-                if not queued_for_item and (not stage1_state["ready"] or not visual_state["ready"]):
+                if not queued_for_item and (not text_state["ready"] or not visual_state["ready"]):
                     results.append(
                         {
                             "item_id": item_id,
                             "status": "blocked",
                             "stage": visual_state.get("stage") or STAGE1_TEXT,
-                            "reason": visual_state.get("status") if not visual_state["ready"] else stage1_state.get("status"),
+                            "reason": visual_state.get("status") if not visual_state["ready"] else text_state.get("status"),
                         }
                     )
             except Exception as exc:  # noqa: BLE001
@@ -435,7 +441,7 @@ class NormalizationService:
     def _run_codex_queue_item(self, item: dict[str, Any]) -> list[dict[str, Any]]:
         item_id = str(item["item_id"])
         try:
-            stage1_notes = self._run_stage1_sync(item)
+            text = self._prepare_text_sync(item)
             with _VISUAL_BATCH_STATE_LOCK:
                 visual_state = self._visual_batch_state(item)
             if not visual_state["ready"]:
@@ -461,7 +467,7 @@ class NormalizationService:
                 ]
             note = self._run_stage2_sync(
                 item,
-                stage1_notes=stage1_notes,
+                text=text,
                 visual_state=visual_state,
             )
             return [
@@ -485,13 +491,15 @@ class NormalizationService:
         return self._collect_batch_updates()
 
     def _normalize_item_sync(self, item: dict[str, Any]) -> dict[str, Any]:
-        stage1_notes = self._run_stage1_sync(item)
+        text = self._prepare_text_sync(item)
         visual_state = self._ensure_visual_state(item)
-        return self._run_stage2_sync(item, stage1_notes=stage1_notes, visual_state=visual_state)
+        return self._run_stage2_sync(item, text=text, visual_state=visual_state)
 
-    def _run_stage1_sync(self, item: dict[str, Any]) -> list[dict[str, Any]]:
+    def _prepare_text_sync(self, item: dict[str, Any]) -> WritingInput:
         item_id = str(item["item_id"])
-        requests = self._prepare_stage1(item, use_batch=False)
+        requests, direct = self._prepare_text(item, use_batch=False)
+        if direct is not None:
+            return direct
         for request in requests:
             prompt_meta = request["prompt_meta"]
             logger.info(
@@ -524,13 +532,13 @@ class NormalizationService:
         self,
         item: dict[str, Any],
         *,
-        stage1_notes: list[dict[str, Any]],
+        text: WritingInput,
         visual_state: dict[str, Any],
     ) -> dict[str, Any]:
         item_id = str(item["item_id"])
         prompt_text, prompt_meta = self._build_stage2_prompt(
             item=item,
-            stage1_notes=stage1_notes,
+            text=text,
             visual_state=visual_state,
         )
         logger.info(
@@ -550,7 +558,9 @@ class NormalizationService:
         generated_at = utc_now_iso()
         try:
             content = stage_result.content
-            canonical = canonicalize_model_note(content, item=item, generated_at=generated_at)
+            canonical = canonicalize_model_note(
+                content, item=item, generated_at=generated_at, mode=prompt_meta.get("normalize_mode", "research")
+            )
             if not is_v3_structured_note(canonical):
                 raise ValueError("normalize stage2 did not produce schema_version 3")
         except Exception as exc:  # noqa: BLE001
@@ -1029,7 +1039,9 @@ class NormalizationService:
                 if not item:
                     continue
                 generated_at = utc_now_iso()
-                canonical = canonicalize_model_note(content, item=item, generated_at=generated_at)
+                # Parse with the submitted format, even when collected by a later process.
+                mode = (request.get("prompt_meta") or {}).get("normalize_mode", "research")
+                canonical = canonicalize_model_note(content, item=item, generated_at=generated_at, mode=mode)
                 if not is_v3_structured_note(canonical):
                     raise ValueError("normalize stage2 did not produce schema_version 3")
                 self._persist_normalized_note(
@@ -1278,15 +1290,37 @@ class NormalizationService:
             logger.warning("normalize ignored invalid raw model output path=%s", raw_path)
             return {}
 
-    def _build_stage1_batch_requests(self, item: dict[str, Any]) -> list[dict[str, Any]]:
-        return self._prepare_stage1(item, use_batch=True)
-
-    def _prepare_stage1(self, item: dict[str, Any], *, use_batch: bool) -> list[dict[str, Any]]:
+    def _text_input(self, item: dict[str, Any]) -> tuple[Path, str]:
         item_id = str(item["item_id"])
-        input_path = self._normalize_input_path(item_id)
-        source_text = _sanitize_source_text_for_prompt(input_path.read_text(encoding="utf-8"))
-        input_hash = _sha256_text(source_text)
+        path = self._normalize_input_path(item_id)
+        if item.get("normalize_mode") != "insights":
+            return path, _sanitize_source_text_for_prompt(path.read_text(encoding="utf-8"))
+        # Both transcript renderings contain every utterance. Sparse only groups timestamps.
+        sparse = path.with_name("transcript_sparse.md")
+        if path.name in {"transcript.md", "transcript.txt"} and sparse.is_file():
+            path = sparse
+        text = path.read_text(encoding="utf-8")
+        if path.name in {"transcript.md", "transcript_sparse.md"}:
+            _, marker, transcript = text.partition("\n## Transcript\n")
+            if marker:
+                text = transcript
+        return path, text
+
+    def _prepare_text(
+        self, item: dict[str, Any], *, use_batch: bool
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        """Return pending extraction requests and, only for direct writing, the complete source."""
+        item_id = str(item["item_id"])
+        input_path, source_text = self._text_input(item)
+        text = source_text.strip()
+        if not text:
+            raise ValueError("normalize input is empty")
+        if item.get("normalize_mode") == "insights" or len(text) <= self.settings.normalize_single_pass_chars:
+            return [], text
+
+        # Only long research needs intermediate notes. Keep its existing chunk boundaries and cache keys.
         chunks = self._split_text(source_text)
+        input_hash = _sha256_text(source_text)
         provider = "dashscope_batch_file" if use_batch else self._normalize_provider_name()
         backend_config: list[str | float]
         if provider == "codex_subagent":
@@ -1338,7 +1372,7 @@ class NormalizationService:
             chunk_count=len(chunks),
             ready=not requests,
         )
-        return requests
+        return requests, None
 
     def _stage1_chunk_matches(
         self,
@@ -1400,14 +1434,15 @@ class NormalizationService:
         self,
         item: dict[str, Any],
         *,
-        stage1_state: dict[str, Any],
+        text_state: dict[str, Any],
         visual_state: dict[str, Any],
     ) -> dict[str, Any]:
         item_id = str(item["item_id"])
-        stage1_notes = self._read_stage1_notes(item_id)
+        direct = text_state.get("direct")
+        text = direct if direct is not None else self._read_stage1_notes(item_id)
         prompt_text, prompt_meta = self._build_stage2_prompt(
             item=item,
-            stage1_notes=stage1_notes,
+            text=text,
             visual_state=visual_state,
         )
         output_path = item_paths(self.paths, item_id).normalized_dir / "model_note.md"
@@ -1416,7 +1451,7 @@ class NormalizationService:
             "item_id": item_id,
             "title": str(item.get("title") or ""),
             "chunk_index": None,
-            "chunk_count": stage1_state.get("chunk_count"),
+            "chunk_count": text_state.get("chunk_count"),
             "prompt_text": prompt_text,
             "prompt_meta": prompt_meta,
             "input_hash": prompt_meta["prompt_sha256"],
@@ -1444,10 +1479,14 @@ class NormalizationService:
         self,
         *,
         item: dict[str, Any],
-        stage1_notes: list[dict[str, Any]],
+        text: WritingInput,
         visual_state: dict[str, Any],
     ) -> tuple[str, dict[str, Any]]:
-        return build_stage2_prompt(item=item, stage1_notes=stage1_notes, visual_state=visual_state)
+        if isinstance(text, str):
+            if item.get("normalize_mode") == "insights":
+                return insights_prompt(item, text, visual=visual_state.get("content") or "")
+            return build_stage2_prompt(item=item, source_text=text, visual_state=visual_state)
+        return build_stage2_prompt(item=item, stage1_notes=text, visual_state=visual_state)
 
     def _stage1_state(self, item: dict[str, Any]) -> dict[str, Any]:
         return stage1_state(self.paths, str(item["item_id"]))
