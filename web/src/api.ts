@@ -11,6 +11,7 @@ import type {
   ItemDetail,
   LibraryQuery,
   LibraryResult,
+  NormalizeMode,
   SeriesDefinition,
   ZsxqAuthStatus,
 } from "./types";
@@ -33,22 +34,24 @@ export const api = {
       body: JSON.stringify({ query, limit })
     });
   },
-  createAddJob(targets: string[], metadataByTarget: Record<string, AddTargetMetadata> = {}): Promise<AddJob> {
+  createAddJob(targets: string[], metadataByTarget: Record<string, AddTargetMetadata>, mode: NormalizeMode): Promise<AddJob> {
     return request("/api/add-jobs", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ targets, metadata_by_target: metadataByTarget, normalize: true, classify_series: true, index: true })
+      body: JSON.stringify({ targets, metadata_by_target: metadataByTarget, normalize_mode: mode,
+        normalize: true, classify_series: true, index: true })
     });
   },
-  createAddFileJob(files: File[], metadata: AddTargetMetadata = {}): Promise<AddJob> {
+  createAddFileJob(files: File[], metadata: AddTargetMetadata, mode: NormalizeMode): Promise<AddJob> {
     const body = new FormData();
     for (const file of files) {
       body.append("files", file);
     }
     body.append("metadata_json", JSON.stringify(metadata));
+    body.append("normalize_mode", mode);
     return request("/api/add-files", { method: "POST", body });
   },
-  addJobs(): Promise<{ jobs: AddJob[] }> {
+  addJobs(): Promise<{ jobs: AddJob[]; normalize_modes?: NormalizeMode[] }> {
     return request("/api/add-jobs");
   },
   cancelAddJob(jobId: string): Promise<AddJob> {

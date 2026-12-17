@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
-import type { AddJob, AddPreset, AddTargetMetadata } from "./types";
+import type { AddJob, AddPreset, AddTargetMetadata, NormalizeMode } from "./types";
 import { type ConfirmRequest, JsonBlock, EmptyState } from "./controls";
 import { formatDate } from "./formatting";
 
@@ -11,6 +11,8 @@ export function AddPage({
 }) {
   const [targets, setTargets] = useState<string[]>([""]);
   const [targetCount, setTargetCount] = useState(1);
+  const [normalizeMode, setNormalizeMode] = useState<NormalizeMode>("research");
+  const [supportsInsights, setSupportsInsights] = useState(false);
   const [presetLabel, setPresetLabel] = useState("");
   const [presetTarget, setPresetTarget] = useState("");
   const [presets, setPresets] = useState<AddPreset[]>([]);
@@ -50,6 +52,9 @@ export function AddPage({
           if (!listed || job.updated_at >= listed.updated_at) latest.set(jobId, job);
         }
         setJobs([...latest.values()]);
+        const supported = response.normalize_modes?.includes("insights") ?? false;
+        setSupportsInsights(supported);
+        if (!supported) setNormalizeMode("research");
         setJobsLoadError("");
       })
       .catch((err) => setJobsLoadError(String(err)))
@@ -104,7 +109,7 @@ export function AddPage({
     }
     setError("");
     try {
-      recordJob(await api.createAddJob(values, metadata));
+      recordJob(await api.createAddJob(values, metadata, normalizeMode));
     } catch (err) {
       setError(String(err));
     }
@@ -123,7 +128,7 @@ export function AddPage({
   async function submitFileUpload(files: File[], metadata: AddTargetMetadata) {
     setFileUploadMessage(`Uploading ${files.length} file${files.length > 1 ? "s" : ""}...`);
     try {
-      const job = await api.createAddFileJob(files, metadata);
+      const job = await api.createAddFileJob(files, metadata, normalizeMode);
       setFileMetadataDialog(null);
       setFileUploadMessage(`${files.length} 个文件已进入 Add pipeline。`);
       recordJob(job);
@@ -269,6 +274,12 @@ export function AddPage({
             <span>Add Source</span>
           </div>
           <div className="add-target-header">
+            {supportsInsights && <label className="inline-control">Normalize
+              <select value={normalizeMode} onChange={(event) => setNormalizeMode(event.target.value as NormalizeMode)}>
+                <option value="research">投研资料</option>
+                <option value="insights">观点与经验</option>
+              </select>
+            </label>}
             <label className="inline-control">Inputs
               <select value={targetCount} onChange={(event) => resizeTargets(Number(event.target.value))}>
                 {Array.from({ length: 10 }, (_, index) => index + 1).map((count) => <option key={count} value={count}>{count}</option>)}
@@ -596,6 +607,7 @@ function AddJobsView({ jobs, onCancel, onResume, blockedResumes }: {
                   ? `Source ${job.current_target_index} of ${job.targets.length}`
                   : `${job.targets.length} ${job.targets.length === 1 ? "source" : "sources"}`}
                 {" · "}{formatDate(job.created_at)}
+                {job.normalize_mode === "insights" && " · 观点与经验"}
               </span>
             </div>
             <div className="job-card-actions">

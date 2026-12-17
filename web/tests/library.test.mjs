@@ -124,3 +124,26 @@ test("Library filters by health across the whole source and resumes only a missi
   assert.equal(queries.at(-1).source, "pdf_document");
   assert.ok(!queries.at(-1).creator);
 });
+
+test("insights show paragraphs with jump links and keep the card navigation", async t => {
+  const page = await openConsole(t, "library", {
+    "/api/items/sample": {
+      item: { ...item, source_type: "bilibili_video", source_url: "https://www.bilibili.com/video/BV1zTUNzXEDr/?p=2" },
+      normalized: { note_json: { schema_version: 3, normalize_mode: "insights", doc_summary: "人工复核",
+        topic_cards: [{ topic: "被忽略的步骤", summary: "取卡的成本 [00:12:00]", details: ["一段独立经历"] }] } }
+    }
+  });
+  await page.getByText(item.title, { exact: true }).click();
+  await page.getByText("人工复核").waitFor();
+  const jump = page.getByRole("link", { name: "00:12:00" });
+  const url = new URL(await jump.getAttribute("href"));
+  assert.equal(url.searchParams.get("p"), "2");
+  assert.equal(url.searchParams.get("t"), "720");
+  await page.getByRole("button", { name: /被忽略的步骤/ }).click();
+  await page.locator("article p").filter({ hasText: "一段独立经历" }).waitFor();
+  const preview = page.waitForEvent("popup");
+  await page.getByRole("button", { name: "PDF", exact: true }).click();
+  const printPage = await preview;
+  await printPage.locator("article").getByText("一段独立经历").waitFor();
+  await printPage.close();
+});

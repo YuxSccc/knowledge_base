@@ -1,4 +1,5 @@
 export type Page = "ask" | "library" | "add" | "series" | "settings";
+export type NormalizeMode = "research" | "insights";
 
 export type ItemSummary = {
   item_id: string;
@@ -74,6 +75,7 @@ export type TopicCard = {
 export type NormalizedNote = {
   status: string;
   note_json: {
+    normalize_mode?: NormalizeMode;
     schema_version?: number;
     canonical_title?: string;
     source_shape?: string;
@@ -219,6 +221,7 @@ export type AddPreset = {
 
 export type AddJob = {
   job_id: string;
+  normalize_mode?: NormalizeMode | null;
   mode?: string;
   status: string;
   targets: string[];

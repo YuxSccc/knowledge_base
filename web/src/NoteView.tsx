@@ -20,8 +20,10 @@ export function ItemDetailView({ detail, selectedCardIndex }: { detail: ItemDeta
   if (!note) {
     return <EmptyState text="这个 item 还没有 normalized note。" />;
   }
+  const insights = note.normalize_mode === "insights";
+  const source = detail.item.source_url;
   return (
-    <div className="note-view">
+    <div className={insights ? "note-view insight-note" : "note-view"}>
       <ExportActions
         label="Export note"
         filename={note.canonical_title || detail.item.title || detail.item.item_id}
@@ -29,27 +31,27 @@ export function ItemDetailView({ detail, selectedCardIndex }: { detail: ItemDeta
       />
       <div className="note-export-surface export-surface" ref={exportRef}>
         <div className="note-header export-header">
-          <span>Normalized note</span>
+          <span>{insights ? "观点与经验" : "Normalized note"}</span>
           <h2>{note.canonical_title || detail.item.title}</h2>
           <p>{detail.item.creator}{detail.item.creator_inferred ? "（推断）" : ""} · {formatDate(detail.item.published_at)} · {detail.item.source_type_label || detail.item.source_type}</p>
           <div className="badges">
-            <Badge>{note.source_shape || "unknown shape"}</Badge>
-            <Badge>{note.coverage_density || "unknown density"}</Badge>
+            {!insights && <Badge>{note.source_shape || "unknown shape"}</Badge>}
+            {!insights && <Badge>{note.coverage_density || "unknown density"}</Badge>}
             {(note.organizations || []).map((org) => <Badge key={org}>{org}</Badge>)}
             {(note.series || []).map((series) => <Badge key={series.id || series.name}>{series.name || series.id}</Badge>)}
           </div>
         </div>
-        <section className="note-section">
+        {!insights && <section className="note-section">
           <h3>Description</h3>
           <p><InlineMarkdown>{note.doc_description || "No description."}</InlineMarkdown></p>
-        </section>
+        </section>}
         <section className="note-section">
-          <h3>Summary</h3>
-          <p><InlineMarkdown>{note.doc_summary || "No summary."}</InlineMarkdown></p>
+          {!insights && <h3>Summary</h3>}
+          <p><InlineMarkdown>{insights ? linkTimestamps(note.doc_summary || "", source) : note.doc_summary || "No summary."}</InlineMarkdown></p>
         </section>
         {!!(note.topic_cards || []).length && (
           <nav className="card-nav no-export" aria-label="Topic cards">
-            <span>Cards</span>
+            <span>{insights ? "目录" : "Cards"}</span>
             <div>
               {(note.topic_cards || []).map((card, index) => {
                 const cardIndex = index + 1;
@@ -70,6 +72,17 @@ export function ItemDetailView({ detail, selectedCardIndex }: { detail: ItemDeta
         <div className="topic-card-grid">
           {(note.topic_cards || []).map((card, index) => {
             const cardIndex = index + 1;
+            if (insights) {
+              return (
+                <article key={cardIndex} className={`insight-section ${selectedCardIndex === cardIndex ? "selected" : ""}`}
+                  ref={(element) => { cardRefs.current[cardIndex] = element; }}>
+                  <h3>{card.topic}</h3>
+                  {[card.summary, ...card.details].map((paragraph, i) => (
+                    <p key={i}><InlineMarkdown>{linkTimestamps(paragraph, source)}</InlineMarkdown></p>
+                  ))}
+                </article>
+              );
+            }
             return (
               <TopicCardView
                 key={`${card.topic}-${index}`}
@@ -103,6 +116,15 @@ export function ItemDetailView({ detail, selectedCardIndex }: { detail: ItemDeta
       )}
     </div>
   );
+}
+
+function linkTimestamps(text: string, source: string) {
+  if (!/^https?:\/\/(?:www\.)?bilibili\.com\/video\//i.test(source)) return text;
+  const url = new URL(source);
+  return text.replace(/\[(\d{2,}):([0-5]\d):([0-5]\d)\](?!\()/g, (stamp, hours, minutes, seconds) => {
+    url.searchParams.set("t", String(Number(hours) * 3600 + Number(minutes) * 60 + Number(seconds)));
+    return stamp + "(<" + url.href + ">) ";
+  });
 }
 
 function VisualEnhancedPanel({ report, cost }: { report: string; cost: VisualEnhancedCost | null }) {
@@ -272,7 +294,8 @@ function buildUsageDiagram(
     usage: sumUsages(embeddingEvents.map((event) => event.usage_json || {})),
   } : null;
   const text = stage1Runs.length ? buildStageGroupNode("stage1_text", "Text extraction", stage1Runs) : null;
-  const stage2 = stage2Runs.length ? buildStageGroupNode("stage2_merge", "Stage2 merge", stage2Runs) : null;
+  const finalLabel = stage2Runs.every(run => run.metadata_json?.text_passes === 1) ? "Single pass" : "Stage2 merge";
+  const stage2 = stage2Runs.length ? buildStageGroupNode("stage2_merge", finalLabel, stage2Runs) : null;
   const vision = visionStages.length ? {
     id: "vision",
     title: "Vision extraction",
@@ -413,6 +436,7 @@ function TermCloud({ title, terms, compact, hideTitle }: { title: string; terms:
 }
 
 function formatStageName(value: string, metadata?: Record<string, unknown>) {
+  if (value === "stage2_merge" && metadata?.text_passes === 1) return "Single pass";
   const label = value
     .replace("stage1_text", "Text extraction")
     .replace("stage2_merge", "Second-pass merge")

@@ -278,9 +278,25 @@ Web Console 的 Add 页面支持保存预设。适合 B站空间页、知识星�
 
 ## Normalize
 
-`normalize` 会读取 `extracted` 文本和可选视频视觉 artifact，执行 V3 两阶段整理，生成：
+在 Web Console 的 **Add** 页用 **Normalize** 选择本批次的整理方式。选择对本批链接、合集中的各条视频或上传的文件生效。每个条目都会记住模式，后续可以直接点「继续」。已有成功的 V3 笔记会跳过。
 
-- `data/items/<item_id>/normalized/stage1_text/chunk_*.md`
+| 整理方式 | 文本处理 | 成稿重点 |
+| --- | --- | --- |
+| 投研资料（默认） | 不超过 40,000 字符，一次读全文 | 按投研问题写卡片，保留判断、数据、时点、条件、风险和来源 |
+| 投研资料（超过 40,000 字符） | 先提取中间笔记，再合并成稿 | 使用相同的投研规则。失败后可复用已校验的分段 |
+| 观点与经验 | 任意长度均一次读全文 | 精选讲者的亲历、判断依据、取舍、反例和适用范围，略过通用操作和次要话题 |
+
+**投研资料**（`research`）按提取文本去掉首尾空白后的字符数判断，包含原文中的时间戳。环境变量 `KB_NORMALIZE_SINGLE_PASS_CHARS` 设置一次成稿的上限，默认 40,000。进入两阶段后，`KB_NORMALIZE_CHUNK_CHARS` 仍控制每个提取分段的大小，默认 48,000。因此 42,000 字符的研报先整篇提取一次，再合并一次。已完成的 V3 笔记和索引无需重建。
+
+**观点与经验**（`insights`）适合访谈、分享、课程和文章。在 Add 手动切换，视频优先读取合并相邻时间戳的完整转写。Library 按导读和小节展示，B 站视频可从时间戳回到原片。即使超过投研阈值，KB 也会提交完整正文。如果模型因上下文过长拒绝请求，任务会标为失败，KB 不会截断正文或自动改成两阶段。
+
+两种模式沿用相同的模型和推理档位设置。阶段数仅指文本整理，视频选帧、识图和索引另计。
+
+命令行可用 `./kb normalize item_44f156d20fefb8ba --mode insights`。省略 `--mode` 时沿用条目保存的选择。API 的 `/api/add-jobs`、`/api/add-files` 和 `/api/normalize` 接受可选字段 `normalize_mode`。
+
+Normalize V3 生成以下文件和数据库记录。
+
+- `data/items/<item_id>/normalized/stage1_text/chunk_*.md`（使用分段提取时）
 - `data/items/<item_id>/normalized/model_note.md`
 - `data/items/<item_id>/normalized/structured_note.json`
 - `data/items/<item_id>/normalized/raw_model_output.json`
@@ -288,9 +304,9 @@ Web Console 的 Add 页面支持保存预设。适合 B站空间页、知识星�
 
 Normalize V3 约束：
 
-- Stage1 text 将完整文本按 chunk 整理成中间 notes
+- 需要分段提取时，Stage1 text 将完整文本按 chunk 整理成中间 notes
 - 视频 item 会在 `extracted/visual/` 生成可缓存视觉 artifact：场景帧 manifest、OCR、选帧结果、视觉识别 notes 和成本统计
-- Stage2 merge 合并 chunk notes 与可选视觉 notes，输出严格 Markdown
+- 成稿阶段读取原文或 chunk notes，结合可选视觉 notes 输出 Markdown
 - 本地 parser 将 Markdown 转换为 `schema_version: 3` 的 `structured_note.json`
 - `topic_cards` 是唯一的文档子项，后续搜索以 topic card 为核心
 - `summary` 是索引、embedding、rerank 和 ask answer 的主内容
@@ -371,7 +387,7 @@ Batch 行为：
 - `--collect-only` 只收集已完成 batch 并回写结果，不提交新 batch；该模式不支持指定 target。Codex backend 没有远程 pending batch，当前返回空状态
 - `stage1_text`、`visual_select`、`visual_recognize`、`stage2_merge` 使用独立 batch manifest，不混模型/阶段
 - 视频视觉阶段也走 batch：已有 pending 就跳过，完成后回写 `extracted/visual/`
-- stage2 只有在 text chunk notes 完成且 visual 完成或跳过后才会提交
+- 当原文或所需的 chunk notes 就绪，且 visual 完成或跳过后，才会提交成稿任务
 - 未完成 batch 不轮询、不重复提交
 - 已有 V3 成功 note 的 item 会跳过；V1/V2 note 会重跑
 

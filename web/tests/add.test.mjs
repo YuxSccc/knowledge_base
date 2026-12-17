@@ -172,3 +172,30 @@ test("Retry starts at the failed stage and respects the job's disabled stages", 
   await page.getByText("Queued", { exact: true }).first().waitFor();
   assert.deepEqual(requests, [{ extract: false, normalize: true, classify_series: false, index: true }]);
 });
+
+test("Add avoids offering insights when a previous server would ignore the mode", async t => {
+  const page = await openConsole(t, "add", {
+    "/api/add-jobs": { jobs: [job("legacy", "succeeded")] }
+  });
+  await page.getByText("Succeeded", { exact: true }).first().waitFor();
+  assert.equal(await page.getByRole("option", { name: "观点与经验" }).count(), 0);
+});
+
+test("Add defaults to research and sends the chosen mode with a collection", async t => {
+  const posted = [];
+  const page = await openConsole(t, "add", {
+    "/api/add-jobs": req => {
+      if (req.method() === "GET") return { jobs: [], normalize_modes: ["research", "insights"] };
+      posted.push(req.postDataJSON());
+      return job("insights-job", "succeeded");
+    }
+  });
+  const mode = page.getByRole("combobox", { name: "Normalize" });
+  assert.equal(await mode.inputValue(), "research");
+  await mode.selectOption({ label: "观点与经验" });
+  await page.locator(".add-box").first().fill(collection);
+  await page.locator(".add-panel").getByRole("button", { name: "Add", exact: true }).click();
+  await page.getByText("Succeeded", { exact: true }).first().waitFor();
+  assert.equal(posted[0].normalize_mode, "insights");
+  assert.deepEqual(posted[0].targets, [collection]);
+});

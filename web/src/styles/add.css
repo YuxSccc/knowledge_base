@@ -9,6 +9,7 @@
 .add-main-column { display: grid; gap: 18px; min-width: 0; }
 .add-target-header {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   gap: 14px;
   align-items: center;
@@ -31,6 +32,7 @@
   box-shadow: 0 0 0 4px rgba(197, 98, 53, .1);
 }
 :root[data-theme="dark"] .add-target-header select {
+  color-scheme: dark;
   background: rgba(255, 255, 255, .055);
   color: var(--ink);
 }

@@ -800,3 +800,16 @@
   gap: 10px;
   margin-top: 2px;
 }
+
+.insight-note { max-width: 64rem; margin-inline: auto; }
+.insight-note .card-nav button span { max-width: none; white-space: normal; text-align: left; }
+.insight-note .card-nav button strong { flex-shrink: 0; }
+.insight-section {
+  border-top: 1px solid var(--line);
+  scroll-margin-top: 20px;
+  padding-top: 18px;
+}
+.insight-section h3 { margin: 0 0 12px; font-size: 18px; }
+.insight-section.selected h3 { color: var(--clay); }
+.insight-section p { margin: 0 0 12px; line-height: 1.85; overflow-wrap: anywhere; }
+.insight-section a { color: var(--blue); font-size: 0.9em; font-variant-numeric: tabular-nums; }
