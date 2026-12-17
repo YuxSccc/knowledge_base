@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 from datetime import datetime, timezone
+from functools import cache
 from pathlib import Path
 from threading import Lock
 from typing import Any, Iterable, Literal
@@ -621,4 +622,9 @@ def _list_files(path: Path) -> list[dict[str, Any]]:
     return result
 
 
-app = create_app()
+@cache
+def __getattr__(name: str) -> FastAPI:
+    """Keep the ASGI server:app entry point lazy so importing the factory never opens the live DB."""
+    if name == "app":
+        return create_app()
+    raise AttributeError(name)

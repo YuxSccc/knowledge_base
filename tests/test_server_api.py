@@ -1,12 +1,26 @@
 from __future__ import annotations
 
+import importlib.util
 from pathlib import Path
 import time
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from personal_kb import server
 from personal_kb.app import KnowledgeBaseApp, UrlRoute
 from personal_kb.server import AddJobManager, create_app
+
+
+def test_importing_server_does_not_open_or_migrate_the_default_database() -> None:
+    spec = importlib.util.spec_from_file_location(server.__name__, server.__file__)
+    assert spec and spec.loader
+    isolated = importlib.util.module_from_spec(spec)
+    with patch("personal_kb.app.KnowledgeBaseApp") as kb:
+        spec.loader.exec_module(isolated)
+        kb.assert_not_called()
+        assert isolated.app is isolated.app
+        kb.assert_called_once()
 
 
 def test_unknown_api_route_does_not_return_spa_html(tmp_path: Path) -> None:
