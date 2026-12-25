@@ -1,12 +1,34 @@
 # Personal Knowledge Base
 
-![Knowledge Base logo](web/public/logo.png)
+<img src="web/public/logo.png" alt="Personal Knowledge Base" width="128">
 
-个人投研知识库工具。当前项目仍在开发中，不保留旧命令兼容。
+在本机收集研报、文章、会议录制和视频。可以按「投研资料」或「观点与经验」整理笔记，在 Library 中阅读，也可以检索资料并生成带引用的回答。
 
-当前版本为 `0.1.9`。版本变更见 [CHANGELOG.md](CHANGELOG.md)。
+当前版本为 `0.1.9`。项目仍在开发中，旧命令可能发生变化。见 [更新记录](CHANGELOG.md)。
 
-正式链路：
+## 安装
+
+**第一次使用请看[安装与首次导入](docs/installation.md)。** 文档包含 Windows / WSL、Linux 和 macOS 的准备步骤、无需密钥的试用方式，以及如何把资料放在其他磁盘上。
+
+已安装 Python 3.10+、Node.js 22.12+、npm 和 FFmpeg 的用户，可在仓库根目录用 Bash 运行以下命令。
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e .
+python scripts/check_environment.py --required-only
+npm --prefix web ci
+npm --prefix web run build
+./serve
+```
+
+打开 [Library](http://127.0.0.1:8000/#library)。首次启动自动创建空库，Add 中没有预设。网页和 API 由同一进程提供，无需 Docker、Elasticsearch 或额外的网关。
+
+默认的 Web 导入会调用模型。请先在 [Settings](http://127.0.0.1:8000/#settings) → Connections 配置自己的 API key，或参考 [环境变量示例](.env.example) 和 [配置说明](docs/configuration.md)。服务仅供本机单人使用，请保留默认的回环地址。
+
+本项目仅授权个人非商业使用。可以分享仓库链接，重新发布或商用须另获许可。详见 [LICENSE](LICENSE)。第三方依赖保留各自的许可，例如 [PyMuPDF 的 AGPL 与商业授权](https://pymupdf.readthedocs.io/en/latest/about.html#license-and-copyright)。
+
+## 处理流程
 
 1. `add` 采集原始来源并抽取文本。
 2. `normalize` 用云端模型生成模板化 Markdown，再由本地 parser 转成 `structured_note.json`。
@@ -65,61 +87,9 @@
   - 原文件会复制到 item 的 `raw/` 目录，再复用 ffprobe、ASR、视觉抽帧和 OCR 流程
   - 本地视频按文件 sha256 去重
 
-## 安装
-
-核心要求：
-
-- Python `>= 3.10`
-- `ffmpeg`
-- `ffprobe`
-- GPU 可选，但 ASR 建议使用 GPU
-
-可选能力要求：
-
-- Web Console：Node.js `>= 18` 和 `npm`
-- 小红书直播回放：Node.js、npm、Playwright Chromium、`ffmpeg`
-- YouTube：`yt-dlp` Python 包，`pip install -e .` 会安装
-- 视频视觉增强：`tesseract`
-- 本地检索需要 SQLite FTS5 和 JSON 支持。安装项目时会安装 Jieba 和 NumPy，日常使用无需 Docker。
-- LLM / embedding / rerank：配置对应云端 API key
-
-安装 Python 包：
-
-```bash
-pip install -e .
-```
-
-安装 Web Console 依赖和浏览器运行时：
-
-```bash
-npm --prefix web ci
-npm --prefix web run browser:install
-npm --prefix web run browser:check
-```
-
-安装后可使用仓库内 `./kb`，也可以直接使用 console script：
-
-```bash
-kb --help
-```
-
-检查本地环境：
-
-```bash
-python scripts/check_environment.py
-```
-
-运行配置和登录状态说明见 [`docs/configuration.md`](docs/configuration.md)。
-
-准备小红书 downloader：
-
-```bash
-bash scripts/setup_xhs_downloader.sh
-```
-
 ## 目录
 
-- `data/meta.sqlite` 保存资料元数据、笔记、问答历史和设置
+- `data/meta.sqlite` 保存资料元数据、笔记、问答历史、Add 预设和设置
 - `data/search.sqlite` 保存本地检索卡片、FTS5 索引和向量
 - `data/items/<item_id>/raw/`: 原件与来源元数据
 - `data/items/<item_id>/extracted/`: 转写、文本抽取和可选视频视觉 artifact
@@ -594,13 +564,25 @@ export KB_ANSWER_TIMEOUT_SECONDS="180"
 
 ## Web Console
 
-本机通过 Localweb 打开知识库。[Library](http://kb.localhost:8787/#library) · [Ask](http://kb.localhost:8787/#ask)
-
-Localweb 的 `kb` 登记将网页和 `/api/` 请求一起转发到 `127.0.0.1:8000`。WSL 中的 `personal-kb.service` 提供 API，也从本仓库的 `web/dist/` 提供前端构建产物。
+完成[安装](#安装)后，运行 `./serve` 或 `./kb web --host 127.0.0.1 --port 8000`。KB 同时提供 `web/dist/` 中的网页和 `/api/` 接口。下方链接使用默认端口。
 
 Web Ask 保存答案正文、最终引用（含当时的摘要和来源）、查询条件、可回答性及用量。Stages 中的候选只保存标题、分数和排序。已有历史会在首次打开数据库时按同一格式精简。需要检查完整检索过程时可以使用 `./kb retrieve`。
 
-在 WSL 中检查服务、通过网关验证入口或查看日志。
+### 开发和浏览器测试
+
+修改前端后运行 `npm --prefix web run build` 并刷新页面。开发时也可以运行 `npm --prefix web run dev` 启用热更新，[Vite 开发页面](http://127.0.0.1:5173) 会把 `/api` 请求转发到已经运行的 KB 后端。
+
+仅运行网页无需安装 Playwright 浏览器。要执行浏览器回归测试，在仓库根目录运行以下命令。测试拦截 API 并使用固定数据。
+
+```bash
+npm --prefix web run browser:install
+npm --prefix web run browser:check
+npm --prefix web test
+```
+
+### 已配置 Localweb 的 WSL 环境（可选）
+
+如果已有将 `kb.localhost:8787` 转发到 `127.0.0.1:8000` 的 Localweb 登记，并由 `personal-kb.service` 运行 KB，可以直接打开[网关入口](http://kb.localhost:8787/#library)。无需重复启动 `./serve`。
 
 ```bash
 localwebctl status kb
@@ -608,21 +590,15 @@ localwebctl check kb --wait 10
 localwebctl logs kb
 ```
 
-修改前端后，在仓库根目录运行 `npm --prefix web run build`，然后刷新统一入口。首次构建前先运行 `npm --prefix web ci`。修改 Python 后端后可用 `localwebctl restart kb` 重启服务。若系统提示需要管理员授权，使用 `sudo systemctl restart personal-kb.service`。
-
-在仓库根目录运行 `npm --prefix web test` 执行浏览器回归测试。测试通过 Playwright 拦截 API 并使用固定数据，不访问本机知识库。
-
-开发时运行 `npm --prefix web run dev` 可启用 Vite 热更新，`/api` 会转发给已经运行的 KB 后端。[Vite 开发页面](http://127.0.0.1:5173)
-
-在单独运行 KB 的环境中，先构建前端，再运行 `./kb web --host 127.0.0.1 --port 8000`。[独立访问入口](http://127.0.0.1:8000)
+修改 Python 后端后可用 `localwebctl restart kb` 重启服务。若系统提示需要管理员授权，使用 `sudo systemctl restart personal-kb.service`。
 
 ### 页面与常用操作
 
-- [Ask](http://kb.localhost:8787/#ask) 展示回答与历史记录。Evidence 按来源分组保留引用时的摘要，点击卡片可打开对应笔记。展开 Diagnostics 可查看 Retrieval 各阶段的候选标题和得分，以及 Schema 中的查询条件和可回答性。
-- [Library](http://kb.localhost:8787/#library) 每页 50 条。搜索覆盖全库的标题、作者、摘要、来源类型和 item ID。按来源或作者缩小范围后，状态计数会随之更新。选择「待处理」或「失败」可查看需要处理的记录。Normalize 已成功的条目点「继续」只补索引。
-- [Add](http://kb.localhost:8787/#add) 支持链接、本地路径、文件上传和腾讯会议的 `Copy as cURL (bash)`。Pipeline Status 优先展示活动任务。获取合集的条目清单后显示逐项进度。对有 item ID 的失败步骤，可点 Resume item 从该步骤继续。未成功保存的来源可能需要重新添加。
-- [Series](http://kb.localhost:8787/#series) 管理 series 定义并支持全量重扫。
-- [Settings](http://kb.localhost:8787/#settings) 在 Models 中设置共用模型，在 Tasks 中确认 Query parsing、Answer、Normalize 和 Video 的实际选择。Connections 管理 API 和来源登录，Advanced 包含独立的 API 回答模型、Embedding、检索和运行参数。修改与 Reset 一起点 Save changes 保存。服务会先校验整组改动，校验失败时保留草稿和原配置。
+- [Ask](http://127.0.0.1:8000/#ask) 展示回答与历史记录。Evidence 按来源分组保留引用时的摘要，点击卡片可打开对应笔记。展开 Diagnostics 可查看 Retrieval 各阶段的候选标题和得分，以及 Schema 中的查询条件和可回答性。
+- [Library](http://127.0.0.1:8000/#library) 每页 50 条。搜索覆盖全库的标题、作者、摘要、来源类型和 item ID。按来源或作者缩小范围后，状态计数会随之更新。选择「待处理」或「失败」可查看需要处理的记录。Normalize 已成功的条目点「继续」只补索引。
+- [Add](http://127.0.0.1:8000/#add) 支持链接、本地路径、文件上传和腾讯会议的 `Copy as cURL (bash)`。Pipeline Status 优先展示活动任务。获取合集的条目清单后显示逐项进度。对有 item ID 的失败步骤，可点 Resume item 从该步骤继续。未成功保存的来源可能需要重新添加。
+- [Series](http://127.0.0.1:8000/#series) 管理 series 定义并支持全量重扫。
+- [Settings](http://127.0.0.1:8000/#settings) 在 Models 中设置共用模型，在 Tasks 中确认 Query parsing、Answer、Normalize 和 Video 的实际选择。Connections 管理 API 和来源登录，Advanced 包含独立的 API 回答模型、Embedding、检索和运行参数。修改与 Reset 一起点 Save changes 保存。服务会先校验整组改动，校验失败时保留草稿和原配置。
 - Normalized Note 展示 doc summary、terms 和 topic cards。V3 卡片内可展开 details 和 tables，原始 JSON 默认折叠。
 
 `GET /api/items` 不带参数时保留原有全量响应。分页客户端使用 `/api/items?page=1&page_size=50`，可附加 `q`、`source`、`creator` 和 `health`（`all`、`ok`、`warn` 或 `error`）。`counts` 在状态筛选前统计，`total` 是筛选后的条目数。列表使用 SQLite 摘要缓存，数据库发生写入后重新读取。

@@ -1,5 +1,10 @@
 # Configuration
 
+For a first installation, see [安装与首次导入](installation.md). The optional
+[environment template](../.env.example) uses Bash `export` commands. Copy it to
+`.env`, edit the values you need and run `source ./.env` before launching KB
+in that terminal. KB does not load this file automatically.
+
 This project reads runtime configuration from two places:
 
 1. Environment variables.
