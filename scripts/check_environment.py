@@ -112,6 +112,7 @@ def collect_checks(include_optional: bool) -> list[CheckResult]:
         check_python_package("jieba", "jieba"),
         check_python_package("numpy", "numpy"),
         check_python_package("fastapi", "fastapi"),
+        check_python_package("python-multipart", "python_multipart"),
         check_python_package("httpx", "httpx"),
         check_python_package("pdfplumber", "pdfplumber"),
         check_python_package("pymupdf", "fitz"),
