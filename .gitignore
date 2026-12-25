@@ -19,9 +19,15 @@ web/dist/
 .venv/
 venv/
 .env
+.env.*
+!/.env.example
 
-# Generated knowledge-base data
-data/
+# Match the root data directory even when it is a symlink to another disk.
+/data
+/output
+/tmp
+*.sqlite
+*.sqlite-*
 exports/
 backups/
 
