@@ -985,6 +985,56 @@ class NormalizeBatchTests(unittest.TestCase):
         self.assertEqual(results[0]["status"], "skipped")
         chat_mock.assert_not_called()
 
+    def test_missing_structured_file_is_rebuilt_without_replacing_a_successful_v3_note(self) -> None:
+        item_id = "item_restore_file"
+        item = self._create_item(item_id)
+        runner = FakeStageRunner()
+        self.service.stage_runner = runner
+        self.assertEqual(self.service.normalize_items([item])[0]["status"], "normalized")
+        note = self.db.get_normalized_note(item_id)
+        self.db.upsert_item_index_status(
+            {"item_id": item_id, "status": "succeeded", "updated_at": note["updated_at"]}
+        )
+        index = self.db.get_item_index_status(item_id)
+        directory = item_paths(self.paths, item_id).normalized_dir
+        structured = directory / "structured_note.json"
+        raw = directory / "raw_model_output.json"
+        raw.unlink()
+        for backend, batch in [("openai_compatible", False), ("openai_compatible", True), ("codex_subagent", True)]:
+            with (
+                self.subTest(backend=backend, batch=batch),
+                patch.object(self.service, "_submit_batch_requests", return_value=("unexpected", None)) as submit,
+            ):
+                structured.unlink(missing_ok=True)
+                self.service.settings = replace(self.settings, normalize_backend=backend)
+                result = self.service.normalize_items([item], use_batch=batch)
+                self.assertEqual(result[0].get("reason"), "already_normalized_v3")
+                self.assertEqual(json.loads(structured.read_text(encoding="utf-8")), note["note_json"])
+                self.assertFalse(raw.exists())
+                self.assertEqual(self.db.get_normalized_note(item_id), note)
+                self.assertEqual(self.db.get_item_index_status(item_id), index)
+                self.assertEqual(runner.stage2_calls, 1)
+                submit.assert_not_called()
+
+    def test_only_codex_queue_detaches_pending_batch_on_local_v3_recovery(self) -> None:
+        self.service.stage_runner = FakeStageRunner()
+        for backend, batch in [("openai_compatible", False), ("openai_compatible", True), ("codex_subagent", True)]:
+            with self.subTest(backend=backend, batch=batch):
+                self.service.settings = replace(self.settings, normalize_backend=backend)
+                item_id = f"item_restore_{backend}_{batch}"
+                item = self._create_item(item_id)
+                manifest = self._write_pending_manifest(f"batch_{item_id}", [item])
+                directory = item_paths(self.paths, item_id).normalized_dir
+                canonical = {"schema_version": 3, "topic_cards": []}
+                write_json(directory / "structured_note.json", canonical)
+                write_json(directory / "raw_model_output.json", {"provider": "original", "model": "writer"})
+                with patch.object(self.service, "_get_batch", return_value={"status": "in_progress"}):
+                    result = self.service.normalize_items([item], use_batch=batch)
+                self.assertEqual(result[0]["reason"], "existing_local_v3_note")
+                self.assertEqual((result[0]["provider"], result[0]["model"]), ("original", "writer"))
+                self.assertEqual(self.db.get_normalized_note(item_id)["note_json"], canonical)
+                self.assertEqual(manifest.exists(), backend != "codex_subagent")
+
     def test_batch_submit_creates_manifest_and_submitted_note(self) -> None:
         item = self._create_item("item_batch_submit")
         with (
@@ -1919,15 +1969,25 @@ class NormalizeBatchTests(unittest.TestCase):
         self.assertEqual(results[0]["status"], "normalized")
         self.assertEqual(self.service._pending_item_batches(), {})
 
-    def test_delete_note_removes_model_note(self) -> None:
-        item = self._create_item("item_delete_note")
-        with patch.object(self.service, "_chat_completion", return_value={"choices": [{"message": {"content": MODEL_MARKDOWN}}]}):
-            self.service.normalize_items([item], use_batch=False)
-        paths = item_paths(self.paths, "item_delete_note")
-        result = self.service.delete_notes(["item_delete_note"])
+    def test_delete_note_removes_outputs_and_its_own_pending_work_before_rerun(self) -> None:
+        item_id = "item_delete_note"
+        item = self._long_research(item_id)
+        self.service.stage_runner = FakeStageRunner()
+        self.assertEqual(self.service.normalize_items([item])[0]["status"], "normalized")
+        paths = item_paths(self.paths, item_id)
+        self.assertTrue(self.service._stage1_manifest_path(item_id).exists())
+        self._write_pending_manifest("batch_shared", [item, self._create_item("other")])
+        result = self.service.delete_notes([item_id, item_id])
         self.assertEqual(result["count"], 1)
         self.assertFalse((paths.normalized_dir / "model_note.md").exists())
         self.assertFalse((paths.normalized_dir / "structured_note.json").exists())
+        self.assertFalse((paths.normalized_dir / "raw_model_output.json").exists())
+        self.assertFalse(self.service._stage1_manifest_path(item_id).parent.exists())
+        self.assertEqual(self.db.list_normalize_stage_runs(item_id), [])
+        self.assertIsNone(self.db.get_normalized_note(item_id))
+        self.assertEqual(set(self.service.batch_store.pending_item_stages()), {"other"})
+        with patch.object(self.service, "_get_batch", return_value={"status": "in_progress"}):
+            self.assertEqual(self.service.normalize_items([item])[0]["status"], "normalized")
 
 
 if __name__ == "__main__":

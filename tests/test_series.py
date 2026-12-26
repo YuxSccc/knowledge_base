@@ -158,7 +158,7 @@ class ConcurrentSeriesTests(unittest.TestCase):
             series = classify_item_series(*args)
             with self.app.normalizer.batch_store.item_lock(self.item_id) as acquired:
                 self.assertTrue(acquired)
-                self.app.normalizer._persist_normalized_note(
+                self.app.normalizer.notes.publish(
                     item_id=self.item_id,
                     canonical=replacement,
                     raw_payload={},
@@ -182,8 +182,9 @@ class ConcurrentSeriesTests(unittest.TestCase):
                 self.assertFalse(acquired)
             write_json(path, payload)
 
-        with patch("personal_kb.series.write_json", side_effect=verify_lock):
+        with patch("personal_kb.normalization.notes.write_json", side_effect=verify_lock) as write:
             self.assertEqual(self.app.classify_series(self.item_id)[0]["status"], "updated")
+        write.assert_called_once_with(self.structured, self.app.db.get_normalized_note(self.item_id)["note_json"])
 
 
 class SeriesClassifierTests(unittest.TestCase):

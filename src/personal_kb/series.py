@@ -7,8 +7,7 @@ from typing import Any
 from .config import AppPaths
 from .db import Database
 from .normalization.batch_store import NormalizeBatchStore
-from .storage import item_paths, write_json
-from .utils import utc_now_iso
+from .normalization.notes import NormalizedNoteStore
 
 
 @dataclass(frozen=True)
@@ -80,7 +79,6 @@ def classify_item_series(item: dict[str, Any], note_json: dict[str, Any], db: Da
     if not isinstance(source_native, dict):
         source_native = {}
     file_name = str(source_native.get("file_name") or "").strip()
-    group_id = str(source_native.get("group_id") or "").strip()
     group_name = str(source_native.get("group_name") or item.get("group_title") or "").strip()
 
     note_blob = "\n".join(
@@ -123,6 +121,7 @@ class SeriesClassifier:
         self.paths = AppPaths.from_root(root)
         self.batch_store = NormalizeBatchStore(self.paths)
         self.db = db
+        self.notes = NormalizedNoteStore(paths=self.paths, db=db)
 
     def classify_items(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
@@ -139,9 +138,11 @@ class SeriesClassifier:
             series = classify_item_series(item, note_json, self.db)
             updated_note = apply_series_metadata(note_json, series, item)
             changed = updated_note != note_json
-            if changed and not self._write_note(note_row=note, note_json=updated_note):
-                results.append({"item_id": item_id, "status": "skipped", "reason": "normalized_note_changed"})
-                continue
+            if changed:
+                with self.batch_store.item_lock(item_id, blocking=True):
+                    if not self.notes.update_metadata(snapshot=note, note_json=updated_note):
+                        results.append({"item_id": item_id, "status": "skipped", "reason": "normalized_note_changed"})
+                        continue
             results.append(
                 {
                     "item_id": item_id,
@@ -152,15 +153,6 @@ class SeriesClassifier:
                 }
             )
         return results
-
-    def _write_note(self, *, note_row: dict[str, Any], note_json: dict[str, Any]) -> bool:
-        item_id = note_row["item_id"]
-        # Keep deletion and normalization out until the file matches the accepted revision.
-        with self.batch_store.item_lock(item_id, blocking=True):
-            if not self.db.update_normalized_note_json(snapshot=note_row, note_json=note_json, updated_at=utc_now_iso()):
-                return False
-            write_json(item_paths(self.paths, item_id).normalized_dir / "structured_note.json", note_json)
-            return True
 
 
 def _item_organizations(item: dict[str, Any]) -> list[str]:

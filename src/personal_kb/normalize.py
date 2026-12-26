@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import logging
-import shutil
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
@@ -30,7 +29,6 @@ from .normalization import (
 from .normalization.artifacts import (
     read_stage1_notes,
     stage1_chunk_path,
-    stage1_dir,
     stage1_manifest_path,
     stage1_state,
     write_ready_stage1_manifests,
@@ -39,7 +37,8 @@ from .normalization.artifacts import (
 from .normalization.batch_store import InvalidBatchManifest, NormalizeBatchStore
 from .normalization.backends import ModelStageError, StageRunner, build_stage_runner, model_stage, stage_result_to_raw_payload
 from .normalization.insights import insights_prompt
-from .storage import item_paths, sha256_file, stable_id, write_json
+from .normalization.notes import NormalizedNoteStore
+from .storage import item_paths, sha256_file, stable_id
 from .utils import utc_now_iso
 from .visual_extraction import VIDEO_SOURCE_TYPES, VideoVisualExtractionService, VISUAL_RECOGNIZE_STAGE, VISUAL_SELECT_STAGE
 
@@ -63,6 +62,7 @@ class NormalizationService:
         self.visual = VideoVisualExtractionService(root=root, paths=paths, settings=settings, db=db)
         self.llm_client = OpenAICompatibleLLMClient(settings=settings)
         self.batch_store = NormalizeBatchStore(paths)
+        self.notes = NormalizedNoteStore(paths=paths, db=db)
         self.stage_runner: StageRunner = build_stage_runner(
             root=root,
             paths=paths,
@@ -126,28 +126,9 @@ class NormalizationService:
             item_id = str(item["item_id"])
             if item_id in updated_final_item_ids:
                 continue
-            existing = self.db.get_normalized_note(item_id)
-            file_path = item_paths(self.paths, item_id).normalized_dir / "structured_note.json"
-            if (
-                existing
-                and existing.get("status") == "succeeded"
-                and file_path.exists()
-                and is_v3_structured_note(existing.get("note_json"))
-            ):
-                results.append({"item_id": item_id, "status": "skipped", "reason": "already_normalized_v3"})
-                continue
-
-            recovered = self._recover_local_note_if_present(item_id, existing=existing)
-            if recovered is not None:
-                results.append(
-                    {
-                        "item_id": item_id,
-                        "status": "recovered",
-                        "reason": "existing_local_v3_note",
-                        "provider": recovered["provider"],
-                        "model": recovered["model_name"],
-                    }
-                )
+            existing = self.notes.reuse(item_id, default_model=self.settings.llm_model)
+            if existing is not None:
+                results.append(existing)
                 continue
 
             if not use_batch:
@@ -161,7 +142,7 @@ class NormalizationService:
                         if any(row["manifest_path"] not in observed_pending for row in item_pending.values()):
                             results.extend(self._pending_batch_rows(item_id, item_pending))
                             continue
-                        self._remove_items_from_pending_manifests([item_id])
+                        self.batch_store.remove_items([item_id])
                     note = self._normalize_item_sync(item)
                     results.append(
                         {
@@ -174,7 +155,7 @@ class NormalizationService:
                     )
                 except Exception as exc:  # noqa: BLE001
                     logger.exception("normalize failed item_id=%s", item_id)
-                    self._mark_item_failed(item_id, exc)
+                    self.notes.mark_failed(item_id, exc)
                     results.append({"item_id": item_id, "status": "failed", "error": str(exc)})
                 continue
 
@@ -237,7 +218,7 @@ class NormalizationService:
                     )
             except Exception as exc:  # noqa: BLE001
                 logger.exception("normalize batch preparation failed item_id=%s", item_id)
-                self._mark_item_failed(item_id, exc)
+                self.notes.mark_failed(item_id, exc)
                 results.append({"item_id": item_id, "status": "failed", "error": str(exc)})
 
         if stage1_requests:
@@ -330,29 +311,11 @@ class NormalizationService:
             item_id = str(item["item_id"])
             if item_id in updated_final_item_ids:
                 continue
-            existing = self.db.get_normalized_note(item_id)
-            file_path = item_paths(self.paths, item_id).normalized_dir / "structured_note.json"
-            if (
-                existing
-                and existing.get("status") == "succeeded"
-                and file_path.exists()
-                and is_v3_structured_note(existing.get("note_json"))
-            ):
-                results.append({"item_id": item_id, "status": "skipped", "reason": "already_normalized_v3"})
-                continue
-            recovered = self._recover_local_note_if_present(item_id, existing=existing)
-            if recovered is not None:
-                if item_id in pending:
-                    self._remove_items_from_pending_manifests([item_id])
-                results.append(
-                    {
-                        "item_id": item_id,
-                        "status": "recovered",
-                        "reason": "existing_local_v3_note",
-                        "provider": recovered["provider"],
-                        "model": recovered["model_name"],
-                    }
-                )
+            existing = self.notes.reuse(item_id, default_model=self.settings.llm_model)
+            if existing is not None:
+                if existing["status"] == "recovered" and item_id in pending:
+                    self.batch_store.remove_items([item_id])
+                results.append(existing)
                 continue
             if item_id in pending:
                 results.extend(self._pending_batch_rows(item_id, pending[item_id]))
@@ -425,7 +388,7 @@ class NormalizationService:
                     rows.extend(future.result())
                 except Exception as exc:  # noqa: BLE001
                     logger.exception("codex normalize worker failed item_id=%s", item_id)
-                    self._mark_item_failed(item_id, exc)
+                    self.notes.mark_failed(item_id, exc)
                     rows.append({"item_id": item_id, "status": "failed", "error": str(exc), "queue": "codex_subagent"})
         return rows
 
@@ -483,7 +446,7 @@ class NormalizationService:
             ]
         except Exception as exc:  # noqa: BLE001
             logger.exception("codex normalize queue failed item_id=%s", item_id)
-            self._mark_item_failed(item_id, exc)
+            self.notes.mark_failed(item_id, exc)
             return [{"item_id": item_id, "status": "failed", "error": str(exc), "queue": "codex_subagent"}]
 
     def collect_batch_updates(self) -> list[dict[str, Any]]:
@@ -566,7 +529,7 @@ class NormalizationService:
             if not is_v3_structured_note(canonical):
                 raise ValueError("normalize stage2 did not produce schema_version 3")
         except Exception as exc:  # noqa: BLE001
-            self._write_failed_raw_output(
+            self.notes.write_failed_raw_output(
                 item_id=item_id,
                 raw_payload=stage_result_to_raw_payload(
                     result=stage_result,
@@ -587,7 +550,7 @@ class NormalizationService:
                 error_text=str(exc),
             )
             raise ModelStageError(str(exc), provider=stage_result.provider, model=stage_result.model_name) from exc
-        note = self._persist_normalized_note(
+        note = self.notes.publish(
             item_id=item_id,
             canonical=canonical,
             raw_payload=stage_result_to_raw_payload(
@@ -621,25 +584,10 @@ class NormalizationService:
             with ExitStack() as locks:
                 for item_id in group:
                     locks.enter_context(self.batch_store.item_lock(item_id, blocking=True))
-                removed += self._delete_locked_notes(group)["count"]
-        return {"status": "deleted", "item_ids": item_ids, "count": removed}
-
-    def _delete_locked_notes(self, item_ids: list[str]) -> dict[str, Any]:
-        removed = 0
-        for item_id in item_ids:
-            paths = item_paths(self.paths, item_id)
-            for name in ["structured_note.json", "raw_model_output.json", "model_note.md"]:
-                target = paths.normalized_dir / name
-                if target.exists():
-                    target.unlink()
-            stage1_dir = self._stage1_dir(item_id)
-            if stage1_dir.exists():
-                shutil.rmtree(stage1_dir)
-            self.db.delete_normalize_stage_runs(item_id)
-            if self.db.get_normalized_note(item_id):
-                self.db.delete_normalized_note(item_id)
-                removed += 1
-        self._remove_items_from_pending_manifests(item_ids)
+                for item_id in group:
+                    if self.notes.delete(item_id):
+                        removed += 1
+                self.batch_store.remove_items(group)
         return {"status": "deleted", "item_ids": item_ids, "count": removed}
 
     def _submit_batch_requests(self, *, requests: list[dict[str, Any]], stage: str, model: str) -> tuple[str, Path]:
@@ -707,18 +655,8 @@ class NormalizationService:
             self.batch_store.write_manifest(manifest_file, manifest)
             item_ids = sorted({str(request["item_id"]) for request in requests})
             for item_id in item_ids:
-                self.db.upsert_normalized_note(
-                    {
-                        "note_id": stable_id("note", item_id),
-                        "item_id": item_id,
-                        "provider": "dashscope_batch_file",
-                        "model_name": model,
-                        "status": "submitted",
-                        "note_json": {"stage": stage, "batch_id": batch_id},
-                        "generated_at": submitted_at,
-                        "updated_at": submitted_at,
-                        "error_text": None,
-                    }
+                self.notes.mark_submitted(
+                    item_id, stage=stage, batch_id=batch_id, model=model, submitted_at=submitted_at
                 )
             for request in requests:
                 self._upsert_stage_run(
@@ -1046,7 +984,7 @@ class NormalizationService:
                 canonical = canonicalize_model_note(content, item=item, generated_at=generated_at, mode=mode)
                 if not is_v3_structured_note(canonical):
                     raise ValueError("normalize stage2 did not produce schema_version 3")
-                self._persist_normalized_note(
+                self.notes.publish(
                     item_id=item_id,
                     canonical=canonical,
                     raw_payload={
@@ -1077,7 +1015,7 @@ class NormalizationService:
                 results.append({"item_id": item_id, "status": "normalized", "stage": STAGE2_MERGE, "batch_id": manifest["batch_id"]})
             except Exception as exc:  # noqa: BLE001
                 logger.exception("failed to process normalize stage2 output item_id=%s", item_id)
-                self._write_failed_raw_output(
+                self.notes.write_failed_raw_output(
                     item_id=item_id,
                     raw_payload={
                         "provider": "dashscope_batch_file",
@@ -1173,25 +1111,6 @@ class NormalizationService:
                 mapping[item_id] = next(iter(stages.values()))
         return mapping
 
-    def _remove_items_from_pending_manifests(self, item_ids: list[str]) -> None:
-        self.batch_store.remove_items(item_ids)
-
-    def _mark_item_failed(self, item_id: str, error: Exception) -> None:
-        generated_at = utc_now_iso()
-        self.db.upsert_normalized_note(
-            {
-                "note_id": stable_id("note", item_id),
-                "item_id": item_id,
-                "provider": error.provider if isinstance(error, ModelStageError) else "unknown",
-                "model_name": error.model if isinstance(error, ModelStageError) else "unknown",
-                "status": "failed",
-                "note_json": {},
-                "generated_at": generated_at,
-                "updated_at": generated_at,
-                "error_text": str(error),
-            }
-        )
-
     @staticmethod
     def _failed_batch_model(manifest: dict[str, Any], payload: dict[str, Any]) -> str:
         body = (payload.get("response") or {}).get("body") or {}
@@ -1220,83 +1139,7 @@ class NormalizationService:
             metadata_json=request.get("prompt_meta") or {},
             error_text=error_text,
         )
-        self._mark_item_failed(item_id, ModelStageError(error_text, provider="dashscope_batch_file", model=model))
-
-    def _persist_normalized_note(
-        self,
-        *,
-        item_id: str,
-        canonical: dict[str, Any],
-        raw_payload: dict[str, Any],
-        provider: str,
-        model_name: str,
-        generated_at: str,
-        model_note_text: str | None = None,
-    ) -> dict[str, Any]:
-        paths = item_paths(self.paths, item_id)
-        paths.ensure()
-        write_json(paths.normalized_dir / "structured_note.json", canonical)
-        write_json(paths.normalized_dir / "raw_model_output.json", raw_payload)
-        if model_note_text is not None:
-            (paths.normalized_dir / "model_note.md").write_text(model_note_text.strip() + "\n", encoding="utf-8")
-        note = {
-            "note_id": stable_id("note", item_id),
-            "item_id": item_id,
-            "provider": provider,
-            "model_name": model_name,
-            "status": "succeeded",
-            "note_json": canonical,
-            "generated_at": generated_at,
-            "updated_at": generated_at,
-            "error_text": None,
-        }
-        self.db.upsert_normalized_note(note)
-        self.db.delete_item_index_status(item_id)
-        return note
-
-    def _write_failed_raw_output(self, *, item_id: str, raw_payload: dict[str, Any]) -> None:
-        paths = item_paths(self.paths, item_id)
-        paths.ensure()
-        write_json(paths.normalized_dir / "raw_model_output.json", raw_payload)
-
-    def _recover_local_note_if_present(self, item_id: str, *, existing: dict[str, Any] | None) -> dict[str, Any] | None:
-        paths = item_paths(self.paths, item_id)
-        structured_path = paths.normalized_dir / "structured_note.json"
-        if not structured_path.exists():
-            return None
-        try:
-            canonical = json.loads(structured_path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
-            logger.warning("normalize local recovery skipped invalid structured note item_id=%s", item_id)
-            return None
-        if not is_v3_structured_note(canonical):
-            logger.info("normalize local recovery skipped non-v3 note item_id=%s", item_id)
-            return None
-        raw_payload = self._read_raw_payload(paths.normalized_dir / "raw_model_output.json")
-        provider = str(raw_payload.get("provider") or (existing or {}).get("provider") or "local_recovery")
-        model_name = str(raw_payload.get("model") or raw_payload.get("model_name") or (existing or {}).get("model_name") or self.settings.llm_model)
-        generated_at = str(raw_payload.get("generated_at") or (existing or {}).get("generated_at") or utc_now_iso())
-        if not raw_payload:
-            raw_payload = {"provider": provider, "model": model_name, "generated_at": generated_at, "recovered_from_disk": True}
-        logger.info("normalize recovered local v3 note item_id=%s provider=%s model=%s", item_id, provider, model_name)
-        return self._persist_normalized_note(
-            item_id=item_id,
-            canonical=canonical,
-            raw_payload=raw_payload,
-            provider=provider,
-            model_name=model_name,
-            generated_at=generated_at,
-        )
-
-    def _read_raw_payload(self, raw_path: Path) -> dict[str, Any]:
-        if not raw_path.exists():
-            return {}
-        try:
-            payload = json.loads(raw_path.read_text(encoding="utf-8"))
-            return payload if isinstance(payload, dict) else {}
-        except json.JSONDecodeError:
-            logger.warning("normalize ignored invalid raw model output path=%s", raw_path)
-            return {}
+        self.notes.mark_failed(item_id, ModelStageError(error_text, provider="dashscope_batch_file", model=model))
 
     def _text_input(self, item: dict[str, Any]) -> tuple[Path, str]:
         item_id = str(item["item_id"])
@@ -1601,9 +1444,6 @@ class NormalizationService:
 
     def _split_text(self, text: str) -> list[str]:
         return split_text(text, normalize_chunk_chars=self.settings.normalize_chunk_chars)
-
-    def _stage1_dir(self, item_id: str) -> Path:
-        return stage1_dir(self.paths, item_id)
 
     def _stage1_manifest_path(self, item_id: str) -> Path:
         return stage1_manifest_path(self.paths, item_id)
