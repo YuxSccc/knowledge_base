@@ -130,7 +130,7 @@ def test_failed_web_delete_reports_file_error_and_can_retry(two_documents):
     kb, ids = two_documents
     path = item_paths(kb.paths, ids[0]).item_dir
     with TestClient(create_app(kb.root)) as client:
-        with patch("personal_kb.app.shutil.rmtree", side_effect=PermissionError("read-only disk")):
+        with patch("personal_kb.item_cleanup.shutil.rmtree", side_effect=PermissionError("read-only disk")):
             response = client.delete(f"/api/items/{ids[0]}")
         assert response.status_code == 500
         assert "read-only disk" in response.json()["detail"]
@@ -142,7 +142,7 @@ def test_failed_web_delete_reports_file_error_and_can_retry(two_documents):
 def test_cli_exits_nonzero_when_item_files_cannot_be_removed(two_documents, monkeypatch):
     kb, ids = two_documents
     monkeypatch.setattr(cli, "KnowledgeBaseApp", lambda _: kb)
-    with patch("personal_kb.app.shutil.rmtree", side_effect=PermissionError("locked file")):
+    with patch("personal_kb.item_cleanup.shutil.rmtree", side_effect=PermissionError("locked file")):
         assert cli.main(["delete-item", ids[0]]) == 1
     assert kb.db.get_item(ids[0])
 
@@ -160,7 +160,7 @@ def test_partial_directory_removal_keeps_failed_row_and_reports_only_successes(t
         else:
             remove(path, **kwargs)
 
-    with patch("personal_kb.app.shutil.rmtree", side_effect=partial_failure):
+    with patch("personal_kb.item_cleanup.shutil.rmtree", side_effect=partial_failure):
         result = kb.delete_item("SampleWriter", allow_multiple=True)
     assert result["status"] == "partial"
     assert result["errors"][0]["item_id"] == ids[0]

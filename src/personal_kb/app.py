@@ -3,7 +3,6 @@ from __future__ import annotations
 import logging
 import os
 import re
-import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable
@@ -14,9 +13,10 @@ from .bilibili import BilibiliIngestor, is_bilibili_creator_url
 from .config import AppPaths, Settings
 from .db import Database
 from .documents import LocalDocumentIngestor, LocalDocumentUserMeta, is_supported_document_path
-from .extract import ExtractionService, extraction_lock
+from .extract import ExtractionService
 from .exporter import Exporter
 from .ingest_common import ingestion_canceled, is_ready_item_status, is_skip_reingest_item_status
+from .item_cleanup import ItemCleanup
 from .local_video import LocalVideoIngestor, LocalVideoUserMeta, is_supported_local_video_path
 from .normalize import NormalizationService
 from .retrieval.indexing import IndexService
@@ -339,12 +339,7 @@ class KnowledgeBaseApp:
         return self.delete_resolved_notes(items)
 
     def delete_resolved_notes(self, items: list[dict[str, Any]]) -> dict[str, Any]:
-        item_ids = [str(item["item_id"]) for item in items]
-        with self.index_service.index_lock():
-            self.index_service.queue_local_index_cleanup(item_ids)
-            note_result = self.normalizer.delete_notes(item_ids)
-        index_cleanup = self.index_service.delete_items_best_effort(items) if item_ids else None
-        return {"notes": note_result, "index_cleanup": index_cleanup}
+        return self._item_cleanup().delete_notes(items)
 
     def delete_item(
         self, target: str | None = None, *, delete_all: bool = False, allow_multiple: bool = False
@@ -356,44 +351,10 @@ class KnowledgeBaseApp:
         return result
 
     def delete_resolved_items(self, items: list[dict[str, Any]]) -> dict[str, Any]:
-        if not items:
-            return {"status": "deleted", "item_ids": [], "count": 0}
-        deleted: list[dict[str, Any]] = []
-        removed_dirs: list[str] = []
-        errors: list[dict[str, str]] = []
-        note_count = 0
-        store = self.normalizer.batch_store
-        for item in items:
-            item_id = str(item["item_id"])
-            item_dir = item_paths(self.paths, item_id).item_dir
-            with extraction_lock(self.paths, item_id), self.index_service.index_lock():
-                with store.item_lock(item_id, blocking=True):
-                    # Retain the row for retry even if only part of the tree could be removed.
-                    try:
-                        if _remove_item_directory(item_dir):
-                            removed_dirs.append(str(item_dir))
-                        store.remove_items([item_id])
-                    except OSError as exc:
-                        errors.append({"item_id": item_id, "error": str(exc)})
-                        continue
-                    self.index_service.queue_local_index_cleanup([item_id])
-                    has_note = self.db.get_normalized_note(item_id) is not None
-                    # Foreign keys cascade to notes, stage runs and assets.
-                    if self.db.delete_items([item_id]):
-                        deleted.append(item)
-                        note_count += int(has_note)
-        item_ids = [str(item["item_id"]) for item in deleted]
-        index_cleanup = self.index_service.delete_items_best_effort(deleted) if deleted else None
-        return {
-            "status": "deleted" if not errors else "partial" if deleted else "failed",
-            "item_ids": item_ids,
-            "count": len(item_ids),
-            "errors": errors,
-            "note_cleanup": {"status": "deleted", "item_ids": item_ids, "count": note_count},
-            "removed_dirs": removed_dirs,
-            "index_cleanup": index_cleanup,
-            "sync_cleanup": None,
-        }
+        return self._item_cleanup().delete_items(items)
+
+    def _item_cleanup(self) -> ItemCleanup:
+        return ItemCleanup(self.paths, self.db, self.normalizer, self.index_service)
 
     def classify_series(self, target: str | None = None) -> list[dict[str, Any]]:
         items = self._resolve_items(target)
@@ -689,17 +650,6 @@ class KnowledgeBaseApp:
             logger.info("dispatching local video add for %s", path)
             return self.local_video.add(path)
         raise ValueError(f"unsupported local file: {path}")
-
-
-def _remove_item_directory(path: Path) -> bool:
-    # Only a missing root is safe to treat as a completed earlier attempt.
-    # Path.exists() can also return False for inaccessible directories.
-    try:
-        path.lstat()
-    except FileNotFoundError:
-        return False
-    shutil.rmtree(path)
-    return True
 
 
 def _validate_delete_scope(target: str | None, delete_all: bool, allow_multiple: bool) -> None:

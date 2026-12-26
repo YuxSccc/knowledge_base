@@ -9,19 +9,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from filelock import FileLock
-
 from .bilibili import BilibiliIngestor
 from .config import AppPaths, Settings
 from .db import Database
 from .documents import LocalDocumentIngestor
 from .ingest_common import register_file_asset
+from .item_cleanup import ItemCleanup, extraction_lock
 from .local_video import LocalVideoIngestor
 from .media_common import MediaItemPipeline
 from .normalize import NormalizationService
 from .pdf_images import PdfImageExtractionService
 from .retrieval.indexing import IndexService
-from .storage import item_paths, rel_path, sha256_file, stable_id, write_json
+from .storage import item_paths, rel_path, sha256_file, write_json
 from .tencent_meeting import TencentMeetingRecordingIngestor
 from .transcription import Transcriber
 from .utils import utc_now_iso
@@ -39,13 +38,6 @@ DOCUMENT_SOURCE_TYPES = {"pdf_document", "markdown_document", "text_document", "
 class _ExtractionStage:
     path: Path
     invalidate_note: bool = True
-
-
-def extraction_lock(paths: AppPaths, item_id: str) -> FileLock:
-    """Serialize extraction and full deletion before either takes the index lock."""
-    locks = paths.tool_cache_dir / "extract_locks"
-    locks.mkdir(parents=True, exist_ok=True)
-    return FileLock(locks / f"{stable_id('item', item_id, length=32)}.lock")
 
 
 class ExtractionService:
@@ -72,6 +64,7 @@ class ExtractionService:
         self.pdf_images = PdfImageExtractionService(root=root, paths=paths, db=db)
         self.normalizer = NormalizationService(root=root, paths=paths, settings=settings, db=db)
         self.indexer = IndexService(paths=paths, settings=settings, db=db)
+        self.item_cleanup = ItemCleanup(paths, db, self.normalizer, self.indexer)
 
     def extract_items(
         self,
@@ -90,7 +83,7 @@ class ExtractionService:
     def _extract_item(self, item: dict[str, Any], *, force: bool, visual: bool) -> dict[str, Any]:
         item_id = str(item["item_id"])
         paths = item_paths(self.paths, item_id)
-        cleanup = self._publish_extraction(item, paths.extracted_dir)
+        recovered_cleanup = self._publish_extraction(item, paths.extracted_dir)
         current = self.db.get_item(item_id)
         if current is None:
             return {
@@ -133,9 +126,7 @@ class ExtractionService:
             }
 
         published_cleanup = self._publish_extraction(item, paths.extracted_dir)
-        cleanup = published_cleanup or cleanup
-        if cleanup is None and item_id in self.indexer.pending_index_cleanup():
-            cleanup = self.indexer.delete_items_best_effort([item])
+        cleanup = published_cleanup or recovered_cleanup or self.item_cleanup.retry_pending_index_cleanup([item])
         if cleanup:
             result["index_cleanup"] = cleanup
         return result
@@ -402,8 +393,7 @@ class ExtractionService:
         invalidate_note = json.loads(pending.read_text(encoding="utf-8"))["invalidate_note"]
         if staged.exists():
             if invalidate_note:
-                with self.indexer.index_lock():
-                    self._queue_normalized_outputs(item_id)
+                self.item_cleanup.queue_before_publish(item_id)
             if extracted_dir.exists():
                 extracted_dir.rename(previous)
             try:
@@ -422,27 +412,11 @@ class ExtractionService:
             if str(asset["rel_path"]).startswith(f"{extracted_rel_path}/")
             and not (self.root / str(asset["rel_path"])).exists()
         )
-        cleanup_needed = self._delete_normalized_outputs(item) if invalidate_note else False
+        if invalidate_note:
+            self.item_cleanup.remove_local_notes([item_id], after_extraction=True)
         # Once local invalidation commits, the SQLite queue owns index retries.
         # Discard the rollback checkpoint before removing the publication marker.
         (work_dir / "before.json").unlink(missing_ok=True)
         pending.unlink()
         shutil.rmtree(work_dir)
-        return self.indexer.delete_items_best_effort([item]) if cleanup_needed else None
-
-    def _queue_normalized_outputs(self, item_id: str) -> bool:
-        cleanup_needed = bool(
-            self.db.get_normalized_note(item_id)
-            or self.db.get_item_index_status(item_id)
-            or item_id in self.indexer.pending_index_cleanup()
-        )
-        if cleanup_needed:
-            self.indexer.queue_local_index_cleanup([item_id])
-        return cleanup_needed
-
-    def _delete_normalized_outputs(self, item: dict[str, Any]) -> bool:
-        item_id = str(item["item_id"])
-        with self.indexer.index_lock():
-            cleanup_needed = self._queue_normalized_outputs(item_id)
-            self.normalizer.delete_notes([item_id])
-        return cleanup_needed
+        return self.item_cleanup.retry_pending_index_cleanup([item]) if invalidate_note else None

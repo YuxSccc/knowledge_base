@@ -124,7 +124,7 @@ class OfflineCleanupTests(unittest.TestCase):
 
     def test_failed_file_delete_does_not_discard_note_or_index_state(self) -> None:
         path = self._seed("item_locked")
-        with patch("personal_kb.app.shutil.rmtree", side_effect=PermissionError("locked")):
+        with patch("personal_kb.item_cleanup.shutil.rmtree", side_effect=PermissionError("locked")):
             result = self.app.delete_item("item_locked")
         self.assertEqual(result["status"], "failed")
         self.assertEqual(result["count"], 0)
@@ -216,6 +216,48 @@ class OfflineCleanupTests(unittest.TestCase):
             first = client.return_value.delete_items.call_count
             self.app.index("item_note")
         self.assertEqual(first, 1)
+
+    def test_note_and_item_cleanup_detach_only_the_affected_normalize_requests(self) -> None:
+        store = self.app.normalizer.batch_store
+        requests = []
+        for item_id in ("manual", "rebuilt", "removed", "untouched"):
+            self._seed(item_id)
+            requests.append({
+                "item_id": item_id,
+                "custom_id": item_id,
+                "input_hash": "abc",
+                "output_path": str(item_paths(self.app.paths, item_id).normalized_dir / "structured_note.json"),
+            })
+        manifest = store.pending_dir() / "mixed.json"
+        store.write_manifest(manifest, {"batch_id": "mixed", "items": requests})
+
+        self.app.delete_note("manual")
+        self.app.extract("rebuilt", force=True)
+        deleted = self.app.delete_item("removed")
+
+        self.assertEqual(deleted["note_cleanup"]["count"], 1)
+        self.assertEqual(store.read_manifest(manifest)["items"], [requests[-1]])
+        self.assertIsNotNone(self.app.db.get_normalized_note("untouched"))
+        self.assertIsNone(self.app.db.get_item("removed"))
+        for item_id in ("manual", "rebuilt"):
+            paths = item_paths(self.app.paths, item_id)
+            self.assertTrue((paths.raw_dir / "source.txt").exists())
+            self.assertFalse((paths.normalized_dir / "structured_note.json").exists())
+            self.assertIsNotNone(self.app.db.get_item(item_id))
+            self.assertIsNone(self.app.db.get_normalized_note(item_id))
+            self.assertIsNone(self.app.db.get_item_index_status(item_id))
+
+    def test_first_extraction_without_old_outputs_does_not_queue_index_cleanup(self) -> None:
+        self._seed("new_doc")
+        self.app.db.delete_normalized_note("new_doc")
+        paths = item_paths(self.app.paths, "new_doc")
+        (paths.normalized_dir / "structured_note.json").unlink()
+        with patch(INDEX_CLIENT) as client:
+            result = self.app.extract("new_doc")[0]
+        self.assertEqual(result["status"], "extracted")
+        self.assertNotIn("index_cleanup", result)
+        client.return_value.delete_items.assert_not_called()
+        self.assertEqual(self.app.db.get_index_generation(self.app.index_service.cleanup_target, "new_doc"), 0)
 
     def _pending_batch(self, *item_ids: str) -> None:
         items = [
@@ -356,7 +398,7 @@ if phase == "between_renames":
     with patch.object(Path, "rename", interrupt_rename):
         app.extract("item_doc", force=True)
 elif phase == "before_note_invalidation":
-    with patch.object(app.extractor, "_delete_normalized_outputs", side_effect=lambda item: os._exit(19)):
+    with patch.object(app.extractor.normalizer, "delete_notes", side_effect=lambda item_ids: os._exit(19)):
         app.extract("item_doc", force=True)
 else:
     def interrupt_ready(path, payload):
@@ -397,6 +439,8 @@ else:
         write_json(paths.extracted_dir / "source_text.json", {"old": True})
         self._interrupt_force_extract("between_renames")
         self.assertTrue((paths.normalized_dir / "structured_note.json").is_file())
+        self.assertEqual(self.app.index_service.pending_index_cleanup(), ["item_doc"])
+        self.assertIsNone(self.app.db.get_item_index_status("item_doc"))
         with (
             patch.object(self.app.extractor.documents, "inspect", side_effect=AssertionError("re-extracted completed work")),
             patch(INDEX_CLIENT) as client,
