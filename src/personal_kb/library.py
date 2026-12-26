@@ -6,7 +6,7 @@ from threading import Lock
 from typing import Any
 
 from .db import Database
-from .item_status import item_health
+from .item_status import item_health, local_index_status
 
 
 _SOURCE_TYPE_LABELS = {
@@ -186,8 +186,7 @@ def item_summary(
     topic_card_count: int | None = None,
 ) -> dict[str, Any]:
     note_json = (note or {}).get("note_json") or {}
-    if index_status and index_status.get("backend", "sqlite") != "sqlite":
-        index_status = None
+    index_status = local_index_status(index_status)
     health = item_health(item, note, index_status)
     if topic_card_count is None:
         topic_card_count = len(note_json.get("topic_cards") or [])
@@ -212,6 +211,7 @@ def item_summary(
         "health_label": health["label"],
         "health_reason": health["reason"],
         "can_resume": health["can_resume"],
+        "resume_from": health["resume_from"],
         "schema_version": note_json.get("schema_version"),
         "topic_card_count": topic_card_count,
         "source_shape": note_json.get("source_shape") or "",

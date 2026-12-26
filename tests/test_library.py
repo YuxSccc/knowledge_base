@@ -142,6 +142,9 @@ def test_unpaged_library_keeps_legacy_summary_response(populated_db: Database) -
     assert expected_items[0]["title"] == "Normalized report"
     assert expected_items[0]["topic_card_count"] == 2
     assert expected_items[0]["health_status"] == "ok"
+    assert expected_items[0]["resume_from"] is None
+    assert expected_items[1]["resume_from"] == "index"
+    assert expected_items[2]["resume_from"] == "extract"
     assert expected_items[1]["health_reason"] == "normalized note is newer than the local index"
     assert expected_items[3]["creator_inferred"] is True
 
