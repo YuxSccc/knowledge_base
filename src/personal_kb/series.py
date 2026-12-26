@@ -4,8 +4,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .config import AppPaths
 from .db import Database
-from .storage import write_json
+from .normalization.batch_store import NormalizeBatchStore
+from .storage import item_paths, write_json
 from .utils import utc_now_iso
 
 
@@ -118,7 +120,8 @@ def apply_series_metadata(note_json: dict[str, Any], series: list[SeriesDefiniti
 
 class SeriesClassifier:
     def __init__(self, *, root: Path, db: Database) -> None:
-        self.root = root
+        self.paths = AppPaths.from_root(root)
+        self.batch_store = NormalizeBatchStore(self.paths)
         self.db = db
 
     def classify_items(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -136,8 +139,9 @@ class SeriesClassifier:
             series = classify_item_series(item, note_json, self.db)
             updated_note = apply_series_metadata(note_json, series, item)
             changed = updated_note != note_json
-            if changed:
-                self._write_note(item=item, note_row=note, note_json=updated_note)
+            if changed and not self._write_note(note_row=note, note_json=updated_note):
+                results.append({"item_id": item_id, "status": "skipped", "reason": "normalized_note_changed"})
+                continue
             results.append(
                 {
                     "item_id": item_id,
@@ -149,23 +153,14 @@ class SeriesClassifier:
             )
         return results
 
-    def _write_note(self, *, item: dict[str, Any], note_row: dict[str, Any], note_json: dict[str, Any]) -> None:
-        now = utc_now_iso()
-        self.db.upsert_normalized_note(
-            {
-                "note_id": note_row["note_id"],
-                "item_id": item["item_id"],
-                "provider": note_row["provider"],
-                "model_name": note_row["model_name"],
-                "status": note_row["status"],
-                "note_json": note_json,
-                "generated_at": note_row["generated_at"],
-                "updated_at": now,
-                "error_text": note_row.get("error_text"),
-            }
-        )
-        structured_path = self.root / "data" / "items" / str(item["item_id"]) / "normalized" / "structured_note.json"
-        write_json(structured_path, note_json)
+    def _write_note(self, *, note_row: dict[str, Any], note_json: dict[str, Any]) -> bool:
+        item_id = note_row["item_id"]
+        # Keep deletion and normalization out until the file matches the accepted revision.
+        with self.batch_store.item_lock(item_id, blocking=True):
+            if not self.db.update_normalized_note_json(snapshot=note_row, note_json=note_json, updated_at=utc_now_iso()):
+                return False
+            write_json(item_paths(self.paths, item_id).normalized_dir / "structured_note.json", note_json)
+            return True
 
 
 def _item_organizations(item: dict[str, Any]) -> list[str]:

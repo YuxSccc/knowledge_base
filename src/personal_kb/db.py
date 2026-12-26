@@ -834,6 +834,20 @@ class Database:
         )
         self.conn.commit()
 
+    def update_normalized_note_json(
+        self, *, snapshot: dict[str, Any], note_json: dict[str, Any], updated_at: str
+    ) -> bool:
+        """Update only the successful revision that was read for classification."""
+        cursor = self.conn.execute(
+            """
+            UPDATE normalized_notes SET note_json = ?, updated_at = ?
+            WHERE item_id = ? AND note_id = ? AND status = 'succeeded' AND updated_at = ?
+            """,
+            (_json_text(note_json), updated_at, snapshot["item_id"], snapshot["note_id"], snapshot["updated_at"]),
+        )
+        self.conn.commit()
+        return cursor.rowcount == 1
+
     def get_normalized_note(self, item_id: str) -> dict[str, Any] | None:
         row = self.conn.execute(
             """
