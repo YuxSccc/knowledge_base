@@ -114,6 +114,7 @@ def _add_delete_scope(parser: argparse.ArgumentParser, all_help: str) -> None:
     scope = parser.add_mutually_exclusive_group(required=True)
     scope.add_argument("target", nargs="?", help="Item ID, source URL, creator, or local path")
     scope.add_argument("--all", action="store_true", help=all_help)
+    parser.add_argument("--multiple", action="store_true", help="Allow a specific target to match multiple items")
 
 
 def configure_logging() -> None:
@@ -164,8 +165,20 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "reader":
         return run_reader(args, parser)
+    delete_commands = {"delete-note": "delete_note", "delete-item": "delete_item", "index-delete": "index_delete"}
+    if args.command in delete_commands and args.multiple and args.all:
+        parser.error("--multiple requires a specific target and cannot be combined with --all")
     root = Path(__file__).resolve().parents[2]
     app = KnowledgeBaseApp(root)
+
+    if args.command in delete_commands:
+        operation = getattr(app, delete_commands[args.command])
+        try:
+            result = operation(args.target, delete_all=args.all, allow_multiple=args.multiple)
+        except ValueError as exc:
+            parser.error(str(exc))
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
 
     if args.command == "add":
         target = args.target or _read_add_target()
@@ -245,10 +258,6 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
-    if args.command == "index-delete":
-        print(json.dumps(app.index_delete(args.target, delete_all=args.all), ensure_ascii=False, indent=2))
-        return 0
-
     if args.command == "retrieve":
         print(json.dumps(app.retrieve(args.query, limit=args.limit), ensure_ascii=False, indent=2))
         return 0
@@ -268,14 +277,6 @@ def main(argv: list[str] | None = None) -> int:
             port=args.port,
             reload=args.reload,
         )
-        return 0
-
-    if args.command == "delete-note":
-        print(json.dumps(app.delete_note(args.target, delete_all=args.all), ensure_ascii=False, indent=2))
-        return 0
-
-    if args.command == "delete-item":
-        print(json.dumps(app.delete_item(args.target, delete_all=args.all), ensure_ascii=False, indent=2))
         return 0
 
     parser.error(f"unsupported command: {args.command}")

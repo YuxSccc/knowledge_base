@@ -145,11 +145,15 @@ def create_app(root: Path | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         return library.list_items(page=page, page_size=page_size, q=q, source=source, creator=creator, health=health)
 
-    @app.get("/api/items/{item_id}")
-    def get_item(item_id: str) -> dict[str, Any]:
+    def require_item(item_id: str) -> dict[str, Any]:
         item = kb.db.get_item(item_id)
         if not item:
             raise HTTPException(status_code=404, detail=f"item not found: {item_id}")
+        return item
+
+    @app.get("/api/items/{item_id}")
+    def get_item(item_id: str) -> dict[str, Any]:
+        item = require_item(item_id)
         note = kb.db.get_normalized_note(item_id)
         index_status = kb.db.get_item_index_status(item_id)
         paths = item_paths(AppPaths.from_root(resolved_root), item_id)
@@ -527,11 +531,11 @@ def create_app(root: Path | None = None) -> FastAPI:
 
     @app.delete("/api/items/{item_id}/note")
     def delete_note(item_id: str) -> dict[str, Any]:
-        return kb.delete_note(item_id)
+        return kb.delete_resolved_notes([require_item(item_id)])
 
     @app.delete("/api/items/{item_id}")
     def delete_item(item_id: str) -> dict[str, Any]:
-        return kb.delete_item(item_id)
+        return kb.delete_resolved_items([require_item(item_id)])
 
     static_dir = resolved_root / "web" / "dist"
     if static_dir.exists():

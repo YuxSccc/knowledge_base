@@ -622,7 +622,7 @@ localwebctl logs kb
 
 ## 删除
 
-`delete-item`、`delete-note` 和 `index-delete` 都需要指定目标。全库操作须显式传入 `--all`。同时传入目标和 `--all` 会报错。
+`delete-item`、`delete-note` 和 `index-delete` 默认只处理一个目标。建议使用资料 ID。作者、目录或链接匹配多条资料时，命令会停止并报告数量，确认批量操作后可在原命令加 `--multiple`。B 站链接指定 `?p=2` 时只处理第二分 P。全库操作须单独传入 `--all`，不能同时指定目标或 `--multiple`。Web 的单项删除接口仅接受已入库的资料 ID。
 
 删除 normalized note：
 

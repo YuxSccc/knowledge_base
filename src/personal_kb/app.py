@@ -7,6 +7,7 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable
+from urllib.parse import parse_qs, urlsplit
 
 from .answer import AnswerService
 from .bilibili import BilibiliIngestor, is_bilibili_creator_url
@@ -330,9 +331,13 @@ class KnowledgeBaseApp:
             raise ValueError(f"no ingested items found for target: {target}")
         return self.extractor.extract_items(items, force=force, visual=visual)
 
-    def delete_note(self, target: str | None = None, *, delete_all: bool = False) -> dict[str, Any]:
-        _validate_delete_scope(target, delete_all)
-        items = self._resolve_items(target)
+    def delete_note(
+        self, target: str | None = None, *, delete_all: bool = False, allow_multiple: bool = False
+    ) -> dict[str, Any]:
+        items = self._resolve_delete_items(target, delete_all=delete_all, allow_multiple=allow_multiple)
+        return self.delete_resolved_notes(items)
+
+    def delete_resolved_notes(self, items: list[dict[str, Any]]) -> dict[str, Any]:
         item_ids = [str(item["item_id"]) for item in items]
         with self.index_service.index_lock():
             self.index_service.queue_local_index_cleanup(item_ids)
@@ -340,15 +345,18 @@ class KnowledgeBaseApp:
         index_cleanup = self.index_service.delete_items_best_effort(items) if item_ids else None
         return {"notes": note_result, "index_cleanup": index_cleanup}
 
-    def delete_item(self, target: str | None = None, *, delete_all: bool = False) -> dict[str, Any]:
-        _validate_delete_scope(target, delete_all)
-        items = self._resolve_items(target)
+    def delete_item(
+        self, target: str | None = None, *, delete_all: bool = False, allow_multiple: bool = False
+    ) -> dict[str, Any]:
+        items = self._resolve_delete_items(target, delete_all=delete_all, allow_multiple=allow_multiple)
+        result = self.delete_resolved_items(items)
+        if target is not None and is_zsxq_group_url(target):
+            result["sync_cleanup"] = {"deleted": self.zsxq.delete_sync_state(target)}
+        return result
+
+    def delete_resolved_items(self, items: list[dict[str, Any]]) -> dict[str, Any]:
         item_ids = [str(item["item_id"]) for item in items]
-        sync_cleanup: dict[str, Any] | None = None
         if not item_ids:
-            if target is not None and is_zsxq_group_url(target):
-                deleted = self.zsxq.delete_sync_state(target)
-                return {"status": "deleted", "item_ids": [], "count": 0, "sync_cleanup": {"deleted": deleted}}
             return {"status": "deleted", "item_ids": [], "count": 0}
         with self.index_service.index_lock():
             self.index_service.queue_local_index_cleanup(item_ids)
@@ -361,8 +369,6 @@ class KnowledgeBaseApp:
                     removed_dirs.append(str(item_dir))
             deleted_count = self.db.delete_items(item_ids)
         index_cleanup = self.index_service.delete_items_best_effort(items)
-        if target is not None and is_zsxq_group_url(target):
-            sync_cleanup = {"deleted": self.zsxq.delete_sync_state(target)}
         return {
             "status": "deleted",
             "item_ids": item_ids,
@@ -370,7 +376,7 @@ class KnowledgeBaseApp:
             "note_cleanup": note_result,
             "removed_dirs": removed_dirs,
             "index_cleanup": index_cleanup,
-            "sync_cleanup": sync_cleanup,
+            "sync_cleanup": None,
         }
 
     def classify_series(self, target: str | None = None) -> list[dict[str, Any]]:
@@ -428,11 +434,13 @@ class KnowledgeBaseApp:
                 }
             )
 
-    def index_delete(self, target: str | None = None, *, delete_all: bool = False) -> dict[str, Any]:
-        _validate_delete_scope(target, delete_all)
+    def index_delete(
+        self, target: str | None = None, *, delete_all: bool = False, allow_multiple: bool = False
+    ) -> dict[str, Any]:
         if delete_all:
+            _validate_delete_scope(target, delete_all, allow_multiple)
             return self.index_service.delete_items(delete_all=True)
-        items = self._resolve_items(target)
+        items = self._resolve_delete_items(target, delete_all=False, allow_multiple=allow_multiple)
         # Older releases could delete the local row before recording index cleanup.
         if not items and target is not None and target.startswith("item_"):
             known_targets = self.db.index_targets_for_item(target)
@@ -472,6 +480,39 @@ class KnowledgeBaseApp:
             self.tencent_meeting.media.ensure_rendered_transcript_files(item, transcript_json_path)
         elif item.get("source_type") == "local_video":
             self.local_video.media.ensure_rendered_transcript_files(item, transcript_json_path)
+
+    def _resolve_delete_items(
+        self, target: str | None, *, delete_all: bool, allow_multiple: bool
+    ) -> list[dict[str, Any]]:
+        _validate_delete_scope(target, delete_all, allow_multiple)
+        if target is None:
+            return self.db.list_items()
+        # A local path or creator can have the same name as an item ID.
+        item = self.db.get_item(target)
+        if item or target.startswith("item_"):
+            return [item] if item else []
+        if self._is_bilibili_video_url(target):
+            parts = parse_qs(urlsplit(target).query, keep_blank_values=True).get("p")
+            if parts is not None and (len(parts) != 1 or not re.fullmatch(r"[1-9][0-9]*", parts[0])):
+                raise ValueError("expected one positive Bilibili part number in ?p=")
+            items = self._resolve_bilibili_parts(target, part=int(parts[0]) if parts else None)
+        else:
+            items = self._resolve_items(target)
+        unique = {row["item_id"]: row for row in items}
+        if len(unique) > 1 and not allow_multiple:
+            raise ValueError(f"target matched {len(unique)} items. Specify an item ID or confirm with --multiple")
+        return list(unique.values())
+
+    def _resolve_bilibili_parts(self, target: str, *, part: int | None = None) -> list[dict[str, Any]]:
+        inspection = self.bilibili.inspect(target)
+        items = []
+        for page, _, _ in self.bilibili._select_kept_pages(inspection):
+            if part is not None and page.page != part:
+                continue
+            record = self.db.get_item_by_key(self.bilibili._canonical_item_key(inspection, page))
+            if record and (item := self.db.get_item(record["item_id"])):
+                items.append(item)
+        return items
 
     def _resolve_items(self, target: str | None) -> list[dict[str, Any]]:
         if target is None:
@@ -537,16 +578,7 @@ class KnowledgeBaseApp:
             return self.db.list_zsxq_items_by_group_id(extract_zsxq_group_id(target))
 
         if self._is_bilibili_video_url(target):
-            inspection = self.bilibili.inspect(target)
-            items: list[dict[str, Any]] = []
-            for page, _, _ in self.bilibili._select_kept_pages(inspection):
-                record = self.db.get_item_by_key(self.bilibili._canonical_item_key(inspection, page))
-                if not record:
-                    continue
-                item = self.db.get_item(record["item_id"])
-                if item:
-                    items.append(item)
-            return items
+            return self._resolve_bilibili_parts(target)
 
         if is_youtube_video_url(target):
             inspection = self.youtube.inspect(target)
@@ -665,8 +697,8 @@ class KnowledgeBaseApp:
         raise ValueError(f"unsupported local file: {path}")
 
 
-def _validate_delete_scope(target: str | None, delete_all: bool) -> None:
-    if target is None and delete_all:
+def _validate_delete_scope(target: str | None, delete_all: bool, allow_multiple: bool) -> None:
+    if target is None and delete_all and not allow_multiple:
         return
     if target is not None and target.strip() and not delete_all:
         return
