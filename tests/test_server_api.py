@@ -117,6 +117,37 @@ def test_add_file_upload_creates_add_job_target(tmp_path: Path) -> None:
     assert metadata["published_at_raw"].startswith("web_upload:")
 
 
+def test_batch_upload_preserves_distinct_contents_with_colliding_filenames(tmp_path: Path) -> None:
+    client = TestClient(create_app(tmp_path))
+    files = [("conflict+1.txt", "alpha"), ("conflict=1.txt", "beta"), ("conflict=1.txt", "gamma")]
+    response = client.post(
+        "/api/add-files",
+        files=[("files", (name, body.encode(), "text/plain")) for name, body in files],
+        data={
+            "metadata_json": '{"author_name":"Analyst","organization_name":"Desk","title_mode":"filename"}',
+            "normalize": "false",
+            "classify_series": "false",
+            "index": "false",
+        },
+    )
+    assert response.status_code == 200
+    for _ in range(150):
+        job = client.get("/api/add-jobs/" + response.json()["job_id"]).json()
+        if job["finished_at"]:
+            break
+        time.sleep(0.02)
+    assert job["status"] == "succeeded", job["errors"]
+    assert len(set(job["targets"])) == len(files)
+    items = {item["source_url"]: item for item in client.get("/api/items").json()["items"]}
+    for target, (_, body) in zip(job["targets"], files, strict=True):
+        assert Path(target).name == "conflict_1.txt"
+        assert Path(target).read_text(encoding="utf-8") == body
+        assert job["metadata_by_target"][target]["organization_name"] == "Desk"
+        assert items[target]["creator"] == "Analyst"
+        result = client.get("/api/kb/search", params={"scope": "source", "q": body}).json()
+        assert [hit["item_id"] for hit in result["hits"]] == [items[target]["item_id"]]
+
+
 def test_add_file_upload_accepts_supported_local_video(tmp_path: Path) -> None:
     client = TestClient(create_app(tmp_path))
 

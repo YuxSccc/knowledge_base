@@ -246,7 +246,8 @@ def create_app(root: Path | None = None) -> FastAPI:
         try:
             for index_no, upload in enumerate(files):
                 filename = _safe_upload_filename(upload.filename or f"upload_{index_no + 1}")
-                destination = upload_dir / filename
+                destination = upload_dir / str(index_no + 1) / filename
+                destination.parent.mkdir()
                 with destination.open("wb") as handle:
                     while chunk := await upload.read(1024 * 1024):
                         handle.write(chunk)
