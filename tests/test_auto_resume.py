@@ -187,3 +187,36 @@ def test_pending_retry_cannot_silently_replace_a_different_resume_request(doc, m
     assert manager.resume_item(item, retry_job_id=job["job_id"])["job_id"] == pending["job_id"]
     with pytest.raises(ValueError, match="already"):
         manager.resume_item(item)
+
+
+def test_resume_finishes_pending_extraction_before_selecting_the_next_stage(doc, manager):
+    kb, item = doc
+    note(kb, item)
+    paths = item_paths(kb.paths, item)
+    # Extract saved a complete revision but has not made it current yet.
+    with kb.extractor._stage_extraction(item, paths.extracted_dir, force=True) as stage:
+        (stage.path / "source_text.txt").write_text("Updated report", encoding="utf-8")
+
+    job = manager.resume_item(item)
+    assert names(job) == ["normalize", "classify_series", "index"]
+    assert (paths.extracted_dir / "source_text.txt").read_text(encoding="utf-8") == "Updated report"
+    assert kb.db.get_normalized_note(item) is None
+    assert not (paths.item_dir / ".extract-publish").exists()
+    kb.extract.assert_not_called()
+
+
+@pytest.mark.parametrize(("source", "hint"), [
+    ("local_video", "original video"),
+    ("tencent_meeting_recording", "fresh Tencent Meeting"),
+    ("text_document", "original document"),
+])
+def test_missing_original_tells_the_user_what_to_supply(doc, manager, source, hint):
+    kb, original = doc
+    item = "item_missing"
+    kb.db.upsert_item(dict(kb.db.get_item(original), item_id=item, canonical_key="missing",
+                           source_type=source, status="failed"))
+    kb.extract = KnowledgeBaseApp.extract.__get__(kb)
+    job = manager.resume_item(item)
+    assert job["status"] == "completed_with_errors"
+    assert hint in job["progress"]["items"][0]["error"]
+    kb.normalize.assert_not_called()

@@ -80,11 +80,25 @@ class ExtractionService:
         with extraction_lock(self.paths, item_id):
             return self._extract_item(item, force=force, visual=visual)
 
+    def item_for_resume(self, item_id: str) -> dict[str, Any] | None:
+        """Finish any prior local publication before deciding which stage to run."""
+        with extraction_lock(self.paths, item_id):
+            item, _ = self._recover_locked(item_id)
+            return item
+
+    def _recover_locked(self, item_id: str) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        item = self.db.get_item(item_id)
+        directory = item_paths(self.paths, item_id).extracted_dir
+        if item is None or not directory.with_name(".extract-publish").exists():
+            return item, None
+        cleanup = self._publish_extraction(item, directory)
+        # An unfinished preparation can restore an older item status.
+        return self.db.get_item(item_id), cleanup
+
     def _extract_item(self, item: dict[str, Any], *, force: bool, visual: bool) -> dict[str, Any]:
         item_id = str(item["item_id"])
         paths = item_paths(self.paths, item_id)
-        recovered_cleanup = self._publish_extraction(item, paths.extracted_dir)
-        current = self.db.get_item(item_id)
+        current, recovered_cleanup = self._recover_locked(item_id)
         if current is None:
             return {
                 "item_id": item_id,
@@ -147,7 +161,11 @@ class ExtractionService:
         media_path = raw_audio_path or raw_video_path
         if media_path is None:
             required_assets = "raw_audio/raw_video" if source_type == "bilibili_video" else "raw_video"
-            raise FileNotFoundError(f"missing {required_assets} asset for {item_id}")
+            hint = {
+                "local_video": " Restore the original video or upload it again in Add.",
+                "tencent_meeting_recording": " Supply a fresh Tencent Meeting cURL request in Add.",
+            }.get(source_type, "")
+            raise FileNotFoundError(f"missing {required_assets} asset for {item_id}.{hint}")
 
         media = self.media_pipeline_for_item(item)
         media_kind = "audio" if raw_audio_path else "video"
@@ -209,7 +227,7 @@ class ExtractionService:
         source_type = str(item.get("source_type") or "")
         raw_path = self._asset_path(item_id, "raw_document")
         if raw_path is None:
-            raise FileNotFoundError(f"missing raw_document asset for {item_id}")
+            raise FileNotFoundError(f"missing raw_document asset for {item_id}. Restore the original document.")
         extracted_dir = item_paths(self.paths, item_id).extracted_dir
         raw_hash = sha256_file(raw_path)
         cached = not force and self._document_is_current(item_id, extracted_dir, raw_path, raw_hash)

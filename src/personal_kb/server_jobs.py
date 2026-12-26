@@ -211,7 +211,7 @@ class AddJobManager:
             try:
                 if resume:
                     target_result["item_id"] = target
-                    item = self.kb.db.get_item(target)
+                    item = self.kb.extractor.item_for_resume(target) if job.get("auto_resume") else self.kb.db.get_item(target)
                     if not item:
                         raise ValueError(f"item not found: {target}")
                     if job.get("auto_resume"):
