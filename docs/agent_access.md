@@ -7,14 +7,35 @@
 按照[安装指南](installation.md)安装后，`kb-reader` 与 `kb` 位于同一 Python 环境。`kb reader search` 与 `kb-reader search` 等价。更新旧环境时重新运行 `python -m pip install -e .`。若其他项目不会激活该环境，可以单独安装只依赖 Python 3.10+ 标准库的客户端。下面的命令在仓库根目录执行，假定本机还没有同名命令和 skill。
 
 ```bash
-mkdir -p "$HOME/.local/bin" "$HOME/.codex/skills"
+mkdir -p "$HOME/.local/bin" "$HOME/.agents/skills"
 install -m 755 src/personal_kb/reader.py "$HOME/.local/bin/kb-reader"
-cp -R skills/knowledge-base "$HOME/.codex/skills/"
+cp -R skills/knowledge-base "$HOME/.agents/skills/"
 ```
 
 确保 `~/.local/bin` 在 PATH 中。复制安装的文件需要在升级时同步更新。也可以只复制 skill，沿用 Python 环境中的命令。新开对话后可以说「用 $knowledge-base 查我收藏的材料里谁提过波动率偏度，附上原文」。
 
 默认服务为 `http://127.0.0.1:8000`，可用 `KB_WEB_PORT` 调整端口，或设 `KB_READER_URL=http://kb.localhost:8787` 使用已有本机网关。后者优先，填写站点根地址。客户端只连接本机，禁用代理和 HTTP 跳转。它只请求两个读取接口，不能限制其他程序直接访问 KB 的其他 API。请将 KB 服务保留在本机。
+
+## Windows 和 WSL 共用一份 skill
+
+在两边都运行 Codex 时，保留 WSL 中的客户端。把上面复制 skill 的步骤改为下列操作，仅首次接通目录时需要建软链接。先确认两个环境的 `.agents/skills` 和 `.codex/skills` 中没有同名的独立安装，避免出现两个入口。
+
+```bash
+# 从 WSL 仓库根目录执行，按实际 Windows 用户目录修改
+shared="/mnt/c/Users/<用户名>/.agents/skills/shared"
+mkdir -p "$shared" "$HOME/.agents/skills"
+ln -sT "$shared" "$HOME/.agents/skills/shared"
+cp -R skills/knowledge-base "$shared/"
+```
+
+以后把两边都能使用的 skill 放在任一侧的 `.agents/skills/shared/<名称>/`。两个目录指向同一份文件，更新一次即可。平台专用 skill 留在原处。不要共享整个 `.codex` 目录。Windows 原生 PowerShell 通过以下命令调用默认 WSL 发行版里的同一个客户端。
+
+```powershell
+$reader = (wsl.exe --shell-type login which kb-reader).Trim()
+wsl.exe --exec $reader search "波动率 偏度" --scope note
+```
+
+只有查询指令和说明文件放在共享目录，资料仍在原来的 KB 数据目录。其他 skill 如果依赖可执行文件或固定路径，也需要分别说明两种运行环境的调用方法。
 
 ## 搜索、阅读与导出
 
