@@ -149,7 +149,7 @@ class ExtractionService:
             required_assets = "raw_audio/raw_video" if source_type == "bilibili_video" else "raw_video"
             raise FileNotFoundError(f"missing {required_assets} asset for {item_id}")
 
-        media = self._media_pipeline_for_item(item)
+        media = self.media_pipeline_for_item(item)
         media_kind = "audio" if raw_audio_path else "video"
         is_bilibili = source_type == "bilibili_video"
         log_label = f"bilibili {media_kind}" if is_bilibili else source_type
@@ -291,7 +291,13 @@ class ExtractionService:
             "pdf_images": pdf_images_result,
         }
 
-    def _media_pipeline_for_item(self, item: dict[str, Any]) -> MediaItemPipeline:
+    def saved_transcript_path(self, item: dict[str, Any]) -> Path | None:
+        if item.get("source_type") not in MEDIA_SOURCE_TYPES:
+            return None
+        path = item_paths(self.paths, str(item["item_id"])).extracted_dir / "transcript.json"
+        return path if path.is_file() else None
+
+    def media_pipeline_for_item(self, item: dict[str, Any]) -> MediaItemPipeline:
         source_type = str(item.get("source_type") or "")
         if source_type == "xiaohongshu_live_replay":
             return self.xiaohongshu.media

@@ -17,7 +17,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from . import __version__
 from .app import KnowledgeBaseApp
@@ -59,7 +59,11 @@ class AddJobRequest(BaseModel):
     index: bool = True
 
 
-class ResumeItemRequest(BaseModel):
+class AutomaticResumeRequest(BaseModel, extra="forbid"):
+    retry_job_id: str | None = Field(default=None, min_length=1)
+
+
+class ResumeItemRequest(BaseModel, extra="forbid"):
     extract: bool = True
     normalize: bool = True
     classify_series: bool = True
@@ -179,9 +183,17 @@ def create_app(root: Path | None = None) -> FastAPI:
         }
 
     @app.post("/api/items/{item_id}/resume")
-    def resume_item(item_id: str, request: ResumeItemRequest) -> dict[str, Any]:
-        if not kb.db.get_item(item_id):
-            raise HTTPException(status_code=404, detail=f"item not found: {item_id}")
+    def resume_item(
+        item_id: str, request: AutomaticResumeRequest | ResumeItemRequest | None = None
+    ) -> dict[str, Any]:
+        if not isinstance(request, ResumeItemRequest):
+            try:
+                return add_jobs.resume_item(item_id, retry_job_id=request.retry_job_id if request else None)
+            except LookupError as exc:
+                raise HTTPException(404, str(exc)) from exc
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from exc
+        require_item(item_id)
         return add_jobs.create_resume(
             item_ids=[item_id],
             extract=request.extract,

@@ -18,11 +18,11 @@ from .exporter import Exporter
 from .ingest_common import ingestion_canceled, is_ready_item_status, is_skip_reingest_item_status
 from .item_cleanup import ItemCleanup
 from .local_video import LocalVideoIngestor, LocalVideoUserMeta, is_supported_local_video_path
+from .normalization import normalize_input_path
 from .normalize import NormalizationService
 from .retrieval.indexing import IndexService
 from .retrieval.search import RetrievalService
 from .series import SeriesClassifier
-from .storage import item_paths
 from .tencent_meeting import MeetingUserMeta, TencentMeetingRecordingIngestor, is_tencent_meeting_curl_recipe
 from .xiaohongshu import XiaohongshuReplayIngestor, is_xiaohongshu_replay_url
 from .youtube import YouTubeIngestor, is_youtube_video_url
@@ -420,19 +420,19 @@ class KnowledgeBaseApp:
             export_format=export_format,
         )
 
+    def has_normalize_input(self, item: dict[str, Any]) -> bool:
+        """Check only the selected item for text or a recoverable local result."""
+        item_id = str(item["item_id"])
+        try:
+            normalize_input_path(self.paths, item_id)
+        except FileNotFoundError:
+            return self.extractor.saved_transcript_path(item) is not None or self.normalizer.notes.has_recoverable_file(item_id)
+        return True
+
     def _ensure_export_assets(self, item: dict[str, Any]) -> None:
-        paths = item_paths(self.paths, str(item["item_id"]))
-        transcript_json_path = paths.extracted_dir / "transcript.json"
-        if not transcript_json_path.exists():
-            return
-        if item.get("source_type") == "bilibili_video":
-            self.bilibili.media.ensure_rendered_transcript_files(item, transcript_json_path)
-        elif item.get("source_type") == "xiaohongshu_live_replay":
-            self.xiaohongshu.media.ensure_rendered_transcript_files(item, transcript_json_path)
-        elif item.get("source_type") == "tencent_meeting_recording":
-            self.tencent_meeting.media.ensure_rendered_transcript_files(item, transcript_json_path)
-        elif item.get("source_type") == "local_video":
-            self.local_video.media.ensure_rendered_transcript_files(item, transcript_json_path)
+        transcript = self.extractor.saved_transcript_path(item)
+        if transcript is not None:
+            self.extractor.media_pipeline_for_item(item).ensure_rendered_transcript_files(item, transcript)
 
     def _resolve_delete_items(
         self, target: str | None, *, delete_all: bool, allow_multiple: bool

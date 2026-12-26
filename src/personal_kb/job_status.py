@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from .item_status import Stage
+from .item_status import ItemHealth, Stage
 
 STAGES: tuple[Stage, ...] = ("extract", "normalize", "classify_series", "index")
 _FAILURES = {"failed", "rejected", "blocked", "unavailable", "skipped_unavailable", "submitted", "pending_batch"}
@@ -14,6 +14,25 @@ _MISSING = {"item_not_ready", "missing_supported_normalized_note", "missing_norm
 
 def enabled_stages(options: dict[str, bool]) -> list[Stage]:
     return [stage for stage in STAGES if options.get(stage, True)]
+
+
+def resume_start(health: ItemHealth, failed_stage: str | None) -> Stage | None:
+    """The current revision takes priority over an older job's failure.
+
+    Extract can fail after writing text, and Series has no independent status row.
+    Only these steps convey information missing from the item summary.
+    """
+    start = health["resume_from"]
+    if failed_stage == "extract" and start == "normalize":
+        return "extract"
+    if failed_stage == "classify_series" and start in ("index", None):
+        return "classify_series"
+    return start
+
+
+def resume_options(start: Stage, allowed: dict[str, bool]) -> dict[str, bool]:
+    remaining = STAGES[STAGES.index(start):]
+    return {name: name in remaining and allowed.get(name, True) for name in STAGES}
 
 
 def _add_outcome(row: dict[str, Any]) -> Literal["remaining", "failed", "skipped"]:
@@ -95,6 +114,15 @@ def job_progress(job: dict[str, Any]) -> dict[str, Any]:
             }
         if step["status"] == "running" and job["status"] == "running":
             active = {"stage": stage, "label": items[item_id]["label"] if item_id else None}
+
+    # A queued resume can finish before it needs a processing step.
+    for result in job.get("results", []):
+        key = result.get("item_id")
+        if key and key not in items and result["status"] in {"skipped", "failed"}:
+            items[key] = {
+                "key": key, "label": key, "stage": "resume", "status": result["status"],
+                "error": result.get("error"), "resume_id": None,
+            }
 
     counts = dict.fromkeys(("completed", "failed", "skipped", "remaining"), 0)
     for item in items.values():

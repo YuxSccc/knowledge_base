@@ -24,6 +24,10 @@ class NormalizedNoteStore:
         self.paths = paths
         self.db = db
 
+    def has_recoverable_file(self, item_id: str) -> bool:
+        path = item_paths(self.paths, item_id).normalized_dir / "structured_note.json"
+        return is_v3_structured_note(_read_local_json(path))
+
     def reuse(self, item_id: str, *, default_model: str) -> dict[str, Any] | None:
         """Return the result for an existing V3 note, or None if a model run is needed."""
         existing = self.db.get_normalized_note(item_id) or {}

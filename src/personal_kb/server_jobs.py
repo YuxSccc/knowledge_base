@@ -8,7 +8,8 @@ from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
 from .ingest_common import ingest_cancellation
-from .job_status import added_item_ids, enabled_stages, job_progress, step_outcome
+from .item_status import Stage, item_health
+from .job_status import added_item_ids, enabled_stages, job_progress, resume_options, resume_start, step_outcome
 from .local_video import is_supported_local_video_path
 from .tencent_meeting import is_tencent_meeting_curl_recipe
 
@@ -54,33 +55,10 @@ class AddJobManager:
         classify_series: bool,
         index: bool,
     ) -> dict[str, Any]:
-        now = _now_iso()
-        job = {
-            "job_id": _new_job_id(),
-            "status": "queued",
-            "targets": targets,
-            "metadata_by_target": metadata_by_target or {},
-            "normalize_mode": normalize_mode,
-            "options": {
-                "normalize": normalize,
-                "classify_series": classify_series,
-                "index": index,
-            },
-            "current_target_index": 0,
-            "current_target": "",
-            "steps": [],
-            "results": [],
-            "errors": [],
-            "logs": [],
-            "created_at": now,
-            "updated_at": now,
-            "finished_at": None,
-        }
-        with self._lock:
-            self._jobs[job["job_id"]] = job
-        thread = threading.Thread(target=self._run, args=(job["job_id"],), daemon=True)
-        thread.start()
-        return self.get(job["job_id"]) or job
+        return self._enqueue(
+            targets, {"normalize": normalize, "classify_series": classify_series, "index": index},
+            metadata_by_target=metadata_by_target or {}, normalize_mode=normalize_mode,
+        )
 
     def create_resume(
         self,
@@ -91,19 +69,51 @@ class AddJobManager:
         classify_series: bool,
         index: bool,
     ) -> dict[str, Any]:
+        """Explicit stage switches for existing API clients."""
+        options = {"extract": extract, "normalize": normalize, "classify_series": classify_series, "index": index}
+        return self._enqueue(item_ids, options, mode="resume_item")
+
+    def resume_item(self, item_id: str, *, retry_job_id: str | None = None) -> dict[str, Any]:
+        """Plan a Library resume or retry one failed item with its original job's switches."""
+        allowed: dict[str, bool] = {}
+        failed_stage = None
+        if retry_job_id is not None:
+            source = self.get(retry_job_id)
+            if source is None:
+                raise LookupError("Original job not found. Resume from Library instead.")
+            failure = next((row for row in source["progress"]["items"] if row["resume_id"] == item_id), None)
+            if not failure:
+                raise ValueError("No matching failed item to retry in this job")
+            failed_stage = failure["stage"]
+            allowed = source.get("allowed_stages", source["options"])
+
+        item = self.kb.db.get_item(item_id)
+        if not item:
+            raise LookupError(f"item not found: {item_id}")
+        start = self._resume_start(item, failed_stage)
+        if start is None:
+            raise ValueError("Item is already complete. Refresh Library.")
+        options = resume_options(start, allowed)
+        if not any(options.values()):
+            raise ValueError("All remaining stages are disabled for this job")
+        return self._enqueue(
+            [item_id], options, mode="resume_item", auto_resume=True, resume_from=start,
+            allowed_stages=allowed, retry_job_id=retry_job_id, failed_stage=failed_stage,
+        )
+
+    def _resume_start(self, item: dict[str, Any], failed_stage: str | None) -> Stage | None:
+        item_id = item["item_id"]
+        note = self.kb.db.get_normalized_note(item_id)
+        index = self.kb.db.get_item_index_status(item_id)
+        return resume_start(item_health(item, note, index), failed_stage)
+
+    def _enqueue(self, targets: list[str], options: dict[str, bool], **fields: Any) -> dict[str, Any]:
         now = _now_iso()
         job = {
             "job_id": _new_job_id(),
-            "mode": "resume_item",
             "status": "queued",
-            "targets": item_ids,
-            "metadata_by_target": {},
-            "options": {
-                "extract": extract,
-                "normalize": normalize,
-                "classify_series": classify_series,
-                "index": index,
-            },
+            "targets": targets,
+            "options": options,
             "current_target_index": 0,
             "current_target": "",
             "steps": [],
@@ -113,8 +123,19 @@ class AddJobManager:
             "created_at": now,
             "updated_at": now,
             "finished_at": None,
+            **fields,
         }
         with self._lock:
+            if job.get("auto_resume"):
+                for active in self._jobs.values():
+                    if (
+                        active.get("auto_resume") and active["targets"] == targets
+                        and active["status"] in {"queued", "pending", "running"}
+                        and not active.get("cancel_requested")
+                    ):
+                        if active["retry_job_id"] != job["retry_job_id"]:
+                            raise ValueError("Another resume is already in progress for this item")
+                        return _snapshot(active)
             self._jobs[job["job_id"]] = job
         thread = threading.Thread(target=self._run, args=(job["job_id"],), daemon=True)
         thread.start()
@@ -190,7 +211,17 @@ class AddJobManager:
             try:
                 if resume:
                     target_result["item_id"] = target
-                    item_ids = self._prepare_resume(job_id, target_result, target, extract=options["extract"])
+                    item = self.kb.db.get_item(target)
+                    if not item:
+                        raise ValueError(f"item not found: {target}")
+                    if job.get("auto_resume"):
+                        options = self._recheck_resume(job, item)
+                    if not any(options.values()):
+                        reason = "no_enabled_stages" if options else "already_complete"
+                        target_result.update(status="skipped", reason=reason)
+                        self._append_result(job_id, target_result)
+                        continue
+                    item_ids = self._prepare_resume(job_id, target_result, item, extract=options["extract"])
                 else:
                     metadata = job["metadata_by_target"].get(target) or {}
                     with ingest_cancellation(lambda: self._is_canceled(job_id)):
@@ -224,12 +255,20 @@ class AddJobManager:
         status = "completed_with_errors" if had_error else "succeeded"
         self._mark(job_id, status=status, message="finished", finished=True)
 
+    def _recheck_resume(self, job: dict[str, Any], item: dict[str, Any]) -> dict[str, bool]:
+        """Re-evaluate after waiting in the queue. Only this selected item may incur disk I/O."""
+        start = self._resume_start(item, job["failed_stage"])
+        allowed = job["allowed_stages"]
+        if start == "normalize" and allowed.get("extract", True) and not self.kb.has_normalize_input(item):
+            start = "extract"
+        options = resume_options(start, allowed) if start else {}
+        self._update(job["job_id"], resume_from=start, options=options)
+        return options
+
     def _prepare_resume(
-        self, job_id: str, target_result: dict[str, Any], item_id: str, *, extract: bool
+        self, job_id: str, target_result: dict[str, Any], item: dict[str, Any], *, extract: bool
     ) -> list[str]:
-        item = self.kb.db.get_item(item_id)
-        if not item:
-            raise ValueError(f"item not found: {item_id}")
+        item_id = item["item_id"]
         if not extract:
             return [item_id]
         source = {
