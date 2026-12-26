@@ -12,7 +12,9 @@ goal; correctness, explicit state, and maintainability are.
 5. `index` writes topic cards, FTS5 terms and vectors to `data/search.sqlite`.
 6. `retrieve` and `ask` use BM25, exact cosine similarity, RRF and reranking.
 
-There is no formal transcript/source-text fallback search path.
+Library status, job progress, resume rules and note ownership are described in
+[Task lifecycle](task_lifecycle.md). Search can also read transcripts and
+source text directly. Ask uses the indexed cards.
 
 ## Design Rules
 
@@ -30,11 +32,9 @@ There is no formal transcript/source-text fallback search path.
 
 ## Known Hotspots
 
-- `normalize.py` is still too large and mixes orchestration, batch file I/O,
-  sync execution, stage state, and persistence. Prompt rendering and text chunk
-  utilities have been moved into `personal_kb.normalization`, but the batch
-  scheduler/state machine still needs a dedicated module before adding more
-  normalize stages.
+- `normalize.py` coordinates synchronous and batch processing. Final note
+  persistence belongs to `normalization/notes.py`. Keep new batch scheduling
+  logic separate from note storage and Web job progress.
 - `visual_extraction.py` mixes local frame/OCR work, batch request construction,
   sync visual calls, and markdown rendering. Split local extraction from LLM
   visual interpretation.
@@ -73,7 +73,6 @@ There is no formal transcript/source-text fallback search path.
    - `normalization/orchestrator.py`
    - `normalization/batch.py`
    - `normalization/state.py`
-   - `normalization/persistence.py`
 2. Split `visual_extraction.py` into:
    - `visual_local.py`
    - `visual_batch.py`
