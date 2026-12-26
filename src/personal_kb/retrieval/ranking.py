@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from ..query_schema import CanonicalQuery
+from ..query_schema import CanonicalQuery, SortClause
 from .utils import _join_search_text, _string_list
 
 
@@ -106,6 +106,18 @@ def rerank_text(hit: dict[str, Any]) -> str:
     )
 
 
+def ranking_sort_key(clauses: list[SortClause], score: float, timestamp: int) -> tuple[float, ...]:
+    """Use the same field priority and date handling for cards and grouped items."""
+    key = []
+    for clause in clauses:
+        if clause.field == "published_at" and not timestamp:
+            key.append(float("inf"))
+        else:
+            value = score if clause.field == "relevance" else timestamp
+            key.append(value if clause.order == "asc" else -value)
+    return tuple(key)
+
+
 def group_by_item(
     hits: list[dict[str, Any]],
     *,
@@ -138,24 +150,14 @@ def group_by_item(
         if len(group["cards"]) < card_cap:
             group["cards"].append(hit)
     ordered = list(grouped.values())
-    chronological_mode = _prefers_chronological_item_order(canonical=canonical)
-    if chronological_mode:
-        ordered.sort(
-            key=lambda row: (int(row.get("published_at_ts") or 0), float(row.get("score") or 0)),
-            reverse=True,
-        )
-    else:
-        ordered.sort(
-            key=lambda row: (float(row.get("score") or 0), int(row.get("published_at_ts") or 0)),
-            reverse=True,
-        )
+    sort = list(canonical.sort)
+    if not sort and canonical.mode in {"discover_recent", "series_slice_summary"}:
+        sort.append(SortClause("published_at", "desc"))
+    for field in ("relevance", "published_at"):
+        if not any(clause.field == field for clause in sort):
+            sort.append(SortClause(field, "desc"))
+    ordered.sort(key=lambda row: ranking_sort_key(sort, row["score"], int(row["published_at_ts"])))
     return ordered[:limit]
-
-
-def _prefers_chronological_item_order(*, canonical: CanonicalQuery) -> bool:
-    if canonical.sort and canonical.sort[0].field == "published_at":
-        return True
-    return canonical.mode in {"discover_recent", "series_slice_summary"}
 
 
 def assess_answerability(

@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 
 from ..query_schema import QUERY_TIME_ZONE, CanonicalQuery, SortClause, TimeRange
+from .ranking import ranking_sort_key
 from .tokenizer import tokenize
 from .utils import DEFAULT_DECAY_SCALE, RECENT_DECAY_SCALE, RECENT_HARD_FILTER_DAYS, _string_list
 
@@ -165,14 +166,7 @@ def _lexical_hits(
 
     def sort_key(row: tuple[int, float, int]) -> tuple[float, ...]:
         card_id, score, timestamp = row
-        key = []
-        for clause in sort:
-            if clause.field == "published_at" and not timestamp:
-                key.append(float("inf"))
-            else:
-                value = score if clause.field == "relevance" else timestamp
-                key.append(value if clause.order == "asc" else -value)
-        return (*key, card_id)
+        return (*ranking_sort_key(sort, score, timestamp), card_id)
 
     ranked = heapq.nsmallest(limit, candidates(), key=sort_key)
     return [(card_id, score) for card_id, score, _ in ranked]

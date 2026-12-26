@@ -5,14 +5,74 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
+from test_retrieval import _seed
 
 from personal_kb import query_parser_llm
-from personal_kb.query_schema import TimeRange
+from personal_kb.app import KnowledgeBaseApp
+from personal_kb.query_schema import CanonicalQuery, SortClause, TimeRange
 from personal_kb.retrieval.query_builder import time_bounds
+from personal_kb.retrieval.ranking import group_by_item
 from personal_kb.retrieval.utils import _to_ts
 
 # Monday at 00:01 in Shanghai, still Sunday in UTC.
 NOW = datetime(2026, 12, 13, 16, 1, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize(("order", "expected"), [("asc", "item_a"), ("desc", "item_b")])
+def test_ask_applies_publication_order_before_limiting_to_one_item(tmp_path, order, expected):
+    app = KnowledgeBaseApp(tmp_path)
+    try:
+        _seed(app.db, app.paths)
+        newer = _seed(app.db, app.paths, item_id="item_b")
+        app.db.upsert_item({**newer, "source_published_at": "2026-04-03T10:00:00+08:00"})
+        vector = [0.1] * app.settings.embedding_dimension
+        with patch.object(app.index_service.embedding_client, "embed_texts", return_value=[vector, vector]):
+            app.index()
+
+        answer = app.answer_service
+        with (
+            patch("personal_kb.retrieval.search.RemoteOneShotQuerySchemaParser") as parser,
+            patch.object(answer.retrieval.embedding_client, "embed_query", return_value=vector),
+            patch.object(answer.retrieval.rerank_client, "rerank", side_effect=RuntimeError("offline")),
+            patch.object(answer, "_call_llm", return_value={}),
+        ):
+            parser.return_value.parse.return_value.validated_schema = {
+                "mode": "item_summary",
+                "primary_topics": ["石油"],
+                "sort": [{"field": "published_at", "order": order}],
+                "limit_items": 1,
+            }
+            result = app.ask("石油")
+        assert result["retrieval"]["bm25_hits"][0]["item_id"] == expected
+        assert [citation["item_id"] for citation in result["citations"]] == [expected, expected]
+    finally:
+        app.db.close()
+
+
+@pytest.mark.parametrize(("order", "first"), [("asc", "earlier"), ("desc", "later")])
+def test_grouped_publication_sort_places_unknown_dates_last(order, first):
+    canonical = CanonicalQuery(mode="item_summary", sort=[SortClause("published_at", order)])
+    hits = [
+        {"item_id": "unknown", "published_at_ts": 0, "score": 1},
+        {"item_id": "later", "published_at_ts": 300, "score": 0.2},
+        {"item_id": "earlier", "published_at_ts": -100, "score": 0.1},
+    ]
+    grouped = group_by_item(hits, canonical=canonical, limit=3)
+    assert grouped[0]["item_id"] == first
+    assert grouped[-1]["item_id"] == "unknown"
+
+
+def test_grouped_sort_respects_explicit_field_priority_and_tie_break_direction():
+    canonical = CanonicalQuery(
+        mode="series_slice_summary", sort=[SortClause("relevance", "desc"), SortClause("published_at", "asc")]
+    )
+    hits = [
+        {"item_id": "later", "published_at_ts": 300, "score": 0.8},
+        {"item_id": "earlier", "published_at_ts": 100, "score": 0.8},
+        {"item_id": "best", "published_at_ts": 200, "score": 0.9},
+    ]
+    grouped = group_by_item(hits, canonical=canonical, limit=3)
+    assert [group["item_id"] for group in grouped] == ["best", "earlier", "later"]
 
 
 def test_same_day_range_includes_the_full_shanghai_day() -> None:
