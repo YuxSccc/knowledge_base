@@ -178,7 +178,7 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError as exc:
             parser.error(str(exc))
         print(json.dumps(result, ensure_ascii=False, indent=2))
-        return 0
+        return 1 if result.get("errors") else 0
 
     if args.command == "add":
         target = args.target or _read_add_target()

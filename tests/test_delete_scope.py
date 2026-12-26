@@ -1,4 +1,5 @@
-from unittest.mock import Mock
+import shutil
+from unittest.mock import Mock, patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -7,6 +8,7 @@ from personal_kb import cli
 from personal_kb.app import KnowledgeBaseApp
 from personal_kb.bilibili import PageInfo, VideoInspection
 from personal_kb.server import create_app
+from personal_kb.storage import item_paths
 
 
 COMMANDS = [("delete-item", "delete_item"), ("delete-note", "delete_note"), ("index-delete", "index_delete")]
@@ -122,3 +124,57 @@ def test_invalid_part_never_becomes_a_batch_delete(bili_parts):
             kb.delete_item(f"{url}?{query}", allow_multiple=True)
     assert kb.delete_item(f"{url}?p=3", allow_multiple=True)["count"] == 0
     assert {item["item_id"] for item in kb.db.list_items()} == set(ids)
+
+
+def test_failed_web_delete_reports_file_error_and_can_retry(two_documents):
+    kb, ids = two_documents
+    path = item_paths(kb.paths, ids[0]).item_dir
+    with TestClient(create_app(kb.root)) as client:
+        with patch("personal_kb.app.shutil.rmtree", side_effect=PermissionError("read-only disk")):
+            response = client.delete(f"/api/items/{ids[0]}")
+        assert response.status_code == 500
+        assert "read-only disk" in response.json()["detail"]
+        assert path.exists() and kb.db.get_item(ids[0])
+        assert client.delete(f"/api/items/{ids[0]}").json()["removed_dirs"] == [str(path)]
+        assert not path.exists() and not kb.db.get_item(ids[0])
+
+
+def test_cli_exits_nonzero_when_item_files_cannot_be_removed(two_documents, monkeypatch):
+    kb, ids = two_documents
+    monkeypatch.setattr(cli, "KnowledgeBaseApp", lambda _: kb)
+    with patch("personal_kb.app.shutil.rmtree", side_effect=PermissionError("locked file")):
+        assert cli.main(["delete-item", ids[0]]) == 1
+    assert kb.db.get_item(ids[0])
+
+
+def test_partial_directory_removal_keeps_failed_row_and_reports_only_successes(two_documents):
+    kb, ids = two_documents
+    failed, succeeded = [item_paths(kb.paths, item_id) for item_id in ids]
+    remove = shutil.rmtree
+
+    def partial_failure(path, **kwargs):
+        if path == failed.item_dir:
+            remove(failed.extracted_dir)
+            if not kwargs.get("ignore_errors"):
+                raise PermissionError("locked original")
+        else:
+            remove(path, **kwargs)
+
+    with patch("personal_kb.app.shutil.rmtree", side_effect=partial_failure):
+        result = kb.delete_item("SampleWriter", allow_multiple=True)
+    assert result["status"] == "partial"
+    assert result["errors"][0]["item_id"] == ids[0]
+    assert result["item_ids"] == [ids[1]]
+    assert result["removed_dirs"] == [str(succeeded.item_dir)]
+    assert result["count"] == 1
+    assert kb.db.get_item(ids[0]) and not kb.db.get_item(ids[1])
+    assert failed.raw_dir.exists() and not failed.extracted_dir.exists()
+    assert kb.delete_item(ids[0])["count"] == 1
+
+
+def test_missing_item_directory_allows_metadata_cleanup(two_documents):
+    kb, ids = two_documents
+    shutil.rmtree(item_paths(kb.paths, ids[0]).item_dir)
+    result = kb.delete_item(ids[0])
+    assert result["count"] == 1
+    assert result["removed_dirs"] == []

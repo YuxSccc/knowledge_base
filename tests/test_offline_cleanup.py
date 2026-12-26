@@ -87,6 +87,21 @@ class OfflineCleanupTests(unittest.TestCase):
         )
         return raw_path
 
+    def test_failed_file_delete_does_not_discard_note_or_index_state(self) -> None:
+        path = self._seed("item_locked")
+        with patch("personal_kb.app.shutil.rmtree", side_effect=PermissionError("locked")):
+            result = self.app.delete_item("item_locked")
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["count"], 0)
+        self.assertTrue(path.exists())
+        self.assertIsNotNone(self.app.db.get_normalized_note("item_locked"))
+        self.assertEqual(self.app.db.get_item_index_status("item_locked")["status"], "succeeded")
+        self.assertFalse(self.app.index_service.pending_index_cleanup())
+        result = self.app.delete_item("item_locked")
+        self.assertEqual(result["note_cleanup"]["count"], 1)
+        self.assertIsNone(self.app.db.get_normalized_note("item_locked"))
+        self.assertFalse(path.exists())
+
     def test_deleted_item_is_excluded_from_retrieval_and_cleanup_survives_restart(self) -> None:
         self._seed("item_removed")
         self._seed("item_current")

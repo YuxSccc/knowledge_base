@@ -535,7 +535,11 @@ def create_app(root: Path | None = None) -> FastAPI:
 
     @app.delete("/api/items/{item_id}")
     def delete_item(item_id: str) -> dict[str, Any]:
-        return kb.delete_resolved_items([require_item(item_id)])
+        result = kb.delete_resolved_items([require_item(item_id)])
+        if result["errors"]:
+            reason = result["errors"][0]["error"]
+            raise HTTPException(500, f"删除 {item_id} 未完成，已保留资料记录。请检查文件权限后重试。{reason}")
+        return result
 
     static_dir = resolved_root / "web" / "dist"
     if static_dir.exists():

@@ -350,30 +350,45 @@ class KnowledgeBaseApp:
     ) -> dict[str, Any]:
         items = self._resolve_delete_items(target, delete_all=delete_all, allow_multiple=allow_multiple)
         result = self.delete_resolved_items(items)
-        if target is not None and is_zsxq_group_url(target):
+        if result["status"] == "deleted" and target is not None and is_zsxq_group_url(target):
             result["sync_cleanup"] = {"deleted": self.zsxq.delete_sync_state(target)}
         return result
 
     def delete_resolved_items(self, items: list[dict[str, Any]]) -> dict[str, Any]:
-        item_ids = [str(item["item_id"]) for item in items]
-        if not item_ids:
+        if not items:
             return {"status": "deleted", "item_ids": [], "count": 0}
+        deleted: list[dict[str, Any]] = []
+        removed_dirs: list[str] = []
+        errors: list[dict[str, str]] = []
+        note_count = 0
+        store = self.normalizer.batch_store
         with self.index_service.index_lock():
-            self.index_service.queue_local_index_cleanup(item_ids)
-            note_result = self.normalizer.delete_notes(item_ids)
-            removed_dirs: list[str] = []
-            for item_id in item_ids:
+            for item in items:
+                item_id = str(item["item_id"])
                 item_dir = item_paths(self.paths, item_id).item_dir
-                if item_dir.exists():
-                    shutil.rmtree(item_dir, ignore_errors=True)
-                    removed_dirs.append(str(item_dir))
-            deleted_count = self.db.delete_items(item_ids)
-        index_cleanup = self.index_service.delete_items_best_effort(items)
+                with store.item_lock(item_id, blocking=True):
+                    # Retain the row for retry even if only part of the tree could be removed.
+                    try:
+                        if _remove_item_directory(item_dir):
+                            removed_dirs.append(str(item_dir))
+                        store.remove_items([item_id])
+                    except OSError as exc:
+                        errors.append({"item_id": item_id, "error": str(exc)})
+                        continue
+                    self.index_service.queue_local_index_cleanup([item_id])
+                    has_note = self.db.get_normalized_note(item_id) is not None
+                    # Foreign keys cascade to notes, stage runs and assets.
+                    if self.db.delete_items([item_id]):
+                        deleted.append(item)
+                        note_count += int(has_note)
+        item_ids = [str(item["item_id"]) for item in deleted]
+        index_cleanup = self.index_service.delete_items_best_effort(deleted) if deleted else None
         return {
-            "status": "deleted",
+            "status": "deleted" if not errors else "partial" if deleted else "failed",
             "item_ids": item_ids,
-            "count": deleted_count,
-            "note_cleanup": note_result,
+            "count": len(item_ids),
+            "errors": errors,
+            "note_cleanup": {"status": "deleted", "item_ids": item_ids, "count": note_count},
             "removed_dirs": removed_dirs,
             "index_cleanup": index_cleanup,
             "sync_cleanup": None,
@@ -695,6 +710,17 @@ class KnowledgeBaseApp:
             logger.info("dispatching local video add for %s", path)
             return self.local_video.add(path)
         raise ValueError(f"unsupported local file: {path}")
+
+
+def _remove_item_directory(path: Path) -> bool:
+    # Only a missing root is safe to treat as a completed earlier attempt.
+    # Path.exists() can also return False for inaccessible directories.
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    shutil.rmtree(path)
+    return True
 
 
 def _validate_delete_scope(target: str | None, delete_all: bool, allow_multiple: bool) -> None:
