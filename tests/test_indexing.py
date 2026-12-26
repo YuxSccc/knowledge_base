@@ -9,10 +9,61 @@ from unittest.mock import patch
 
 from test_retrieval import _now, _seed, _settings
 
+from personal_kb.app import KnowledgeBaseApp
 from personal_kb.config import AppPaths
 from personal_kb.db import Database
 from personal_kb.retrieval.embedding_identity import EMBEDDING_SPACE_FIELD, EmbeddingSpace
 from personal_kb.retrieval.indexing import IndexService
+from personal_kb.retrieval.local_index import LocalIndex
+
+
+class InterruptedIndexTests(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.app = KnowledgeBaseApp(Path(directory.name))
+        self.addCleanup(self.app.db.close)
+        self.index = LocalIndex(paths=self.app.paths, settings=self.app.settings)
+        current = _seed(self.app.db, self.app.paths)
+        self.documents = self.app.index_service.builder.build(current)
+        vectors = [[0.1] * self.app.settings.embedding_dimension for _ in self.documents]
+        with patch.object(self.app.index_service.embedding_client, "embed_texts", return_value=vectors):
+            self.app.index("item_a")
+        self.original_status = self.app.db.get_item_index_status("item_a")
+        for item_id, day in [("item_b", "03"), ("item_c", "02")]:
+            item = _seed(self.app.db, self.app.paths, item_id=item_id)
+            self.app.db.upsert_item({**item, "source_published_at": f"2026-04-{day}T00:00:00+08:00"})
+
+    def _interrupt_first_embedding(self, *, recreate: bool) -> None:
+        with (
+            patch.object(self.app.index_service.embedding_client, "embed_texts", side_effect=RuntimeError("provider failed")) as embed,
+            self.assertLogs("personal_kb.retrieval.indexing", level="ERROR") as logs,
+            self.assertRaisesRegex(RuntimeError, "provider failed"),
+        ):
+            self.app.index(recreate=recreate)
+        embed.assert_called_once()
+        self.assertIn("item_id=item_b position=1/3", logs.output[-1])
+        failed = self.app.db.get_item_index_status("item_b")
+        self.assertEqual(failed["status"], "failed")
+        self.assertEqual(failed["error_text"], "provider failed")
+
+    def test_incremental_failure_preserves_unattempted_items(self) -> None:
+        self._interrupt_first_embedding(recreate=False)
+        self.assertTrue(self.index.item_is_current(self.documents))
+        self.assertEqual(self.app.db.get_item_index_status("item_a"), self.original_status)
+        self.assertIsNone(self.app.db.get_item_index_status("item_c"))
+
+    def test_recreation_failure_leaves_unattempted_items_unindexed(self) -> None:
+        self._interrupt_first_embedding(recreate=True)
+        self.assertFalse(self.index.item_is_current(self.documents))
+        self.assertIsNone(self.app.db.get_item_index_status("item_a"))
+        self.assertIsNone(self.app.db.get_item_index_status("item_c"))
+
+    def test_single_item_setup_failure_preserves_healthy_index(self) -> None:
+        with patch.object(LocalIndex, "ensure_index", side_effect=RuntimeError("unavailable")):
+            with self.assertRaisesRegex(RuntimeError, "unavailable"):
+                self.app.index("item_a")
+        self.assertEqual(self.app.db.get_item_index_status("item_a"), self.original_status)
 
 
 class IndexingTests(unittest.TestCase):

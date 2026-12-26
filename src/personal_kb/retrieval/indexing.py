@@ -70,7 +70,7 @@ class IndexService:
         client = LocalIndex(paths=self.paths, settings=self.settings)
         cleaned_item_ids = self._prepare_index(client, recreate=recreate)
         results: list[dict[str, Any]] = []
-        for item in items:
+        for position, item in enumerate(items, start=1):
             item_id = str(item["item_id"])
             note = self.db.get_normalized_note(item_id)
             try:
@@ -110,9 +110,21 @@ class IndexService:
                     )
                 )
             except Exception as exc:
+                logger.error(
+                    "Indexing stopped at item_id=%s position=%d/%d recreate=%s", item_id, position, len(items), recreate
+                )
                 self._record_index_status(item_id=item_id, status="failed", note=note, error_text=str(exc))
                 raise
         return results
+
+    def record_missing_index_failure(self, item_id: str, *, error_text: str) -> None:
+        """Keep a single-item setup error visible without overwriting an existing result."""
+        with self.index_lock():
+            if self.db.get_item_index_status(item_id) is not None:
+                return
+            note = self.db.get_normalized_note(item_id)
+            if note and note.get("status") == "succeeded":
+                self._record_index_status(item_id=item_id, status="failed", note=note, error_text=error_text)
 
     def index_items_batch(
         self,
