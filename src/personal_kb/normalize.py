@@ -37,7 +37,7 @@ from .normalization.artifacts import (
     write_stage1_manifest,
 )
 from .normalization.batch_store import InvalidBatchManifest, NormalizeBatchStore
-from .normalization.backends import StageRunner, build_stage_runner, stage_result_to_raw_payload
+from .normalization.backends import ModelStageError, StageRunner, build_stage_runner, model_stage, stage_result_to_raw_payload
 from .normalization.insights import insights_prompt
 from .storage import item_paths, sha256_file, stable_id, write_json
 from .utils import utc_now_iso
@@ -174,7 +174,7 @@ class NormalizationService:
                     )
                 except Exception as exc:  # noqa: BLE001
                     logger.exception("normalize failed item_id=%s", item_id)
-                    self._mark_item_failed(item_id, str(exc), provider=self._normalize_provider_name())
+                    self._mark_item_failed(item_id, exc)
                     results.append({"item_id": item_id, "status": "failed", "error": str(exc)})
                 continue
 
@@ -237,7 +237,7 @@ class NormalizationService:
                     )
             except Exception as exc:  # noqa: BLE001
                 logger.exception("normalize batch preparation failed item_id=%s", item_id)
-                self._mark_item_failed(item_id, str(exc), provider="dashscope_batch_file")
+                self._mark_item_failed(item_id, exc)
                 results.append({"item_id": item_id, "status": "failed", "error": str(exc)})
 
         if stage1_requests:
@@ -425,7 +425,7 @@ class NormalizationService:
                     rows.extend(future.result())
                 except Exception as exc:  # noqa: BLE001
                     logger.exception("codex normalize worker failed item_id=%s", item_id)
-                    self._mark_item_failed(item_id, str(exc), provider="codex_subagent")
+                    self._mark_item_failed(item_id, exc)
                     rows.append({"item_id": item_id, "status": "failed", "error": str(exc), "queue": "codex_subagent"})
         return rows
 
@@ -483,7 +483,7 @@ class NormalizationService:
             ]
         except Exception as exc:  # noqa: BLE001
             logger.exception("codex normalize queue failed item_id=%s", item_id)
-            self._mark_item_failed(item_id, str(exc), provider="codex_subagent")
+            self._mark_item_failed(item_id, exc)
             return [{"item_id": item_id, "status": "failed", "error": str(exc), "queue": "codex_subagent"}]
 
     def collect_batch_updates(self) -> list[dict[str, Any]]:
@@ -510,12 +510,13 @@ class NormalizationService:
                 prompt_meta["prompt_chars"],
                 prompt_meta["prompt_sha256"],
             )
-            stage_result = self.stage_runner.run_stage1(
-                item_id=item_id,
-                prompt_text=request["prompt_text"],
-                prompt_meta=prompt_meta,
-                output_path=request["output_path"],
-            )
+            with model_stage(self.stage_runner.provider, self.stage_runner.model_name):
+                stage_result = self.stage_runner.run_stage1(
+                    item_id=item_id,
+                    prompt_text=request["prompt_text"],
+                    prompt_meta=prompt_meta,
+                    output_path=request["output_path"],
+                )
             self._record_stage1_chunk(
                 request,
                 content=stage_result.content,
@@ -549,12 +550,13 @@ class NormalizationService:
             prompt_meta["prompt_sha256"],
         )
         output_path = item_paths(self.paths, item_id).normalized_dir / "model_note.md"
-        stage_result = self.stage_runner.run_stage2(
-            item_id=item_id,
-            prompt_text=prompt_text,
-            prompt_meta=prompt_meta,
-            output_path=output_path,
-        )
+        with model_stage(self.stage_runner.provider, self.stage_runner.model_name):
+            stage_result = self.stage_runner.run_stage2(
+                item_id=item_id,
+                prompt_text=prompt_text,
+                prompt_meta=prompt_meta,
+                output_path=output_path,
+            )
         generated_at = utc_now_iso()
         try:
             content = stage_result.content
@@ -584,7 +586,7 @@ class NormalizationService:
                 metadata_json=stage_result.metadata_json,
                 error_text=str(exc),
             )
-            raise
+            raise ModelStageError(str(exc), provider=stage_result.provider, model=stage_result.model_name) from exc
         note = self._persist_normalized_note(
             item_id=item_id,
             canonical=canonical,
@@ -1079,7 +1081,7 @@ class NormalizationService:
                     item_id=item_id,
                     raw_payload={
                         "provider": "dashscope_batch_file",
-                        "model": str(manifest.get("model") or self.settings.llm_model),
+                        "model": self._failed_batch_model(manifest, payload),
                         "generated_at": utc_now_iso(),
                         "stage": STAGE2_MERGE,
                         "batch_id": manifest["batch_id"],
@@ -1174,21 +1176,26 @@ class NormalizationService:
     def _remove_items_from_pending_manifests(self, item_ids: list[str]) -> None:
         self.batch_store.remove_items(item_ids)
 
-    def _mark_item_failed(self, item_id: str, error_text: str, *, provider: str) -> None:
+    def _mark_item_failed(self, item_id: str, error: Exception) -> None:
         generated_at = utc_now_iso()
         self.db.upsert_normalized_note(
             {
                 "note_id": stable_id("note", item_id),
                 "item_id": item_id,
-                "provider": provider,
-                "model_name": self.settings.llm_model,
+                "provider": error.provider if isinstance(error, ModelStageError) else "unknown",
+                "model_name": error.model if isinstance(error, ModelStageError) else "unknown",
                 "status": "failed",
                 "note_json": {},
                 "generated_at": generated_at,
                 "updated_at": generated_at,
-                "error_text": error_text,
+                "error_text": str(error),
             }
         )
+
+    @staticmethod
+    def _failed_batch_model(manifest: dict[str, Any], payload: dict[str, Any]) -> str:
+        body = (payload.get("response") or {}).get("body") or {}
+        return str(manifest.get("model") or body.get("model") or "unknown")
 
     def _mark_stage_failed(
         self,
@@ -1200,11 +1207,12 @@ class NormalizationService:
         manifest: dict[str, Any],
         payload: dict[str, Any],
     ) -> None:
+        model = self._failed_batch_model(manifest, payload)
         self._upsert_stage_run(
             item_id=item_id,
             stage=stage,
             status="failed",
-            model=str(manifest.get("model") or self.settings.llm_model),
+            model=model,
             batch_id=str(manifest.get("batch_id") or ""),
             input_hash=str(request.get("input_hash") or ""),
             output_path=Path(str(request["output_path"])) if request.get("output_path") else None,
@@ -1212,7 +1220,7 @@ class NormalizationService:
             metadata_json=request.get("prompt_meta") or {},
             error_text=error_text,
         )
-        self._mark_item_failed(item_id, error_text, provider="dashscope_batch_file")
+        self._mark_item_failed(item_id, ModelStageError(error_text, provider="dashscope_batch_file", model=model))
 
     def _persist_normalized_note(
         self,
@@ -1514,7 +1522,7 @@ class NormalizationService:
                 item_id=item_id,
                 stage="visual",
                 status="failed",
-                model=f"{self.settings.visual_frame_selection_model},{self.settings.visual_vision_model}",
+                model=exc.model if isinstance(exc, ModelStageError) else "unknown",
                 input_hash=str(item.get("updated_at") or item_id),
                 output_path=visual_path,
                 usage_json={},

@@ -169,6 +169,9 @@ INSIGHTS_MARKDOWN = """# Normalized Note
 
 
 class FakeStageRunner:
+    provider = "codex_subagent"
+    model_name = "codex_subagent:gpt-5.5"
+
     def __init__(self, *, stage2_content: str = MODEL_MARKDOWN) -> None:
         self.stage2_content = stage2_content
         self.stage1_calls = 0
@@ -697,6 +700,7 @@ class NormalizeBatchTests(unittest.TestCase):
         self.assertTrue(failure_path.exists())
         failure = json.loads(failure_path.read_text(encoding="utf-8"))
         self.assertEqual(failure["exit_code"], 1)
+        self.assertEqual(failure["model"], "codex_subagent:gpt-5.5")
         self.assertEqual(failure["stderr_tail"], "Transport channel closed")
 
     def test_stage2_prompt_excludes_ads_and_personal_chatter_cards(self) -> None:
@@ -725,6 +729,81 @@ class NormalizeBatchTests(unittest.TestCase):
         self.assertEqual(structured["canonical_terms"], ["黄金", "原油", "铜"])
         self.assertEqual(structured["topic_cards"][0]["topic"], "降息周期资产轮动")
         self.assertTrue((paths.normalized_dir / "model_note.md").exists())
+
+    def test_codex_failure_identifies_the_model_for_sync_and_queue(self) -> None:
+        service = NormalizationService(
+            root=self.root, paths=self.paths, db=self.db,
+            settings=replace(self.settings, normalize_backend="codex_subagent", codex_model="gpt-6.2-sol"),
+        )
+        for use_batch in (False, True):
+            with self.subTest(use_batch=use_batch):
+                item_id = f"codex_failure_{use_batch}"
+                item = self._long_research(item_id) if use_batch else self._create_item(item_id)
+                stage = "run_stage1" if use_batch else "run_stage2"
+                with patch.object(service.stage_runner, stage, side_effect=RuntimeError("provider offline")):
+                    result = service.normalize_items([item], use_batch=use_batch)
+                self.assertEqual(result[0]["error"], "provider offline")
+                note = self.db.get_normalized_note(item_id)
+                self.assertEqual(note["provider"], "codex_subagent")
+                self.assertEqual(note["model_name"], "codex_subagent:gpt-6.2-sol")
+
+    def test_api_failure_identifies_request_model_but_missing_input_has_no_model(self) -> None:
+        item = self._create_item("api_failure")
+        with patch.object(self.service, "_chat_completion", side_effect=RuntimeError("API failed")) as chat:
+            self.service.normalize_items([item])
+        note = self.db.get_normalized_note("api_failure")
+        self.assertEqual(note["provider"], "openai_compatible_chat")
+        self.assertEqual(note["model_name"], chat.call_args.kwargs["model"])
+        self.service._normalize_input_path("api_failure").unlink()
+        self.service.normalize_items([item])
+        note = self.db.get_normalized_note("api_failure")
+        self.assertEqual((note["provider"], note["model_name"]), ("unknown", "unknown"))
+
+    def test_invalid_output_keeps_the_model_reported_by_the_stage(self) -> None:
+        self.service.stage_runner = FakeStageRunner(stage2_content="invalid")
+        self.service.normalize_items([self._create_item("invalid_output")])
+        note = self.db.get_normalized_note("invalid_output")
+        self.assertEqual(note["status"], "failed")
+        self.assertEqual((note["provider"], note["model_name"]), ("codex_subagent", "codex_subagent:gpt-5.5"))
+
+    def test_failed_batch_uses_submitted_model_or_unknown(self) -> None:
+        for model in ("previous-vision-model", None):
+            with self.subTest(model=model):
+                item_id = f"batch_failure_{model}"
+                self._create_item(item_id)
+                manifest = {"stage": VISUAL_SELECT_STAGE, "model": model, "items": [{"item_id": item_id}]}
+                self.service._process_failed_manifest_items(manifest, "failure")
+                note = self.db.get_normalized_note(item_id)
+                self.assertEqual(note["provider"], "dashscope_batch_file")
+                self.assertEqual(note["model_name"], model or "unknown")
+                self.assertEqual(self.db.list_normalize_stage_runs(item_id)[0]["model"], model or "unknown")
+
+    def test_invalid_batch_output_without_manifest_model_does_not_use_current_settings(self) -> None:
+        self._create_item("invalid_batch")
+        request = {"custom_id": "one", "item_id": "invalid_batch"}
+        manifest = {"batch_id": "old", "items": [request]}
+        response = {"model": "original-model", "choices": [{"message": {"content": "invalid"}}]}
+        payload = {"custom_id": "one", "response": {"body": response}}
+        self.service._process_completed_stage2_batch(manifest, [payload], [])
+        raw = item_paths(self.paths, "invalid_batch").normalized_dir / "raw_model_output.json"
+        self.assertEqual(json.loads(raw.read_text())["model"], "original-model")
+        self.assertEqual(self.db.get_normalized_note("invalid_batch")["model_name"], "original-model")
+
+    def test_visual_failure_reports_selection_model_even_with_codex_text_backend(self) -> None:
+        service = NormalizationService(
+            root=self.root, paths=self.paths, db=self.db,
+            settings=replace(self.settings, normalize_backend="codex_subagent", visual_frame_selection_model="select"),
+        )
+        item = self._create_item("visual_failure", source_type="bilibili_video")
+        with (
+            patch.object(service.visual, "_raw_video_path", return_value=self.root / "prompt"),
+            patch.object(service.visual, "_load_current_ocr_rows", return_value={"ready": True, "rows": [{}]}),
+            patch.object(service.visual, "_select_frames", side_effect=RuntimeError("vision failed")),
+        ):
+            result = service.normalize_items([item])
+        self.assertEqual(result[0]["error"], "vision failed")
+        note = self.db.get_normalized_note("visual_failure")
+        self.assertEqual((note["provider"], note["model_name"]), ("openai_compatible_chat", "select"))
 
     def test_codex_backend_sync_marks_provider_and_stales_index_status(self) -> None:
         item = self._create_item("item_codex_sync")

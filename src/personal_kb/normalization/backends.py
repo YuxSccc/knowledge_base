@@ -4,6 +4,8 @@ import json
 import re
 import shutil
 import subprocess
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Protocol
@@ -23,7 +25,26 @@ class StageExecutionResult:
     model_name: str
 
 
+class ModelStageError(RuntimeError):
+    def __init__(self, message: str, *, provider: str, model: str) -> None:
+        super().__init__(message)
+        self.provider = provider
+        self.model = model
+
+
+@contextmanager
+def model_stage(provider: str, model: str) -> Iterator[None]:
+    """Keep the failing stage's identity through shared sync and worker error handling."""
+    try:
+        yield
+    except Exception as exc:
+        raise ModelStageError(str(exc), provider=provider, model=model) from exc
+
+
 class StageRunner(Protocol):
+    provider: str
+    model_name: str
+
     def run_stage1(
         self,
         *,
@@ -56,6 +77,7 @@ class OpenAICompatibleStageRunner:
         message_content: Callable[[dict[str, Any]], str],
     ) -> None:
         self.settings = settings
+        self.model_name = settings.llm_model
         self._chat_completion = chat_completion
         self._message_content = message_content
 
@@ -80,11 +102,11 @@ class OpenAICompatibleStageRunner:
         return self._run(prompt_text=prompt_text, prompt_meta=prompt_meta, stage="stage2_merge")
 
     def _run(self, *, prompt_text: str, prompt_meta: dict[str, Any], stage: str) -> StageExecutionResult:
-        response_payload = self._chat_completion(prompt_text, self.settings.llm_model)
+        response_payload = self._chat_completion(prompt_text, self.model_name)
         content = self._message_content(response_payload)
         raw_payload = {
             "provider": self.provider,
-            "model": self.settings.llm_model,
+            "model": self.model_name,
             "stage": stage,
             "response_payload": response_payload,
         }
@@ -94,7 +116,7 @@ class OpenAICompatibleStageRunner:
             usage_json=response_payload.get("usage") or {},
             metadata_json=prompt_meta,
             provider=self.provider,
-            model_name=self.settings.llm_model,
+            model_name=self.model_name,
         )
 
 
@@ -105,6 +127,7 @@ class CodexSubagentStageRunner:
         self.root = root
         self.paths = paths
         self.settings = settings
+        self.model_name = f"{self.provider}:{settings.codex_model}"
 
     def run_stage1(
         self,
@@ -189,6 +212,7 @@ class CodexSubagentStageRunner:
             except Exception:
                 failure_payload = {
                     "provider": self.provider,
+                    "model": self.model_name,
                     "stage": stage,
                     "item_id": item_id,
                     "exit_code": completed.returncode,
@@ -222,7 +246,7 @@ class CodexSubagentStageRunner:
             metadata_json["accepted_nonzero_exit"] = completed.returncode
         raw_payload = {
             "provider": self.provider,
-            "model": f"{self.provider}:{self.settings.codex_model}",
+            "model": self.model_name,
             "stage": stage,
             "raw_output_path": str(raw_output_path),
             "metadata": metadata_json,
@@ -236,7 +260,7 @@ class CodexSubagentStageRunner:
             usage_json=parsed_usage,
             metadata_json=metadata_json,
             provider=self.provider,
-            model_name=f"{self.provider}:{self.settings.codex_model}",
+            model_name=self.model_name,
         )
 
 

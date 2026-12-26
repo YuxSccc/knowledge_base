@@ -18,6 +18,7 @@ import httpx
 from .config import AppPaths, Settings
 from .db import Database
 from .llm_payloads import build_chat_completion_payload
+from .normalization.backends import model_stage
 from .storage import item_paths, rel_path, sha256_file, write_json
 from .utils import format_hms, utc_now_iso
 
@@ -76,13 +77,15 @@ class VideoVisualExtractionService:
         if not rows:
             self._write_empty_visual_notes(visual_dir, status="no_candidate_frames")
             return {"status": "no_candidate_frames", "vision_notes_path": str(notes_path), "cached": False}
-        selection, selection_usage = self._select_frames(item=item, rows=rows)
+        with model_stage("openai_compatible_chat", self.settings.visual_frame_selection_model):
+            selection, selection_usage = self._select_frames(item=item, rows=rows)
         selection["selected"] = self._resolve_selected_frames(item_id=item_id, selected=selection.get("selected") or [])
         write_json(visual_dir / "frame_selection.json", selection)
         if not selection["selected"]:
             self._write_empty_visual_notes(visual_dir, status="no_resolved_selected_frames")
             return {"status": "no_resolved_selected_frames", "vision_notes_path": str(notes_path), "cached": False}
-        outputs, vision_usage = self._recognize_selected_frames(selection.get("selected") or [])
+        with model_stage("openai_compatible_chat", self.settings.visual_vision_model):
+            outputs, vision_usage = self._recognize_selected_frames(selection.get("selected") or [])
         write_json(visual_dir / "vision_notes.json", {"outputs": outputs})
         notes = self._render_vision_notes(outputs)
         notes_path.write_text(notes, encoding="utf-8")
