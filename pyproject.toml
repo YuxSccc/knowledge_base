@@ -25,6 +25,7 @@ dependencies = [
 
 [project.scripts]
 kb = "personal_kb.cli:main"
+kb-reader = "personal_kb.reader:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}

@@ -1,0 +1,4 @@
+interface:
+  display_name: "个人知识库"
+  short_description: "跨项目搜索 KB 笔记和原文，核对研报与视频出处并附上引用链接"
+  default_prompt: "使用 $knowledge-base 查找我知识库中的相关资料，核对原文后回答并附上出处。"

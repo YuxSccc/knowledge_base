@@ -102,6 +102,8 @@ npm --prefix web run build
 
 ## CLI
 
+在其他项目中可用 `kb-reader search "波动率"` 查本机笔记，用 `kb-reader source ITEM_ID` 核对原文。项目内也可以用 `./kb reader search "波动率"`。见[跨项目查询与 Agent skill](docs/agent_access.md)。
+
 查看命令：
 
 ```bash
@@ -123,6 +125,7 @@ npm --prefix web run build
 - `index`
 - `index-delete`
 - `retrieve`
+- `reader`（`search`、`read`、`source`、`export-notes`）
 - `ask`
 - `web`
 - `delete-note`

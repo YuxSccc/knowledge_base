@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .app import KnowledgeBaseApp
 from .config import NORMALIZE_MODES
+from .reader import add_reader_commands, run_reader
 
 LOGGER = logging.getLogger(__name__)
 
@@ -105,6 +106,7 @@ def build_parser() -> argparse.ArgumentParser:
     delete_item_parser = subparsers.add_parser("delete-item", help="Delete item records, files, and normalized notes")
     _add_delete_scope(delete_item_parser, "Delete all items and their files")
 
+    add_reader_commands(subparsers.add_parser("reader", help="Read and export text via the local KB web service"))
     return parser
 
 
@@ -160,6 +162,8 @@ def main(argv: list[str] | None = None) -> int:
     configure_logging()
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "reader":
+        return run_reader(args, parser)
     root = Path(__file__).resolve().parents[2]
     app = KnowledgeBaseApp(root)
 
