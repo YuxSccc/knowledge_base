@@ -5,6 +5,7 @@ import type {
   AppSetting,
   AskResult,
   BilibiliAuthStatus,
+  BilibiliSubscription,
   BilibiliQrLogin,
   BilibiliQrPoll,
   HistoryEntry,
@@ -56,6 +57,24 @@ export const api = {
   },
   cancelAddJob(jobId: string): Promise<AddJob> {
     return request(`/api/add-jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" });
+  },
+  subscriptions(): Promise<{ subscriptions: BilibiliSubscription[] }> {
+    return request("/api/subscriptions");
+  },
+  setSubscription(presetId: string, enabled: boolean): Promise<BilibiliSubscription> {
+    return request(`/api/subscriptions/${encodeURIComponent(presetId)}`, {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled })
+    });
+  },
+  checkSubscription(presetId: string): Promise<BilibiliSubscription> {
+    return request(`/api/subscriptions/${encodeURIComponent(presetId)}/check`, { method: "POST" });
+  },
+  dismissSubscriptionVideos(presetId: string, ids: string[]): Promise<BilibiliSubscription> {
+    return request(`/api/subscriptions/${encodeURIComponent(presetId)}/dismiss`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids })
+    });
   },
   addPresets(): Promise<{ presets: AddPreset[] }> {
     return request("/api/add-presets");

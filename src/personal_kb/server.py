@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import shutil
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from functools import cache
 from pathlib import Path
@@ -30,6 +31,7 @@ from .server_jobs import AddJobManager
 from .server_settings import SETTINGS_BY_KEY, SETTINGS_CATALOG, validate_setting_value
 from .series import list_series_definitions
 from .storage import item_paths
+from .subscriptions import register_subscription_routes, subscription_worker
 
 
 LOGGER = logging.getLogger(__name__)
@@ -110,7 +112,14 @@ def create_app(root: Path | None = None) -> FastAPI:
     library = Library(kb.db)
     add_jobs = AddJobManager(kb)
     bilibili_qr_sessions: dict[str, BilibiliQrSession] = {}
-    app = FastAPI(title="Personal Knowledge Base", version=__version__)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        async with subscription_worker(kb):
+            yield
+
+    app = FastAPI(title="Personal Knowledge Base", version=__version__, lifespan=lifespan)
+    register_subscription_routes(app, kb)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["http://127.0.0.1:5173", "http://localhost:5173"],

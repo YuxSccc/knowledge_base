@@ -28,6 +28,7 @@ export const fixtures = {
     counts: { all: 1, ok: 1, warn: 0, error: 0 }, total: 1, page: 1, page_size: 50, total_items: 1, total_cards: 1 },
   "/api/items/sample": { item, normalized: { note_json: { doc_summary: "Note body" } } },
   "/api/ask-history": { history: [{ history_id: "1", query: result.query, created_at: "2026-12-01", result }] },
+  "/api/subscriptions": { subscriptions: [] },
   "/api/series": { series: [] }, "/api/add-presets": { presets: [] }, "/api/add-jobs": { jobs: [] },
   "/api/settings": { settings: [] }, "/api/auth/bilibili/status": {}, "/api/auth/zsxq/status": {},
 };

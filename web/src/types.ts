@@ -211,6 +211,17 @@ export type HistoryEntry = {
   result: AskResult;
 };
 
+type BilibiliVideo = { id: string; title: string; url: string; published_at: string | null };
+export type BilibiliSubscription = {
+  preset_id: string;
+  enabled: boolean;
+  checking: boolean;
+  initialized: boolean;
+  last_checked_at: string | null;
+  error: string;
+  pending: BilibiliVideo[];
+};
+
 export type AddPreset = {
   preset_id: string;
   label: string;

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
+import { BilibiliUpdates } from "./BilibiliUpdates";
 import type { AddJob, AddPreset, AddTargetMetadata, NormalizeMode } from "./types";
 import { type ConfirmRequest, JsonBlock, EmptyState } from "./controls";
 import { formatDate } from "./formatting";
@@ -182,7 +183,9 @@ export function AddPage({
   async function runPreset(preset: AddPreset) {
     const confirmed = await confirmAction({
       title: `Run ${preset.label}?`,
-      body: "该来源会进入 Add pipeline，后台按队列执行。",
+      body: preset.target.includes("space.bilibili.com/")
+        ? "将处理整个预设。只需新增视频时，请取消并使用下方的「Bilibili 更新」。"
+        : "该来源会进入 Add pipeline，后台按队列执行。",
       confirmLabel: "Run",
     });
     if (!confirmed) return;
@@ -348,7 +351,7 @@ export function AddPage({
             }}>添加预设</button>
           </div>
           <div className="preset-strip">
-            {presets.length === 0 && <span className="preset-empty">暂无预设</span>}
+            {presets.length === 0 && <span className="preset-empty">暂无预设。添加 B 站作者空间或合集链接后，可在这里订阅更新。</span>}
             {presets.map((preset) => (
               <button className="preset-chip" key={preset.preset_id} onClick={() => runPreset(preset)} title={preset.target}>
                 <span>{preset.label}</span>
@@ -365,6 +368,13 @@ export function AddPage({
               </button>
             ))}
           </div>
+          {presets.length > 0 && <BilibiliUpdates
+            presets={presets}
+            mode={normalizeMode}
+            activeTargets={new Set(jobs.filter(isActiveJob).flatMap(job => job.targets))}
+            confirm={confirmAction}
+            onJob={recordJob}
+          />}
         </section>
 
         {!jobs.length && jobPanel}
