@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { EmptyState } from "./controls";
-import { attribution, keywordPattern, readText, textScopeLabels } from "./FullText";
+import { attribution, detailHash, keywordPattern, readText, textScopeLabels } from "./FullText";
 import type { TextLocation } from "./FullText";
 import { formatNumber } from "./formatting";
 
@@ -12,9 +12,8 @@ type Props = {
   query?: string;
   label?: string;
   sourceLabels?: Record<string, string>;
-  returnToDetail: boolean;
+  returnTo: "详情" | "Library" | "搜索结果" | "Search";
   onReturn: () => void;
-  onDetails: (itemId: string) => void;
 };
 
 type ReadingState = {
@@ -24,7 +23,7 @@ type ReadingState = {
 };
 
 export function FullTextReader({
-  citation, query, label, sourceLabels, returnToDetail, onReturn, onDetails,
+  citation, query, label, sourceLabels, returnTo, onReturn,
 }: Props) {
   const { itemId, scope, start: anchor } = citation;
   const initialStart = Math.max(0, (anchor ?? 0) - CONTEXT_BEFORE);
@@ -66,10 +65,10 @@ export function FullTextReader({
       <section className="panel library-detail-page full-text-reader" aria-label={textLabel + "阅读"}>
         <div className="panel-title">
           <button type="button" className="ghost" onClick={onReturn}>
-            {returnToDetail ? "← 返回详情" : "← 返回 Library"}
+            ← 返回{returnTo === "Library" || returnTo === "Search" ? " " : ""}{returnTo}
           </button>
-          {returnToDetail ? <span>{textLabel}</span> : (
-            <button type="button" className="ghost" onClick={() => onDetails(itemId)}>资料详情</button>
+          {returnTo === "详情" ? <span>{textLabel}</span> : (
+            <button type="button" className="ghost" onClick={() => { window.location.hash = detailHash(itemId); }}>资料详情</button>
           )}
         </div>
         {error && <div role="alert" className="error">{textLabel}加载失败。{error}</div>}

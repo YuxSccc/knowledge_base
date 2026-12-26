@@ -4,44 +4,36 @@ import type { ItemDetail, ItemSummary, LibraryQuery, LibraryResult } from "./typ
 import { Badge, type ConfirmRequest, EmptyState } from "./controls";
 import { ItemDetailView } from "./NoteView";
 import { safeSourceLink, formatDate } from "./formatting";
-import { parseTextLocation, textLocationHash, textScopeLabels } from "./FullText";
+import { detailHash, parseTextLocation, textLocationHash } from "./FullText";
 import { FullTextReader } from "./FullTextReader";
-import { FullTextResults } from "./FullTextResults";
 import "./FullText.css";
 
 const healthFilters = [["all", "全部"], ["ok", "正常"], ["warn", "待处理"], ["error", "失败"]] as const;
-const searchScopes = [["meta", "资料"], ["note", textScopeLabels.note], ["source", textScopeLabels.source]] as const;
-type SearchScope = typeof searchScopes[number][0];
 
 export function LibraryPage({ confirmAction, hash }: {
   confirmAction: (options: Omit<ConfirmRequest, "resolve">) => Promise<boolean>;
   hash: string;
 }) {
   const [search, setSearch] = useState("");
-  const [scope, setScope] = useState<SearchScope>("meta");
-  const [textOffset, setTextOffset] = useState(0);
-  const [textRefreshIndex, setTextRefreshIndex] = useState(0);
-  const [searchContext, setSearchContext] = useState<{ hash: string; query: string; label: string }>();
   const [query, setQuery] = useState<LibraryQuery>({ page: 1, page_size: 50 });
   const [data, setData] = useState<LibraryResult>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [selectedId, setSelectedId] = useState<string>();
   const [detail, setDetail] = useState<ItemDetail>();
   const [submitting, setSubmitting] = useState("");
   const [submitted, setSubmitted] = useState<string[]>([]);
   const table = useRef<HTMLDivElement>(null);
   const citation = parseTextLocation(hash);
-  const searchHit = searchContext?.hash === hash ? searchContext : undefined;
-  const loadList = !citation || data !== undefined;
+  const params = new URLSearchParams(hash.split("?", 2)[1]);
+  const selectedId = params.get("detail") || (params.get("from") === "detail" ? citation?.itemId : undefined);
+  const loadList = (!citation && !selectedId) || data !== undefined;
 
   useEffect(() => {
-    if (scope !== "meta") return;
     const q = search.trim();
     if (q === (query.q || "")) return;
     const timer = window.setTimeout(() => setQuery(previous => ({ ...previous, q, page: 1 })), 220);
     return () => window.clearTimeout(timer);
-  }, [scope, search, query.q]);
+  }, [search, query.q]);
 
   useEffect(() => {
     if (!loadList) return;
@@ -86,7 +78,7 @@ export function LibraryPage({ confirmAction, hash }: {
     })) return;
     try {
       await api.deleteItem(itemId);
-      setSelectedId(undefined);
+      window.location.hash = "library";
       refresh();
     } catch (err) {
       setError(String(err));
@@ -130,30 +122,23 @@ export function LibraryPage({ confirmAction, hash }: {
     </div>
   );
 
-  function closeReader() {
-    window.location.hash = "library";
-  }
-
   const page = data?.page ?? 1;
   const lastPage = data ? Math.max(1, Math.ceil(data.total / data.page_size)) : 1;
   return (
     <>
       {citation && (
-        <FullTextReader key={hash} citation={citation} query={searchHit?.query} label={searchHit?.label}
-          sourceLabels={data?.source_labels} returnToDetail={citation.itemId === selectedId}
-          onReturn={closeReader} onDetails={itemId => {
-            setSelectedId(itemId);
-            closeReader();
-          }} />
+        <FullTextReader key={hash} citation={citation} sourceLabels={data?.source_labels}
+          returnTo={selectedId ? "详情" : "Library"}
+          onReturn={() => { window.location.hash = selectedId ? detailHash(selectedId) : "library"; }} />
       )}
       {selectedId && !citation && (
         <section className="library-detail-workspace">
           <section className="panel detail-panel library-detail-page">
             <div className="panel-title">
-              <button className="ghost" onClick={() => setSelectedId(undefined)}>← 返回 Library</button>
+              <button className="ghost" onClick={() => { window.location.hash = "library"; }}>← 返回 Library</button>
               <span className="panel-actions">
                 {detail && (
-                  <a className="source-link" href={textLocationHash({ itemId: selectedId, scope: "source" })}>查看原文</a>
+                  <a className="source-link" href={textLocationHash({ itemId: selectedId, scope: "source" }) + "&from=detail"}>查看原文</a>
                 )}
                 {detail && safeSourceLink(detail.item) && (
                   <a className="source-link" href={detail.item.source_url} target="_blank">Open source</a>
@@ -176,29 +161,14 @@ export function LibraryPage({ confirmAction, hash }: {
             <button className="ghost" disabled={loading || !!submitting} onClick={() => {
               setSubmitted([]);
               refresh();
-              if (scope !== "meta") setTextRefreshIndex(index => index + 1);
             }}>Refresh</button>
           </div>
-          <div role="group" aria-label="搜索范围" className="segmented-control full-text-scopes">
-            {searchScopes.map(([value, label]) => (
-              <button type="button" key={value} aria-pressed={scope === value} onClick={() => {
-                if (scope !== value) {
-                  setScope(value);
-                  setTextOffset(0);
-                }
-              }}>{label}</button>
-            ))}
-          </div>
           <div className="library-filters">
-            <input type="search" className="input" aria-label={scope === "meta" ? "搜索 Library" : "搜索" + textScopeLabels[scope]}
-              placeholder={scope === "meta" ? "搜索标题、作者、摘要、item id" : "搜索" + textScopeLabels[scope] + "，多个关键词用空格分隔"}
-              value={search} onChange={event => {
-                if (event.target.value.trim() !== search.trim()) setTextOffset(0);
-                setSearch(event.target.value);
-              }} />
+            <input type="search" className="input" aria-label="搜索 Library"
+              placeholder="筛选标题、作者、摘要、item id"
+              value={search} onChange={event => setSearch(event.target.value)} />
             <select className="input" aria-label="来源" value={query.source || ""}
               onChange={event => {
-                setTextOffset(0);
                 setQuery({ ...query, page: 1, source: event.target.value, creator: "" });
               }}>
               <option value="">全部来源</option>
@@ -206,14 +176,13 @@ export function LibraryPage({ confirmAction, hash }: {
             </select>
             <select className="input" aria-label="作者" value={query.creator || ""}
               onChange={event => {
-                setTextOffset(0);
                 setQuery({ ...query, page: 1, creator: event.target.value });
               }}>
               <option value="">全部作者</option>
               {data?.creators.map(creator => <option key={creator} value={creator}>{creator}</option>)}
             </select>
           </div>
-          {scope === "meta" && <div className="library-toolbar">
+          <div className="library-toolbar">
             <div role="group" aria-label="处理状态" className="library-health">
               {healthFilters.map(([health, label]) => (
                 <button key={health} aria-pressed={(query.health ?? "all") === health}
@@ -227,13 +196,13 @@ export function LibraryPage({ confirmAction, hash }: {
               <button className="ghost" disabled={loading || page <= 1} onClick={() => setQuery({ ...query, page: page - 1 })}>上一页</button>
               <button className="ghost" disabled={loading || page >= lastPage} onClick={() => setQuery({ ...query, page: page + 1 })}>下一页</button>
             </div>
-          </div>}
+          </div>
           {progress}
           {error && <div className="error">{error}</div>}
-          {scope === "meta" ? <div className="library-table" ref={table} aria-busy={loading}>
+          <div className="library-table" ref={table} aria-busy={loading}>
             {!error && !loading && !data?.items.length && <EmptyState text="没有符合条件的记录" />}
             {data?.items.map(item => (
-              <div key={item.item_id} className="library-row" onClick={() => setSelectedId(item.item_id)}>
+              <div key={item.item_id} className="library-row" onClick={() => { window.location.hash = detailHash(item.item_id); }}>
                 <span>
                   <button className="library-open"><strong>{item.title}</strong></button>
                   <small>{item.item_id}</small>
@@ -264,11 +233,7 @@ export function LibraryPage({ confirmAction, hash }: {
                 </span>
               </div>
             ))}
-          </div> : (
-            <FullTextResults query={search} scope={scope} creator={query.creator} source={query.source}
-              sourceLabels={data?.source_labels} offset={textOffset} refreshIndex={textRefreshIndex} onPage={setTextOffset}
-              onOpen={(href, hit, keyword) => setSearchContext({ hash: href, query: keyword, label: hit.location })} />
-          )}
+          </div>
         </section>
       </section>
     </>

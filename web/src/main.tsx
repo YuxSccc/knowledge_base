@@ -4,6 +4,7 @@ import { api } from "./api";
 import type { AskResult, Citation, HistoryEntry, ItemDetail, Page } from "./types";
 import { SettingsPage } from "./SettingsPage";
 import { AskPage } from "./AskPage";
+import { SearchPage } from "./SearchPage";
 import { LibraryPage } from "./LibraryPage";
 import { AddPage } from "./AddPage";
 import { SeriesPage } from "./SeriesPage";
@@ -123,6 +124,7 @@ function App() {
           <nav className="nav">
             <button className={page === "ask" ? "active" : ""} onClick={() => navigatePage("ask")}>Ask</button>
             <button className={page === "library" ? "active" : ""} onClick={() => navigatePage("library")}>Library</button>
+            <button className={page === "search" ? "active" : ""} onClick={() => navigatePage("search")}>Search</button>
             <button className={page === "add" ? "active" : ""} onClick={() => navigatePage("add")}>Add</button>
             <button className={page === "series" ? "active" : ""} onClick={() => navigatePage("series")}>Series</button>
             <button className={page === "settings" ? "active" : ""} onClick={() => navigatePage("settings")}>Settings</button>
@@ -158,6 +160,7 @@ function App() {
       )}
 
       {page === "library" && <LibraryPage confirmAction={confirmAction} hash={hash} />}
+      {page === "search" && <SearchPage hash={hash} />}
       {page === "add" && <AddPage confirmAction={confirmAction} />}
       {page === "series" && <SeriesPage confirmAction={confirmAction} />}
       {page === "settings" && <SettingsPage />}
@@ -167,9 +170,8 @@ function App() {
 }
 
 function pageFromHash(hash: string): Page {
-  const value = hash.replace(/^#/, "");
-  if (value.startsWith("library?")) return "library";
-  return value === "library" || value === "add" || value === "ask" || value === "series" || value === "settings" ? value : "ask";
+  const value = hash.replace(/^#/, "").split("?", 1)[0];
+  return value === "library" || value === "search" || value === "add" || value === "ask" || value === "series" || value === "settings" ? value : "ask";
 }
 
 function navigatePage(page: Page) {

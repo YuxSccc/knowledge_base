@@ -1,4 +1,4 @@
-export type Page = "ask" | "library" | "add" | "series" | "settings";
+export type Page = "ask" | "library" | "search" | "add" | "series" | "settings";
 export type NormalizeMode = "research" | "insights";
 
 export type ItemSummary = {

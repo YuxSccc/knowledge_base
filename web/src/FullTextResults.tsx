@@ -1,15 +1,15 @@
 import { useEffect, useState } from "react";
 import type { MouseEvent, ReactNode } from "react";
 import { EmptyState } from "./controls";
-import { attribution, keywordPattern, searchText, textLocationHash, textScopeLabels } from "./FullText";
-import type { TextHit, TextScope, TextSearchPage } from "./FullText";
+import { attribution, keywordPattern, searchScopeLabels, searchText, textLocationHash, textScopeLabels } from "./FullText";
+import type { SearchScope, TextHit, TextSearchPage } from "./FullText";
 import { formatNumber } from "./formatting";
 
 const PAGE_SIZE = 20;
 
 type Props = {
   query: string;
-  scope: TextScope;
+  scope: SearchScope;
   creator?: string;
   source?: string;
   sourceLabels?: Record<string, string>;
@@ -39,28 +39,23 @@ export function FullTextResults({
   useEffect(() => {
     if (!keyword) return;
     const controller = new AbortController();
-    const timer = window.setTimeout(() => {
-      searchText(new URLSearchParams(paramString), controller.signal)
-        .then(data => {
-          if (!controller.signal.aborted) setState({ key, data });
-        }).catch(error => {
-          if (!controller.signal.aborted) setState({ key, error: String(error) });
-        });
-    }, 220);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
+    searchText(new URLSearchParams(paramString), controller.signal)
+      .then(data => {
+        if (!controller.signal.aborted) setState({ key, data });
+      }).catch(error => {
+        if (!controller.signal.aborted) setState({ key, error: String(error) });
+      });
+    return () => controller.abort();
   }, [key, keyword, paramString]);
 
-  if (!keyword) return <EmptyState text={"输入关键词搜索" + textScopeLabels[scope]} />;
+  if (!keyword) return null;
   if (state?.key !== key) {
     return <p role="status" className="full-text-status">
-      {scope === "source" ? "正在搜索原文。首次搜索需读取本地原文，可能需要几十秒。" : "正在搜索笔记…"}
+      {scope === "note" ? "正在搜索笔记…" : "正在搜索。首次搜索需读取本地原文，可能需要几十秒。"}
     </p>;
   }
   if (state.error) return <div role="alert" className="error">{state.error}</div>;
-  if (!state.data?.total) return <EmptyState text={"没有匹配的" + textScopeLabels[scope]} />;
+  if (!state.data?.total) return <EmptyState text={"没有匹配的" + searchScopeLabels[scope]} />;
 
   const { hits, total, limit, offset: pageOffset } = state.data;
   const range = Math.floor(pageOffset / limit) + 1;
@@ -77,11 +72,12 @@ export function FullTextResults({
             onClick={() => onPage(pageOffset + limit)}>下一页</button>
         </div>
       </div>
-      <ol className="full-text-hits" aria-label={textScopeLabels[scope] + "搜索结果"}>
+      <ol className="full-text-hits" aria-label={searchScopeLabels[scope] + "搜索结果"}>
         {hits.map(hit => {
-          const hash = textLocationHash({ itemId: hit.item_id, scope: hit.scope, start: hit.start });
+          const hash = textLocationHash({ itemId: hit.item_id, scope: hit.scope, start: hit.start }, "search");
           return (
             <li className="full-text-hit" key={hash}>
+              {scope === "all" && <span className="full-text-badge">{textScopeLabels[hit.scope]}</span>}
               <a href={hash} onClick={event => {
                 if (sameTabClick(event)) onOpen(hash, hit, keyword);
               }}>{hit.title}</a>

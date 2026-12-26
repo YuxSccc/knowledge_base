@@ -2,7 +2,9 @@ import { request } from "./api";
 import { formatDate } from "./formatting";
 
 export const textScopeLabels = { note: "笔记", source: "原文" } as const;
+export const searchScopeLabels = { ...textScopeLabels, all: "笔记和原文" } as const;
 export type TextScope = keyof typeof textScopeLabels;
+export type SearchScope = keyof typeof searchScopeLabels;
 
 export type TextLocation = {
   itemId: string;
@@ -39,15 +41,18 @@ type TextPage = TextMetadata & {
   next_start: number | null;
 };
 
-export function textLocationHash({ itemId, scope, start }: TextLocation) {
+export function detailHash(itemId: string) {
+  return "#library?" + new URLSearchParams({ detail: itemId });
+}
+
+export function textLocationHash({ itemId, scope, start }: TextLocation, page: "library" | "search" = "library") {
   const params = new URLSearchParams({ item: itemId, scope });
   if (start !== undefined) params.set("start", String(start));
-  return "#library?" + params;
+  return "#" + page + "?" + params;
 }
 
 export function parseTextLocation(hash: string): TextLocation | undefined {
-  if (!hash.startsWith("#library?")) return;
-  const params = new URLSearchParams(hash.slice("#library?".length));
+  const params = new URLSearchParams(hash.split("?", 2)[1]);
   const itemId = params.get("item");
   const scope = params.get("scope");
   if (!itemId || (scope !== "note" && scope !== "source")) return;

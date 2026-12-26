@@ -130,8 +130,8 @@ a { color: inherit; }
   display: flex;
   align-items: center;
   gap: 12px;
-  flex: 0 0 300px;
-  min-width: 300px;
+  flex: 0 1 300px;
+  min-width: 244px;
 }
 .brand-mark-shell {
   width: 72px;

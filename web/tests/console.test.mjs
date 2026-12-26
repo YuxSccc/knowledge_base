@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { item, openConsole, result } from "./browser.mjs";
 
-test("navigate all five pages, read a note, and open saved evidence", async t => {
+test("navigate all six pages, read a note, and open saved evidence", async t => {
   const page = await openConsole(t, "library");
   await page.getByText(item.title, { exact: true }).click();
   await page.getByText("Note body").waitFor();
-  for (const [tab, selector] of [["Add", ".add-panel"], ["Series", ".management-workspace"],
+  for (const [tab, selector] of [["Search", ".full-text-form"], ["Add", ".add-panel"], ["Series", ".management-workspace"],
     ["Settings", ".settings-workspace"], ["Ask", ".history-row"]]) {
     await page.locator(".nav").getByText(tab, { exact: true }).click();
     await page.locator(selector).first().waitFor();
@@ -81,6 +81,9 @@ test("desktop and narrow layouts keep navigation and Library controls in view", 
       el.getBoundingClientRect().right <= window.innerWidth && document.body.scrollWidth <= window.innerWidth);
     assert.equal(fitsViewport, true, selector);
   };
+  await page.setViewportSize({ width: 905, height: 720 });
+  assert.ok(await page.locator(".topbar").evaluate(el => el.scrollWidth <= el.clientWidth),
+    "the sixth navigation button must not overflow the top bar");
   await page.setViewportSize({ width: 390, height: 844 });
   await fits(".nav");
   await fits(".settings-section");
