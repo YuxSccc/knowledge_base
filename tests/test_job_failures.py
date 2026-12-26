@@ -138,3 +138,70 @@ def test_cancel_between_queue_and_pending_cannot_be_overwritten(pipeline, monkey
     assert job["status"] == "canceled"
     assert job["finished_at"]
     kb.add.assert_not_called()
+
+
+def test_job_progress_uses_the_same_outcomes_as_the_worker(pipeline):
+    manager, kb = pipeline
+    kb.add.return_value = [
+        {"item_id": "done", "title": "Duplicate", "status": "skipped", "reason": "already_ingested"},
+        {"item_id": "ignored", "status": "skipped", "reason": "marked_unavailable"},
+        {"item_id": "failed", "status": "failed", "error": "download interrupted"},
+        {"status": "failed", "error": "no item"},
+        {"item_id": "problem", "status": "downloaded"},
+    ]
+    kb.normalize.side_effect = lambda item: [
+        {"item_id": item, "status": "failed", "error": "quota"} if item == "problem"
+        else {"item_id": item, "status": "normalized"}
+    ]
+    job = manager.create(targets=["collection"], metadata_by_target={}, normalize=True, classify_series=False, index=False)
+    progress = job["progress"]
+    assert progress == manager.list()[0]["progress"]
+    assert progress["counts"] == {"completed": 1, "failed": 3, "skipped": 1, "remaining": 0}
+    assert progress["active"] is None
+    rows = {row["key"]: row for row in progress["items"]}
+    assert rows["done"]["status"] == "completed"
+    assert rows["done"]["label"] == "Duplicate"
+    assert rows["ignored"]["status"] == "skipped"
+    assert rows["problem"]["stage"] == "normalize"
+    assert rows["problem"]["error"] == "problem: quota"
+    assert {row["resume_id"] for row in rows.values() if row.get("resume_id")} == {"failed", "problem"}
+    assert kb.extract.call_args_list == [call("done"), call("problem")]
+    kb.index.assert_not_called()
+
+
+def test_progress_describes_running_step_without_exposing_mutable_state(pipeline):
+    manager, kb = pipeline
+    kb.add.return_value = [{"item_id": "a", "title": "First"}, {"item_id": "b", "title": "Second"}]
+    snapshots = []
+
+    def extract(item):
+        snapshots.append(manager.list()[0])
+        return [{"item_id": item, "status": "extracted"}]
+
+    kb.extract.side_effect = extract
+    job = add_job(manager)
+    assert snapshots[0]["progress"]["active"] == {"stage": "extract", "label": "First"}
+    assert snapshots[1]["progress"]["active"] == {"stage": "extract", "label": "Second"}
+    assert snapshots[1]["progress"]["counts"]["remaining"] == 2
+    assert job["progress"]["counts"]["completed"] == 2
+
+
+@pytest.mark.parametrize(("stage", "reason"), [("extract", "item_deleted"), ("classify_series", "normalized_note_changed")])
+def test_superseded_work_never_reaches_the_next_stage(pipeline, stage, reason):
+    manager, kb = pipeline
+    kb.add.return_value = [{"item_id": "a"}]
+    getattr(kb, stage).side_effect = lambda item: [{"item_id": item, "status": "skipped", "reason": reason}]
+    job = add_job(manager)
+    kb.index.assert_not_called()
+    assert job["steps"][-1]["status"] == "skipped"
+    assert job["progress"]["counts"]["skipped"] == 1
+    assert job["errors"] == []
+
+
+def test_unavailable_is_not_reported_as_a_successful_download(pipeline):
+    manager, kb = pipeline
+    kb.add.return_value = [{"item_id": "offline", "status": "unavailable", "reason": "login required"}]
+    job = add_job(manager)
+    assert job["status"] == "completed_with_errors"
+    assert job["progress"]["items"][0]["resume_id"] == "offline"
+    kb.extract.assert_not_called()

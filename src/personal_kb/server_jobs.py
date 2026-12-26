@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
 from .ingest_common import ingest_cancellation
+from .job_status import added_item_ids, enabled_stages, job_progress, step_outcome
 from .local_video import is_supported_local_video_path
 from .tencent_meeting import is_tencent_meeting_curl_recipe
 
@@ -121,13 +122,13 @@ class AddJobManager:
 
     def list(self) -> list[dict[str, Any]]:
         with self._lock:
-            jobs = [_clone_jsonable(job) for job in self._jobs.values()]
-        return sorted(jobs, key=lambda row: str(row.get("created_at") or ""), reverse=True)[:50]
+            jobs = sorted(self._jobs.values(), key=lambda row: row["created_at"], reverse=True)[:50]
+            return [_snapshot(job) for job in jobs]
 
     def get(self, job_id: str) -> dict[str, Any] | None:
         with self._lock:
             job = self._jobs.get(job_id)
-            return _clone_jsonable(job) if job else None
+            return _snapshot(job) if job else None
 
     def cancel(self, job_id: str) -> dict[str, Any] | None:
         with self._lock:
@@ -148,7 +149,7 @@ class AddJobManager:
                 logs = list(job.get("logs") or [])
                 logs.append("cancel requested; running step will not be interrupted")
                 job["logs"] = logs[-300:]
-            return _clone_jsonable(job)
+            return _snapshot(job)
 
     def append_log(self, job_id: str, line: str) -> None:
         with self._lock:
@@ -201,12 +202,10 @@ class AddJobManager:
                         self.kb.db.set_normalize_mode(all_ids, job["normalize_mode"])
                     if self._is_canceled(job_id):
                         raise _JobCanceled
-                    item_ids = _item_ids_from_add_result(added["result"])
+                    item_ids = added_item_ids(added["result"])
 
                 # Each stage receives only items whose previous stage completed.
-                for name in ("extract", "normalize", "classify_series", "index"):
-                    if not options.get(name, True):
-                        continue
+                for name in enabled_stages(options):
                     ready = []
                     for item_id in item_ids:
                         action = getattr(self.kb, name)
@@ -260,15 +259,13 @@ class AddJobManager:
         target_result["steps"].append(step)
         try:
             step["result"] = func()
-            step["error"] = _step_error(name, step["result"], item_id)
+            step["status"], step["error"] = step_outcome(name, step["result"], item_id)
         except Exception as exc:  # noqa: BLE001
             step["error"] = str(exc) or type(exc).__name__
         if step["error"]:
             step["status"] = "failed"
             target_result.update(status="failed", error=step["error"])
             self._append_error(job_id, {"target": item_id or target_result["target"], "step": name, "error": step["error"]})
-        else:
-            step["status"] = "succeeded"
         step["finished_at"] = _now_iso()
         self._replace_last_step(job_id, step)
         return step
@@ -377,42 +374,10 @@ def _new_job_id() -> str:
     return uuid4().hex
 
 
-def _clone_jsonable(value: Any) -> Any:
-    return json.loads(json.dumps(value, ensure_ascii=False, default=str))
-
-
-def _step_error(name: str, result: list[dict[str, Any]], item_id: str | None) -> str | None:
-    rows = result
-    if item_id:
-        # normalize also collects older provider batches and returns their rows first.
-        matching = [row for row in rows if row.get("item_id") == item_id]
-        rows = matching[-1:] or [row for row in rows if not row.get("item_id") and not row.get("batch_id")]
-        if not rows:
-            return f"{name} returned no result for {item_id}"
-    errors = []
-    for row in rows:
-        status, reason = row.get("status"), str(row.get("reason") or "")
-        if status in {"failed", "rejected", "blocked", "submitted", "pending_batch"} or (
-            status == "skipped" and (
-                reason in {"item_not_ready", "missing_supported_normalized_note", "missing_normalized_note", "invalid_note_json"}
-                or reason.startswith("unsupported_extract_source_type")
-                or (name == "retry_download" and not _ingested_row(row))
-            )
-        ):
-            message = row.get("error") or row.get("error_text") or reason or status
-            source = row.get("item_id") or row.get("source_url")
-            errors.append(f"{source}: {message}" if source else str(message))
-    return "\n".join(errors) or None
-
-
-def _ingested_row(row: dict[str, Any]) -> bool:
-    if row.get("status") == "skipped":
-        return row.get("reason") in {"already_ingested", "duplicate_content_sha256"}
-    return row.get("status") not in {"failed", "ignored", "unavailable", "skipped_unavailable", "rejected", "blocked"}
-
-
-def _item_ids_from_add_result(add_result: Any) -> list[str]:
-    return list(dict.fromkeys(row["item_id"] for row in add_result or [] if row.get("item_id") and _ingested_row(row)))
+def _snapshot(job: dict[str, Any]) -> dict[str, Any]:
+    snapshot = json.loads(json.dumps(job, ensure_ascii=False, default=str))
+    snapshot["progress"] = job_progress(snapshot)
+    return snapshot
 
 
 def _has_local_file_metadata(metadata: dict[str, str]) -> bool:
