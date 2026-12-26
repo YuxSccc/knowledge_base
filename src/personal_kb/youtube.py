@@ -125,6 +125,13 @@ class YouTubeIngestor:
             }
         ]
 
+    def retry_download(self, item: dict[str, Any]) -> None:
+        inspection = self.inspect(item["source_url"])
+        if self._canonical_item_key(inspection) != item["canonical_key"]:
+            raise ValueError("YouTube video ID changed. Check the original video link.")
+        self._ensure_video_downloaded(item, inspection, self._source_native(inspection))
+        self._ensure_subtitle_transcript(item, inspection)
+
     def inspect(self, url: str) -> YouTubeInspection:
         yt_dlp = _load_yt_dlp()
         with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "noplaylist": True}) as ydl:
@@ -180,7 +187,7 @@ class YouTubeIngestor:
         raw_assets = self.db.get_assets(item["item_id"], "raw_video")
         if raw_assets:
             path = self.root / raw_assets[0]["rel_path"]
-            if path.exists():
+            if path.is_file():
                 logger.info("reusing youtube raw video item_id=%s path=%s", item["item_id"], path)
                 return path
 

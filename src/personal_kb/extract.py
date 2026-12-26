@@ -126,13 +126,19 @@ class ExtractionService:
             result["index_cleanup"] = cleanup
         return result
 
+    def raw_media_paths(self, item: dict[str, Any]) -> tuple[Path | None, Path | None]:
+        """Return the registered video and legacy Bilibili audio still available on disk."""
+        item_id = str(item["item_id"])
+        video = self._asset_path(item_id, "raw_video")
+        audio = self._asset_path(item_id, "raw_audio") if item["source_type"] == "bilibili_video" else None
+        return video, audio
+
     def _extract_media_item(
         self, item: dict[str, Any], extracted_dir: Path, *, force: bool, visual: bool
     ) -> dict[str, Any]:
         item_id = str(item["item_id"])
         source_type = str(item.get("source_type") or "")
-        raw_video_path = self._asset_path(item_id, "raw_video")
-        raw_audio_path = self._asset_path(item_id, "raw_audio") if source_type == "bilibili_video" else None
+        raw_video_path, raw_audio_path = self.raw_media_paths(item)
         media_path = raw_audio_path or raw_video_path
         if media_path is None:
             required_assets = "raw_audio/raw_video" if source_type == "bilibili_video" else "raw_video"
@@ -297,7 +303,7 @@ class ExtractionService:
     def _asset_path(self, item_id: str, asset_type: str) -> Path | None:
         for asset in self.db.get_assets(item_id, asset_type):
             path = self.root / str(asset["rel_path"])
-            if path.exists():
+            if path.is_file():
                 return path
         return None
 

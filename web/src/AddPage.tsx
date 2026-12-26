@@ -741,7 +741,7 @@ function jobProgress(job: AddJob) {
           label: row.title || itemId || row.source_url || "Source",
           status: failed ? "failed" : skipped ? "skipped" : "remaining",
           error: row.error || row.error_text || row.reason || row.status,
-          resumeId: row.status === "unavailable" && itemId ? itemId : undefined,
+          resumeId: itemId && ["failed", "unavailable"].includes(row.status) ? itemId : undefined,
         });
       }
     }

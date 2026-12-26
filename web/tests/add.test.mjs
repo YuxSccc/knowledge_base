@@ -85,6 +85,29 @@ test("Resume submits only the selected failed item and displays the returned job
   assert.equal(await resume.isDisabled(), true);
 });
 
+test("a saved failed download can resume from Add without replaying its collection", async t => {
+  const failed = job("download", "completed_with_errors", { steps: [
+    { name: "add", status: "failed", result: [
+      { item_id: "part2", status: "failed", error: "Interrupted download" },
+      { status: "failed", error: "No record" },
+    ] },
+  ] });
+  const requests = [];
+  const page = await openConsole(t, "add", {
+    "/api/add-jobs": { jobs: [failed] },
+    "/api/items/part2/resume": req => {
+      requests.push(req.postDataJSON());
+      return job("retry", "queued", { mode: "resume_item", targets: ["part2"], current_target: "" });
+    },
+  });
+  await page.getByText("Interrupted download", { exact: true }).waitFor();
+  const retry = page.getByRole("button", { name: "Resume item" });
+  assert.equal(await retry.count(), 1);
+  await retry.click();
+  await page.getByText("Queued", { exact: true }).first().waitFor();
+  assert.deepEqual(requests, [{ extract: true, normalize: true, classify_series: true, index: true }]);
+});
+
 test("Add job polling stays single-flight and stops once the jobs finish", async t => {
   const active = job("running-job", "running");
   const finished = job("running-job", "succeeded");

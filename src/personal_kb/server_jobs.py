@@ -186,7 +186,7 @@ class AddJobManager:
             try:
                 if resume:
                     target_result["item_id"] = target
-                    item_ids = self._prepare_resume(job_id, target_result, target)
+                    item_ids = self._prepare_resume(job_id, target_result, target, extract=options["extract"])
                 else:
                     metadata = job["metadata_by_target"].get(target) or {}
                     added = self._run_step(job_id, target_result, "add", lambda: self._add_target(target, metadata))
@@ -218,15 +218,30 @@ class AddJobManager:
             status = "canceled"
         self._mark(job_id, status=status, message="finished", finished=True)
 
-    def _prepare_resume(self, job_id: str, target_result: dict[str, Any], item_id: str) -> list[str]:
+    def _prepare_resume(
+        self, job_id: str, target_result: dict[str, Any], item_id: str, *, extract: bool
+    ) -> list[str]:
         item = self.kb.db.get_item(item_id)
         if not item:
             raise ValueError(f"item not found: {item_id}")
-        if item.get("status") == "unavailable":
-            step = self._run_step(job_id, target_result, "retry_download", lambda: self._retry_unavailable_item(item), item_id=item_id)
-            if step["status"] == "failed":
-                return []
-        return [item_id]
+        if not extract:
+            return [item_id]
+        source = {
+            "bilibili_video": self.kb.bilibili,
+            "youtube_video": self.kb.youtube,
+            "xiaohongshu_live_replay": self.kb.xiaohongshu,
+        }.get(item.get("source_type"))
+        if source is None or any(self.kb.extractor.raw_media_paths(item)):
+            return [item_id]
+
+        def retry_download() -> list[dict[str, Any]]:
+            if not str(item.get("source_url") or "").strip():
+                raise ValueError("Missing source URL. Add the original video link again.")
+            source.retry_download(item)
+            return [{"item_id": item_id, "status": "downloaded"}]
+
+        step = self._run_step(job_id, target_result, "retry_download", retry_download, item_id=item_id)
+        return [item_id] if step["status"] == "succeeded" else []
 
     def _run_step(
         self, job_id: str, target_result: dict[str, Any], name: str, func: Any, *, item_id: str | None = None
@@ -281,13 +296,6 @@ class AddJobManager:
                 published_at_raw=metadata.get("published_at_raw"),
             )
         return self.kb.add(target)
-
-    def _retry_unavailable_item(self, item: dict[str, Any]) -> Any:
-        source_url = str(item.get("source_url") or "").strip()
-        if not source_url:
-            raise ValueError("item is unavailable and has no source_url to retry")
-        self.kb.db.set_item_status(str(item["item_id"]), "pending", _now_iso())
-        return self.kb.add(source_url)
 
     def _mark(self, job_id: str, *, status: str, message: str, finished: bool = False) -> None:
         payload: dict[str, Any] = {"status": status, "updated_at": _now_iso()}

@@ -92,6 +92,12 @@ class XiaohongshuReplayIngestor:
             return item
         return None
 
+    def retry_download(self, item: dict[str, Any]) -> None:
+        inspection = self.inspect(item["source_url"])
+        if self._canonical_item_key(inspection) != item["canonical_key"]:
+            raise ValueError("Xiaohongshu replay ID changed. Check the original replay link.")
+        self._ensure_replay_downloaded(item, inspection, self._source_native(inspection))
+
     def inspect(self, url: str) -> ReplayInspection:
         if not is_xiaohongshu_replay_url(url):
             raise ValueError(f"unsupported xiaohongshu replay url: {url}")
@@ -202,7 +208,7 @@ class XiaohongshuReplayIngestor:
         raw_assets = self.db.get_assets(item["item_id"], "raw_video")
         if raw_assets:
             path = self.root / raw_assets[0]["rel_path"]
-            if path.exists():
+            if path.is_file():
                 logger.info("reusing raw replay video item_id=%s path=%s", item["item_id"], path)
                 return path
 

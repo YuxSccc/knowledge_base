@@ -234,6 +234,33 @@ class BilibiliIngestor:
             results.append(result)
         return results
 
+    def retry_download(self, item: dict[str, Any]) -> None:
+        """Retry one stored part without expanding the URL or skipping ignored records."""
+        url = item["source_url"]
+        advice = "Check the video link, BBDown login and access permissions."
+        preflight = self.preflight_access(url)
+        if preflight and preflight.should_skip:
+            raise ValueError(f"{preflight.skip_reason}: {advice}")
+        try:
+            inspection = self.inspect(url)
+            page = self._stored_page(item, inspection)
+            variants = (item.get("source_native") or {}).get("variants") or []
+            self._ensure_video_downloaded(item, inspection, page, self._source_native(inspection, page, variants))
+        except RuntimeError as exc:
+            if self._is_bbdown_unavailable_error(str(exc)):
+                raise ValueError(f"bilibili_bbdown_unavailable: {advice}") from exc
+            raise
+
+    @staticmethod
+    def _stored_page(item: dict[str, Any], inspection: VideoInspection) -> PageInfo:
+        native = item.get("source_native") or {}
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(item["source_url"]).query)
+        number = int(item.get("sequence_no") or native.get("page") or query.get("p", ["1"])[0])
+        page = next((part for part in inspection.pages if part.page == number), None)
+        if page is None or (native.get("cid") and str(native["cid"]) != page.cid):
+            raise ValueError(f"Bilibili P{number} is missing or has changed. Check the original video link.")
+        return page
+
     def inspect(self, url: str) -> VideoInspection:
         logger.info("running BBDown inspect for %s", url)
         bbdown = run_command(
@@ -535,8 +562,9 @@ class BilibiliIngestor:
                 is_upower_play=False,
             )
         api_payload = api_result.data
-        if not api_payload:
+        if not api_payload and api_result.code != -403:
             return None
+        api_payload = api_payload or {}
         is_upower_exclusive = bool(api_payload.get("is_upower_exclusive"))
         is_upower_play = bool(api_payload.get("is_upower_play"))
         no_permission = api_result.code == -403 or (is_upower_exclusive and not is_upower_play)
@@ -1117,7 +1145,7 @@ class BilibiliIngestor:
         raw_assets = self.db.get_assets(item["item_id"], "raw_video")
         if raw_assets:
             path = self.root / raw_assets[0]["rel_path"]
-            if path.exists():
+            if path.is_file():
                 logger.info("reusing raw video item_id=%s path=%s", item["item_id"], path)
                 return path
 
