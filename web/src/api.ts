@@ -111,11 +111,18 @@ export const api = {
   series(): Promise<{ series: SeriesDefinition[] }> {
     return request("/api/series");
   },
-  saveSeries(series: SeriesDefinition): Promise<Record<string, unknown>> {
+  createSeries(series: SeriesDefinition): Promise<Record<string, unknown>> {
     return request("/api/series", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(series)
+    });
+  },
+  updateSeries(seriesId: string, series: SeriesDefinition): Promise<Record<string, unknown>> {
+    return request(`/api/series/${encodeURIComponent(seriesId)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...series, series_id: seriesId })
     });
   },
   deleteSeries(seriesId: string): Promise<{ deleted: number }> {

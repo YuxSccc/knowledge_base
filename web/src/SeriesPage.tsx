@@ -23,6 +23,7 @@ export function SeriesPage({
   const [draft, setDraft] = useState<SeriesDefinition>(emptySeries);
   const [newDialogOpen, setNewDialogOpen] = useState(false);
   const [newDraft, setNewDraft] = useState<SeriesDefinition>(emptySeries);
+  const [createError, setCreateError] = useState("");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const selected = series.find((row) => seriesId(row) === selectedId);
@@ -59,19 +60,28 @@ export function SeriesPage({
 
   function newSeries() {
     setNewDraft(emptySeries);
+    setCreateError("");
     setNewDialogOpen(true);
     setMessage("");
     setError("");
   }
 
-  async function saveSeries(payload: SeriesDefinition = draft) {
+  async function createSeries() {
     try {
-      await api.saveSeries({
-        ...payload,
-        series_id: String(payload.series_id || payload.id || "").trim(),
-        creators: payload.creators,
-        source_types: payload.source_types
-      });
+      await api.createSeries(newDraft);
+      setNewDialogOpen(false);
+      setMessage("Series 已保存。");
+      await refreshSeries();
+    } catch (err) {
+      setCreateError(String(err));
+    }
+  }
+
+  async function saveSeries() {
+    if (!selected) return;
+    setMessage("");
+    try {
+      await api.updateSeries(selectedId, draft);
       setMessage("Series 已保存。");
       await refreshSeries();
     } catch (err) {
@@ -80,7 +90,7 @@ export function SeriesPage({
   }
 
   async function deleteSeries() {
-    const id = String(draft.series_id || draft.id || "").trim();
+    const id = selectedId;
     if (!id) return;
     const confirmed = await confirmAction({
       title: `Delete ${id}?`,
@@ -131,7 +141,7 @@ export function SeriesPage({
         </div>
         <div className="form-grid">
           <label>Series ID
-            <input className="input" value={String(draft.series_id || draft.id || "")} onChange={(event) => setDraft({ ...draft, series_id: event.target.value })} placeholder="weekly_wrap" />
+            <input className="input" value={selectedId} readOnly />
           </label>
           <label>Name
             <input className="input" value={draft.name || ""} onChange={(event) => setDraft({ ...draft, name: event.target.value })} placeholder="WEEKLY WRAP" />
@@ -174,7 +184,7 @@ export function SeriesPage({
           />
         </div>
         <div className="management-actions">
-          <button className="primary" disabled={!selected || !String(draft.series_id || draft.id || "").trim() || !draft.name.trim()} onClick={() => saveSeries()}>Save</button>
+          <button className="primary" disabled={!selected || !draft.name.trim()} onClick={saveSeries}>Save</button>
           <button className="danger" disabled={!selected} onClick={deleteSeries}>Delete</button>
         </div>
         {message && <div className="notice">{message}</div>}
@@ -186,10 +196,8 @@ export function SeriesPage({
           draft={newDraft}
           setDraft={setNewDraft}
           onClose={() => setNewDialogOpen(false)}
-          onSave={async () => {
-            await saveSeries(newDraft);
-            setNewDialogOpen(false);
-          }}
+          error={createError}
+          onSave={createSeries}
           creatorCandidates={creatorCandidates}
           sourceTypeCandidates={sourceTypeCandidates}
           organizationCandidates={organizationCandidates}
@@ -201,6 +209,7 @@ export function SeriesPage({
 
 function SeriesDialog(props: {
   title: string;
+  error: string;
   draft: SeriesDefinition;
   setDraft: (draft: SeriesDefinition) => void;
   onClose: () => void;
@@ -261,6 +270,7 @@ function SeriesDialog(props: {
             placeholder="输入或选择 source type"
           />
         </div>
+        {props.error && <div className="error" role="alert">{props.error}</div>}
         <div className="modal-actions padded">
           <button className="ghost" onClick={props.onClose}>Cancel</button>
           <button className="primary" disabled={!String(draft.series_id || draft.id || "").trim() || !draft.name.trim()} onClick={props.onSave}>Create</button>

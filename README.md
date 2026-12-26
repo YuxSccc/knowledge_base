@@ -405,6 +405,8 @@ Web Console 的 `Series` 页面可以维护 series 定义：
 
 保存后的 series 定义写入本地 SQLite；代码内置定义只作为兜底。
 
+新建使用 `POST /api/series`，ID 已存在时返回 409，页面会保留草稿。编辑使用 `PUT /api/series/{series_id}`，请求体中的 `series_id` 必须与原 ID 一致，目标不存在时返回 404。原先通过 POST 更新定义的客户端需要改用 PUT。
+
 ## 本地检索索引
 
 索引和主库位于同一个 `data/` 目录。原始资料、笔记和问答记录沿用原位置。运行 `python scripts/check_environment.py --required-only` 可检查本地检索依赖。

@@ -16,6 +16,56 @@ test("navigate all six pages, read a note, and open saved evidence", async t => 
   await page.getByText("Note body").waitFor();
 });
 
+test("Series editing locks the selected ID and updates that definition", async t => {
+  const writes = [];
+  const page = await openConsole(t, "series", {
+    "/api/series": { series: [{ id: "weekly", name: "Weekly" }, { id: "daily", name: "Daily" }] },
+    "/api/series/daily": req => {
+      writes.push([req.method(), req.postDataJSON()]);
+      return {};
+    },
+  });
+  await page.locator(".series-row").getByText("Daily", { exact: true }).click();
+  const id = page.getByLabel("Series ID");
+  assert.equal(await id.inputValue(), "daily");
+  assert.equal(await id.isEditable(), false);
+  await page.getByLabel("Name", { exact: true }).fill("Edited daily");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await page.getByText("Series 已保存。").waitFor();
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0][0], "PUT");
+  assert.equal(writes[0][1].series_id, "daily");
+  assert.equal(writes[0][1].name, "Edited daily");
+});
+
+test("Series creation keeps the draft on a conflict and lets the user correct its ID", async t => {
+  const page = await openConsole(t, "series");
+  const writes = [];
+  await page.route("**/api/series", route => {
+    const req = route.request();
+    if (req.method() === "GET") return route.fallback();
+    writes.push([req.method(), req.postDataJSON()]);
+    if (writes.length === 1) return route.fulfill({ status: 409, json: { detail: "weekly already exists" } });
+    return route.fulfill({ json: {} });
+  });
+  await page.getByRole("button", { name: "New Series" }).click();
+  const dialog = page.locator(".modal-card");
+  const id = dialog.getByLabel("Series ID");
+  const name = dialog.getByLabel("Name", { exact: true });
+  const create = dialog.getByRole("button", { name: "Create" });
+  await id.fill("weekly");
+  await name.fill("My draft");
+  await create.click();
+  await dialog.getByText(/weekly already exists/).waitFor();
+  assert.equal(await id.inputValue(), "weekly");
+  assert.equal(await name.inputValue(), "My draft");
+  await id.fill("weekly2");
+  await create.click();
+  await dialog.waitFor({ state: "hidden" });
+  assert.deepEqual(writes.map(([method, row]) => [method, row.series_id, row.name]),
+    [["POST", "weekly", "My draft"], ["POST", "weekly2", "My draft"]]);
+});
+
 const settings = [
   ["KB_LLM_MODEL", "qwen3.8-flash", "LLM"], ["KB_LLM_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1", "LLM"],
   ["KB_LLM_API_KEY", "", "LLM", "database"], ["KB_CODEX_MODEL", "gpt-6.2-sol", "Normalize"],

@@ -351,16 +351,14 @@ def create_app(root: Path | None = None) -> FastAPI:
         definitions = [definition.to_dict() for definition in list_series_definitions(kb.db, include_disabled=True)]
         return {"series": definitions}
 
-    @app.post("/api/series")
-    def upsert_series(request: SeriesDefinitionRequest) -> dict[str, Any]:
+    def series_row(request: SeriesDefinitionRequest) -> dict[str, Any]:
         series_id = request.series_id.strip()
         name = request.name.strip()
         if not series_id or not name:
             raise HTTPException(status_code=400, detail="series_id and name are required")
         if not series_id.replace("_", "").replace("-", "").isalnum():
             raise HTTPException(status_code=400, detail="series_id must use letters, numbers, _ or -")
-        now = datetime.now(timezone.utc).isoformat()
-        row = {
+        return {
             "series_id": series_id,
             "name": name,
             "query_description": request.query_description.strip(),
@@ -369,10 +367,24 @@ def create_app(root: Path | None = None) -> FastAPI:
             "creators": _clean_string_list(request.creators),
             "source_types": _clean_string_list(request.source_types),
             "enabled": 1 if request.enabled else 0,
-            "created_at": now,
-            "updated_at": now,
+            "updated_at": _now_iso(),
         }
-        kb.db.upsert_series_definition(row)
+
+    @app.post("/api/series")
+    def create_series(request: SeriesDefinitionRequest) -> dict[str, Any]:
+        row = series_row(request)
+        row["created_at"] = row["updated_at"]
+        if not kb.db.insert_series_definition(row):
+            raise HTTPException(status_code=409, detail=f"Series ID {row['series_id']} already exists")
+        return row
+
+    @app.put("/api/series/{series_id}")
+    def update_series(series_id: str, request: SeriesDefinitionRequest) -> dict[str, Any]:
+        row = series_row(request)
+        if series_id != row["series_id"]:
+            raise HTTPException(status_code=400, detail="Series ID cannot be changed")
+        if not kb.db.update_series_definition(row):
+            raise HTTPException(status_code=404, detail=f"Series not found: {series_id}")
         return row
 
     @app.delete("/api/series/{series_id}")

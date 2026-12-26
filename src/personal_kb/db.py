@@ -19,12 +19,41 @@ _UPSERT_APP_SETTING = """
         updated_at = excluded.updated_at
 """
 _DELETE_APP_SETTING = "DELETE FROM app_settings WHERE key = ?"
+_INSERT_SERIES_DEFINITION = """
+    INSERT INTO series_definitions (
+        series_id, name, query_description, classifier_description,
+        organization_name, creators_json, source_types_json, enabled,
+        created_at, updated_at
+    ) VALUES (
+        :series_id, :name, :query_description, :classifier_description,
+        :organization_name, :creators_json, :source_types_json, :enabled,
+        :created_at, :updated_at
+    )
+"""
+_SERIES_UPDATES = """
+    name = :name,
+    query_description = :query_description,
+    classifier_description = :classifier_description,
+    organization_name = :organization_name,
+    creators_json = :creators_json,
+    source_types_json = :source_types_json,
+    enabled = :enabled,
+    updated_at = :updated_at
+"""
 
 
 def _json_text(value: Any) -> str:
     import json
 
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+
+def _series_params(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **row,
+        "creators_json": _json_text(row.get("creators") or row.get("creators_json") or []),
+        "source_types_json": _json_text(row.get("source_types") or row.get("source_types_json") or []),
+    }
 
 
 def _decode_json_fields(row: sqlite3.Row | None, fields: tuple[str, ...]) -> dict[str, Any] | None:
@@ -1166,33 +1195,26 @@ class Database:
         rows = self.conn.execute(sql, params).fetchall()
         return [_decode_json_fields(row, ("creators_json", "source_types_json")) for row in rows]
 
+    def insert_series_definition(self, row: dict[str, Any]) -> bool:
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            cursor = conn.execute(
+                _INSERT_SERIES_DEFINITION + " ON CONFLICT(series_id) DO NOTHING",
+                _series_params(row),
+            )
+            return cursor.rowcount == 1
+
+    def update_series_definition(self, row: dict[str, Any]) -> bool:
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            cursor = conn.execute(
+                f"UPDATE series_definitions SET {_SERIES_UPDATES} WHERE series_id = :series_id",
+                _series_params(row),
+            )
+            return cursor.rowcount == 1
+
     def upsert_series_definition(self, row: dict[str, Any]) -> None:
         self.conn.execute(
-            """
-            INSERT INTO series_definitions (
-                series_id, name, query_description, classifier_description,
-                organization_name, creators_json, source_types_json, enabled,
-                created_at, updated_at
-            ) VALUES (
-                :series_id, :name, :query_description, :classifier_description,
-                :organization_name, :creators_json, :source_types_json, :enabled,
-                :created_at, :updated_at
-            )
-            ON CONFLICT(series_id) DO UPDATE SET
-                name = excluded.name,
-                query_description = excluded.query_description,
-                classifier_description = excluded.classifier_description,
-                organization_name = excluded.organization_name,
-                creators_json = excluded.creators_json,
-                source_types_json = excluded.source_types_json,
-                enabled = excluded.enabled,
-                updated_at = excluded.updated_at
-            """,
-            {
-                **row,
-                "creators_json": _json_text(row.get("creators") or row.get("creators_json") or []),
-                "source_types_json": _json_text(row.get("source_types") or row.get("source_types_json") or []),
-            },
+            _INSERT_SERIES_DEFINITION + " ON CONFLICT(series_id) DO UPDATE SET " + _SERIES_UPDATES,
+            _series_params(row),
         )
         self.conn.commit()
 
