@@ -413,6 +413,7 @@ export function AddPage({
         )}
         {metadataDialog && (
           <TencentMeetingMetaDialog
+            key={metadataDialog.pendingTargets.length}
             target={metadataDialog.current}
             onCancel={() => setMetadataDialog(null)}
             onSave={saveCurrentMetadata}

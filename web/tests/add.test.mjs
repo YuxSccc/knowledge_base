@@ -173,6 +173,43 @@ test("Retry starts at the failed stage and respects the job's disabled stages", 
   assert.deepEqual(requests, [{ extract: false, normalize: true, classify_series: false, index: true }]);
 });
 
+test("consecutive Tencent meetings submit independent titles, speakers and organizations", async t => {
+  const targets = [1, 2].map(n => `curl 'https://meeting.tencent.com/TM-20261214120000-1-recording-${n}.mp4'`);
+  const posted = [];
+  const page = await openConsole(t, "add", {
+    "/api/add-jobs": req => {
+      if (req.method() === "GET") return { jobs: [] };
+      posted.push(req.postDataJSON());
+      return job("meetings", "succeeded", { targets });
+    },
+  });
+  await page.getByRole("combobox", { name: "Inputs" }).selectOption("2");
+  for (const [i, target] of targets.entries()) await page.locator(".add-box").nth(i).fill(target);
+  await page.locator(".add-panel").getByRole("button", { name: "Add", exact: true }).click();
+  const dialog = page.locator(".modal-card");
+  const title = dialog.getByLabel("标题标记");
+  const speaker = dialog.getByLabel("作者 / 主讲人");
+  const organization = dialog.getByLabel("组织");
+  const next = dialog.getByRole("button", { name: "继续导入" });
+  await dialog.getByText(/recording-1\.mp4/).waitFor();
+  await title.fill("Meeting A");
+  await speaker.fill("Alex");
+  await organization.fill("Team A");
+  await next.click();
+  await dialog.getByText(/recording-2\.mp4/).waitFor();
+  const secondDefaults = await Promise.all([title.inputValue(), speaker.inputValue(), organization.inputValue()]);
+  await title.fill("Meeting B");
+  await next.click();
+  await page.getByText("Succeeded", { exact: true }).first().waitFor();
+  assert.equal(posted.length, 1);
+  assert.deepEqual(posted[0].targets, targets);
+  assert.deepEqual(posted[0].metadata_by_target, {
+    [targets[0]]: { display_title: "Meeting A", author_name: "Alex", organization_name: "Team A" },
+    [targets[1]]: { display_title: "Meeting B", author_name: "", organization_name: "" },
+  });
+  assert.deepEqual(secondDefaults, ["", "", ""]);
+});
+
 test("Add avoids offering insights when a previous server would ignore the mode", async t => {
   const page = await openConsole(t, "add", {
     "/api/add-jobs": { jobs: [job("legacy", "succeeded")] }
