@@ -16,7 +16,7 @@ from .db import Database
 from .documents import LocalDocumentIngestor, LocalDocumentUserMeta, is_supported_document_path
 from .extract import ExtractionService
 from .exporter import Exporter
-from .ingest_common import is_ready_item_status, is_skip_reingest_item_status
+from .ingest_common import ingestion_canceled, is_ready_item_status, is_skip_reingest_item_status
 from .local_video import LocalVideoIngestor, LocalVideoUserMeta, is_supported_local_video_path
 from .normalize import NormalizationService
 from .retrieval.indexing import IndexService
@@ -228,6 +228,8 @@ class KnowledgeBaseApp:
         results: list[dict[str, object]] = []
         total = len(video_urls)
         for index, video_url in enumerate(video_urls, start=1):
+            if ingestion_canceled():
+                break
             logger.info("bulk ingest progress %s/%s url=%s", index, total, video_url)
             try:
                 batch_results = self.bilibili.add(video_url)
@@ -669,6 +671,8 @@ class KnowledgeBaseApp:
     def _add_directory(self, path: Path) -> list[dict[str, object]]:
         results: list[dict[str, object]] = []
         for candidate in sorted(path.rglob("*")):
+            if ingestion_canceled():
+                break
             if not candidate.is_file():
                 continue
             if not (is_supported_document_path(candidate) or is_supported_local_video_path(candidate)):

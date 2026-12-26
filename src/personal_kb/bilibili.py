@@ -21,6 +21,7 @@ from .db import Database
 from .ingest_common import (
     build_creator_native,
     build_source_native,
+    ingestion_canceled,
     is_ready_item_status,
     is_skip_reingest_item_status,
     upsert_creator_record,
@@ -222,6 +223,8 @@ class BilibiliIngestor:
         )
         results: list[dict[str, Any]] = []
         for page_info, variant_label, variant_meta in kept_pages:
+            if ingestion_canceled():
+                break
             try:
                 result = self._ingest_page(inspection, creator_id, page_info, variant_label, variant_meta)
             except Exception as exc:  # One unavailable part must not discard its siblings' results.
@@ -395,6 +398,8 @@ class BilibiliIngestor:
         seen_urls: set[str] = set()
         total: int | None = None
         for page_no in range(1, 1_001):
+            if ingestion_canceled():
+                return video_urls
             api_url = self._wbi_signed_url(
                 COLLECTION_ARCHIVES_API,
                 {
@@ -481,6 +486,8 @@ class BilibiliIngestor:
         overrides: dict[str, str] = {}
         mixin_key = self._wbi_mixin_key()
         for page_no in range(1, page_count + 1):
+            if ingestion_canceled():
+                break
             api_url = self._wbi_signed_url(
                 "https://api.bilibili.com/x/space/wbi/arc/search",
                 {
@@ -833,6 +840,8 @@ class BilibiliIngestor:
         published_at_iso, published_at_raw = self._api_published_at(api_payload)
         results: list[dict[str, Any]] = []
         for page in pages:
+            if ingestion_canceled():
+                break
             canonical_key = self._canonical_item_key_from_identity(bvid=bvid, aid=aid, source_url=preflight.source_url, page=page)
             existing = self.db.get_item_by_key(canonical_key)
             item_id = existing["item_id"] if existing else stable_id("item", canonical_key)

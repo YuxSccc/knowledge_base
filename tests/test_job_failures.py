@@ -82,3 +82,59 @@ def test_empty_or_ignored_add_never_expands_original_target(pipeline):
     assert add_job(manager)["status"] == "succeeded"
     kb.extract.assert_not_called()
     kb.index.assert_not_called()
+
+
+@pytest.mark.parametrize("cancel_at", ["add", "extract", "normalize", "classify_series", "index"])
+def test_cancel_running_collection_stops_before_next_item_or_stage(pipeline, cancel_at):
+    manager, kb = pipeline
+    calls = []
+
+    def action(stage, item):
+        calls.append((stage, item))
+        if stage == cancel_at:
+            manager.cancel(manager.list()[0]["job_id"])
+        if stage == "add":
+            return [{"item_id": "a"}, {"item_id": "b"}]
+        return [{"item_id": item, "status": "succeeded"}]
+
+    stages = ["extract", "normalize", "classify_series", "index"]
+    for name in ["add", *stages]:
+        getattr(kb, name).side_effect = lambda item, stage=name: action(stage, item)
+    job = add_job(manager)
+    expected = [("add", "collection"), *((name, item) for name in stages for item in ("a", "b"))]
+    stop = next(i for i, (stage, _) in enumerate(expected) if stage == cancel_at)
+    assert calls == expected[:stop + 1]
+    assert job["status"] == "canceled"
+    assert job["results"][0]["status"] == "canceled"
+    assert len(job["steps"]) == len(calls)
+    assert all(step["status"] == "succeeded" for step in job["steps"])
+    assert job["errors"] == []
+
+
+def test_cancel_during_resume_download_stops_extract_and_following_targets(pipeline):
+    manager, kb = pipeline
+    kb.db.get_item.return_value = {"item_id": "first", "source_type": "bilibili_video", "source_url": "url"}
+    kb.extractor.raw_media_paths.return_value = (None, None)
+    kb.bilibili.retry_download.side_effect = lambda item: manager.cancel(manager.list()[0]["job_id"])
+    job = manager.create_resume(item_ids=["first", "second"], extract=True, normalize=True, classify_series=True, index=True)
+    assert job["status"] == "canceled"
+    assert [step["name"] for step in job["steps"]] == ["retry_download"]
+    assert [result["target"] for result in job["results"]] == ["first"]
+    kb.extract.assert_not_called()
+    kb.normalize.assert_not_called()
+
+
+def test_cancel_between_queue_and_pending_cannot_be_overwritten(pipeline, monkeypatch):
+    manager, kb = pipeline
+    mark = manager._mark
+
+    def cancel_before_mark(job_id, **kwargs):
+        if kwargs["status"] == "pending":
+            manager.cancel(job_id)
+        return mark(job_id, **kwargs)
+
+    monkeypatch.setattr(manager, "_mark", cancel_before_mark)
+    job = add_job(manager)
+    assert job["status"] == "canceled"
+    assert job["finished_at"]
+    kb.add.assert_not_called()

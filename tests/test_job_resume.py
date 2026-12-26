@@ -1,3 +1,4 @@
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -51,6 +52,71 @@ def resume(kb, item_id, *, extract=True):
     return AddJobManager(kb).create_resume(
         item_ids=[item_id], extract=extract, normalize=True, classify_series=False, index=False
     )
+
+
+def test_cancel_inside_a_season_stops_before_next_part_and_next_video(video):
+    kb, first, _, _ = video
+    manager = AddJobManager(kb)
+    kb.bilibili.list_collection_videos = Mock(return_value=[
+        "https://www.bilibili.com/video/BV1abcDEF123",
+        "https://www.bilibili.com/video/BV1abcDEF456",
+    ])
+    kb.bilibili.inspect = Mock(wraps=kb.bilibili.inspect)
+
+    def ingest(*args):
+        manager.cancel(manager.list()[0]["job_id"])
+        return {"item_id": first, "status": "transcribed"}
+
+    kb.bilibili._ingest_page = Mock(side_effect=ingest)
+    job = manager.create(targets=["https://space.bilibili.com/42/lists/456?type=season"],
+                         metadata_by_target={}, normalize=True, classify_series=True, index=True)
+    assert job["status"] == "canceled"
+    kb.bilibili.inspect.assert_called_once()
+    kb.bilibili._ingest_page.assert_called_once()
+    assert [row["item_id"] for row in job["steps"][0]["result"]] == [first]
+    kb.extract.assert_not_called()
+
+
+def test_cancel_inside_directory_is_scoped_to_the_job(video):
+    kb, _, _, _ = video
+    manager = AddJobManager(kb)
+    directory = kb.root / "documents"
+    directory.mkdir()
+    for name in ("a.txt", "b.txt"):
+        (directory / name).write_text(name)
+
+    def ingest(path):
+        manager.cancel(manager.list()[0]["job_id"])
+        return [{"status": "extracted", "title": path.name}]
+
+    kb._add_file = Mock(side_effect=ingest)
+    job = manager.create(targets=[str(directory)], metadata_by_target={}, normalize=True, classify_series=True, index=True)
+    assert job["status"] == "canceled"
+    assert [row["title"] for row in job["steps"][0]["result"]] == ["a.txt"]
+    assert len(kb.add(str(directory))) == 2
+
+
+def test_cancel_inside_group_does_not_advance_sync_cursor(video, monkeypatch):
+    kb, _, _, _ = video
+    manager = AddJobManager(kb)
+    client = Mock()
+    client.iter_topics.return_value = [{"create_time": "2026-04-01T01:00:00+08:00"}] * 2
+    monkeypatch.setattr("personal_kb.zsxq.ZsxqClient", lambda credentials: client)
+    monkeypatch.setattr("personal_kb.zsxq.resolve_rule_for_group", lambda group_id: Mock())
+    kb.zsxq._load_credentials = Mock()
+    kb.zsxq._sync_cutoff = Mock(return_value=datetime.fromisoformat("2026-01-01T00:00:00+08:00"))
+
+    def ingest(*args):
+        manager.cancel(manager.list()[0]["job_id"])
+        return [{"status": "extracted"}]
+
+    kb.zsxq._ingest_topic_matches = Mock(side_effect=ingest)
+    job = manager.create(targets=["https://wx.zsxq.com/group/42"], metadata_by_target={},
+                         normalize=True, classify_series=True, index=True)
+    assert job["status"] == "canceled"
+    kb.zsxq._ingest_topic_matches.assert_called_once()
+    assert kb.db.get_sync_state("zsxq_group", "42") is None
+    client.close.assert_called_once()
 
 
 @pytest.mark.parametrize("status", ["failed", "ignored", "unavailable"])

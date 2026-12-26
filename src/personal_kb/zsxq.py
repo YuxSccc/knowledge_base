@@ -16,7 +16,7 @@ import httpx
 from .config import AppPaths, Settings
 from .db import Database
 from .documents import LocalDocumentIngestor
-from .ingest_common import build_source_native, is_ready_item_status
+from .ingest_common import build_source_native, ingestion_canceled, is_ready_item_status
 from .storage import sha256_file
 
 logger = logging.getLogger(__name__)
@@ -272,6 +272,8 @@ class ZsxqIngestor:
             oldest_seen_dt: datetime | None = None
             scanned_topics = 0
             for topic in client.iter_topics(group_id):
+                if ingestion_canceled():
+                    return results
                 scanned_topics += 1
                 topic_dt = _parse_topic_datetime(topic.get("create_time"))
                 if oldest_seen_dt is None or topic_dt < oldest_seen_dt:
@@ -286,6 +288,9 @@ class ZsxqIngestor:
                     )
                     break
                 results.extend(self._ingest_topic_matches(client, group, group_url, topic, rule))
+                if ingestion_canceled():
+                    # A partial scan must not advance the successful sync cursor.
+                    return results
             self.db.upsert_sync_state(
                 {
                     "source_type": "zsxq_group",
@@ -394,6 +399,8 @@ class ZsxqIngestor:
                 )
 
         for file_info in _extract_topic_files(topic):
+            if ingestion_canceled():
+                break
             file_id = str(file_info.get("file_id") or "")
             if not file_id or not rule.include_file(group, topic, file_info):
                 continue

@@ -54,6 +54,28 @@ test("an active collection shows item progress and its current step above Add so
   await first.getByText("Normalize · Active note", { exact: true }).waitFor();
 });
 
+test("a running job can be canceled once while the current step finishes", async t => {
+  const running = job("active", "running");
+  let cancels = 0;
+  const page = await openConsole(t, "add", {
+    "/api/add-jobs": () => ({ jobs: [{ ...running, cancel_requested: !!cancels }] }),
+    "/api/add-jobs/active/cancel": req => {
+      assert.equal(req.method(), "POST");
+      cancels++;
+      return { ...running, cancel_requested: true };
+    },
+  });
+  const pipeline = page.getByRole("region", { name: "Pipeline Status" });
+  await pipeline.getByText("Running", { exact: true }).waitFor();
+  const cancel = pipeline.getByRole("button", { name: "Cancel" });
+  assert.equal(await cancel.count(), 1);
+  await cancel.click();
+  const pending = pipeline.getByRole("button", { name: "Canceling…" });
+  await pending.waitFor();
+  assert.equal(await pending.isDisabled(), true);
+  assert.equal(cancels, 1);
+});
+
 test("Resume submits only the selected failed item and displays the returned job", async t => {
   const failed = job("failed-collection", "completed_with_errors", { steps: [
     { name: "add", status: "failed", result: [

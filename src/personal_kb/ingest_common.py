@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import mimetypes
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +12,23 @@ from .utils import utc_now_iso
 
 READY_ITEM_STATUSES = frozenset({"downloaded", "extracted", "normalized", "transcribed"})
 SKIP_REINGEST_ITEM_STATUSES = frozenset({"unavailable", "ignored"})
+
+_cancel_check: ContextVar[Callable[[], bool] | None] = ContextVar("ingest_cancel_check", default=None)
+
+
+@contextmanager
+def ingest_cancellation(check: Callable[[], bool]) -> Iterator[None]:
+    """Scope cancellation to this job's nested imports, leaving other users of the same KB alone."""
+    token = _cancel_check.set(check)
+    try:
+        yield
+    finally:
+        _cancel_check.reset(token)
+
+
+def ingestion_canceled() -> bool:
+    check = _cancel_check.get()
+    return check is not None and check()
 
 
 def is_ready_item_status(status: Any) -> bool:

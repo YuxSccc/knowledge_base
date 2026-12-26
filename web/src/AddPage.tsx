@@ -622,8 +622,12 @@ function AddJobsView({ jobs, onCancel, onResume, blockedResumes }: {
               </span>
             </div>
             <div className="job-card-actions">
-              {["queued", "pending"].includes(job.status) && (
-                <button className="ghost compact" onClick={() => onCancel(job.job_id)}>Cancel</button>
+              {isActiveJob(job) && (
+                <button className="ghost compact" disabled={job.cancel_requested}
+                  title={job.status === "running" ? "当前操作完成后停止，不会启动下一条资料或下一阶段" : "取消排队"}
+                  onClick={() => onCancel(job.job_id)}>
+                  {job.cancel_requested ? "Canceling…" : "Cancel"}
+                </button>
               )}
               <small>{job.job_id.slice(0, 8)}</small>
             </div>

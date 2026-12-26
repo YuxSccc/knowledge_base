@@ -7,11 +7,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
+from .ingest_common import ingest_cancellation
 from .local_video import is_supported_local_video_path
 from .tencent_meeting import is_tencent_meeting_curl_recipe
 
 if TYPE_CHECKING:
     from .app import KnowledgeBaseApp
+
+
+class _JobCanceled(Exception):
+    """Stop at the next step boundary while keeping completed step results."""
 
 
 class AddJobLogHandler(logging.Handler):
@@ -160,12 +165,9 @@ class AddJobManager:
         handler = AddJobLogHandler(self, job_id, thread_id)
         logging.getLogger().addHandler(handler)
         try:
-            if self._is_canceled(job_id):
+            if not self._mark(job_id, status="pending", message="waiting for add pipeline lock"):
                 return
-            self._mark(job_id, status="pending", message="waiting for add pipeline lock")
             with self._execution_lock:
-                if self._is_canceled(job_id):
-                    return
                 self._run_locked(job_id)
         finally:
             logging.getLogger().removeHandler(handler)
@@ -177,7 +179,8 @@ class AddJobManager:
         resume = job.get("mode") == "resume_item"
         options = job["options"]
         had_error = False
-        self._mark(job_id, status="running", message="started")
+        if not self._mark(job_id, status="running", message="started"):
+            return
         for target_index, target in enumerate(job["targets"], start=1):
             if self._is_canceled(job_id):
                 break
@@ -189,12 +192,15 @@ class AddJobManager:
                     item_ids = self._prepare_resume(job_id, target_result, target, extract=options["extract"])
                 else:
                     metadata = job["metadata_by_target"].get(target) or {}
-                    added = self._run_step(job_id, target_result, "add", lambda: self._add_target(target, metadata))
+                    with ingest_cancellation(lambda: self._is_canceled(job_id)):
+                        added = self._run_step(job_id, target_result, "add", lambda: self._add_target(target, metadata))
                     target_result["add_results"] = added["result"]
                     if job.get("normalize_mode"):
                         # Unavailable videos also need the selection when resumed later.
                         all_ids = [row["item_id"] for row in added["result"] or [] if row.get("item_id")]
                         self.kb.db.set_normalize_mode(all_ids, job["normalize_mode"])
+                    if self._is_canceled(job_id):
+                        raise _JobCanceled
                     item_ids = _item_ids_from_add_result(added["result"])
 
                 # Each stage receives only items whose previous stage completed.
@@ -208,14 +214,15 @@ class AddJobManager:
                         if step["status"] == "succeeded":
                             ready.append(item_id)
                     item_ids = ready
+            except _JobCanceled:
+                if target_result["status"] != "failed":
+                    target_result["status"] = "canceled"
             except Exception as exc:  # noqa: BLE001
                 target_result.update(status="failed", error=str(exc))
                 self._append_error(job_id, {"target": target, "error": str(exc)})
             had_error = had_error or target_result["status"] == "failed"
             self._append_result(job_id, target_result)
         status = "completed_with_errors" if had_error else "succeeded"
-        if self._is_canceled(job_id):
-            status = "canceled"
         self._mark(job_id, status=status, message="finished", finished=True)
 
     def _prepare_resume(
@@ -297,12 +304,18 @@ class AddJobManager:
             )
         return self.kb.add(target)
 
-    def _mark(self, job_id: str, *, status: str, message: str, finished: bool = False) -> None:
-        payload: dict[str, Any] = {"status": status, "updated_at": _now_iso()}
-        if finished:
-            payload["finished_at"] = _now_iso()
-        self._update(job_id, **payload)
-        self.append_log(job_id, message)
+    def _mark(self, job_id: str, *, status: str, message: str, finished: bool = False) -> bool:
+        with self._lock:
+            job = self._jobs[job_id]
+            if job.get("cancel_requested"):
+                if not finished:
+                    return False
+                status = "canceled"
+            job["status"] = status
+            if finished:
+                job["finished_at"] = _now_iso()
+            self.append_log(job_id, message)
+            return True
 
     def _update(self, job_id: str, **updates: Any) -> None:
         with self._lock:
@@ -319,10 +332,11 @@ class AddJobManager:
 
     def _append_step(self, job_id: str, step: dict[str, Any]) -> None:
         with self._lock:
-            job = self._jobs.get(job_id)
-            if not job:
-                return
-            job["steps"] = [*(job.get("steps") or []), step]
+            job = self._jobs[job_id]
+            # Register the running step atomically with respect to cancel().
+            if job.get("cancel_requested"):
+                raise _JobCanceled
+            job["steps"].append(step.copy())
             job["updated_at"] = _now_iso()
 
     def _replace_last_step(self, job_id: str, step: dict[str, Any]) -> None:
