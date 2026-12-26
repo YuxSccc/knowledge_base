@@ -90,7 +90,7 @@ test("Library requests pages, searches all notes and keeps the filter when retur
   assert.equal(await page.getByRole("button", { name: "下一页" }).isDisabled(), true);
 });
 
-test("Library filters by health across the whole source and resumes only a missing index once", async t => {
+test("Library filters by health across the whole source and lets the server select the current resume stage", async t => {
   const requests = [];
   const queries = [];
   const page = await openConsole(t, "library", {
@@ -117,7 +117,7 @@ test("Library filters by health across the whole source and resumes only a missi
   await resume.click();
   await page.locator('a[href="#add"]').waitFor();
   assert.equal(await page.locator(".row-actions .secondary").isDisabled(), true);
-  assert.deepEqual(requests, [{ extract: false, normalize: false, classify_series: false, index: true }]);
+  assert.deepEqual(requests, [{}]);
   const filtered = page.waitForResponse(response => response.url().includes("source=pdf_document"));
   await page.getByLabel("来源", { exact: true }).selectOption("pdf_document");
   await filtered;

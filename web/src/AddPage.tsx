@@ -208,12 +208,12 @@ export function AddPage({
     }
   }
 
-  async function resumeItem(itemId: string, stage: string, options?: AddJob["options"]) {
+  async function resumeItem(itemId: string, retryJobId: string) {
     if (blockedResumes.has(itemId)) return;
     setResumingItems((items) => new Set([...items, itemId]));
     setJobsError("");
     try {
-      recordJob(await api.resumeItem(itemId, stage, options));
+      recordJob(await api.resumeItem(itemId, retryJobId));
     } catch (err) {
       setJobsError(String(err));
     } finally {
@@ -597,7 +597,7 @@ function jobPriority(job: AddJob) {
 function AddJobsView({ jobs, onCancel, onResume, blockedResumes }: {
   jobs: AddJob[];
   onCancel: (jobId: string) => void;
-  onResume: (itemId: string, stage: string, options?: AddJob["options"]) => void;
+  onResume: (itemId: string, retryJobId: string) => void;
   blockedResumes: Set<string>;
 }) {
   if (!jobs.length) {
@@ -660,14 +660,19 @@ function AddJobsView({ jobs, onCancel, onResume, blockedResumes }: {
 
 function JobProgress({ job, onResume, blockedResumes }: {
   job: AddJob;
-  onResume: (itemId: string, stage: string, options?: AddJob["options"]) => void;
+  onResume: (itemId: string, retryJobId: string) => void;
   blockedResumes: Set<string>;
 }) {
-  const { counts, items, active } = jobProgress(job);
+  if (!job.progress) return null;
+  const { counts, items, active } = job.progress;
   const failures = items.filter((item) => item.status === "failed");
   return (
     <div className="job-progress">
-      {active && <p className="job-active-step" role="status">{active}</p>}
+      {active && (
+        <p className="job-active-step" role="status">
+          {stepLabels[active.stage] || active.stage} · {active.label || "Discovering and ingesting source"}
+        </p>
+      )}
       {!!items.length && (
         <div className="job-progress-counts">
           <progress aria-label="Item progress" value={items.length - counts.remaining} max={items.length} />
@@ -683,23 +688,23 @@ function JobProgress({ job, onResume, blockedResumes }: {
         <details className="job-logs job-failures" open={failures.length <= 3}>
           <summary>Failed items ({failures.length})</summary>
           <ul>
-            {failures.map(({ key, label, error, resumeId, stage }) => (
+            {failures.map(({ key, label, error, resume_id: resumeId, stage }) => (
               <li key={key}>
                 <div>
                   <strong>{label}</strong>
-                  <p>{error}</p>
+                  <p>{stage !== "add" && (stepLabels[stage] || stage) + " · "}{error || "Failed"}</p>
                 </div>
                 {resumeId && (
                   <button
                     className="secondary compact"
                     disabled={blockedResumes.has(resumeId)}
-                    onClick={() => onResume(resumeId, stage ?? "extract", job.options)}
+                    onClick={() => onResume(resumeId, job.job_id)}
                   >Resume item</button>
                 )}
               </li>
             ))}
           </ul>
-          {failures.some((item) => !item.resumeId) && <a href="#library">Library</a>}
+          {failures.some((item) => !item.resume_id) && <a href="#library">Library</a>}
         </details>
       )}
       {!failures.length && job.errors?.length > 0 && <a href="#library">Library</a>}
@@ -707,70 +712,9 @@ function JobProgress({ job, onResume, blockedResumes }: {
   );
 }
 
-type JobProgressItem = {
-  key: string;
-  label: string;
-  status: "completed" | "failed" | "remaining" | "skipped";
-  error?: string;
-  resumeId?: string;
-  stage?: string;
-};
-
 const stepLabels: Record<string, string> = {
   add: "Add", retry_download: "Download", extract: "Extract", normalize: "Normalize", classify_series: "Series", index: "Index",
 };
-
-function jobProgress(job: AddJob) {
-  const items = new Map<string, JobProgressItem>();
-  const steps = job.steps?.length ? job.steps : (job.results || []).flatMap((target) =>
-    target.steps?.length ? target.steps : [{ name: "add", result: target.add_results }]
-  );
-  const lastStage = ["index", "classify_series", "normalize", "extract"]
-    .find((name) => job.options?.[name] !== false) ?? "retry_download";
-  let active = "";
-
-  for (const step of steps) {
-    const stage = stepLabels[step.name] || step.name;
-    if (step.name === "add" && Array.isArray(step.result)) {
-      for (const row of step.result) {
-        const itemId = typeof row.item_id === "string" ? row.item_id : "";
-        const failed = ["failed", "rejected", "blocked", "unavailable", "skipped_unavailable"].includes(row.status);
-        if (!itemId && !failed) continue;
-        const skipped = row.status === "ignored" || (
-          row.status === "skipped" && !["already_ingested", "duplicate_content_sha256"].includes(row.reason)
-        );
-        const key = itemId || `source:${row.source_url || items.size}`;
-        items.set(key, {
-          key,
-          label: row.title || itemId || row.source_url || "Source",
-          status: failed ? "failed" : skipped ? "skipped" : "remaining",
-          error: row.error || row.error_text || row.reason || row.status,
-          resumeId: itemId && ["failed", "unavailable"].includes(row.status) ? itemId : undefined,
-        });
-      }
-    }
-
-    const itemId = typeof step.item_id === "string" ? step.item_id : "";
-    if (itemId) {
-      const label = items.get(itemId)?.label || itemId;
-      const failed = step.status === "failed";
-      items.set(itemId, {
-        key: itemId,
-        label,
-        status: failed ? "failed" : step.status === "succeeded" && step.name === lastStage ? "completed" : "remaining",
-        error: failed ? `${stage} · ${step.error || "Failed"}` : undefined,
-        resumeId: failed ? itemId : undefined,
-        stage: step.name,
-      });
-    }
-    if (job.status === "running" && step.status === "running") {
-      active = itemId ? `${stage} · ${items.get(itemId)?.label}` : `${stage} · Discovering and ingesting source`;
-    }
-  }
-  const counts = { completed: 0, failed: 0, remaining: 0, skipped: 0 };
-  for (const item of items.values()) counts[item.status]++;
-  return { items: [...items.values()], counts, active };
-}
 
 function formatJobTarget(value: string | undefined) {
   const target = String(value || "").trim();

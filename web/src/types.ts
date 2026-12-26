@@ -21,6 +21,7 @@ export type ItemSummary = {
   health_label: string;
   health_reason: string;
   can_resume: boolean;
+  resume_from?: string | null;
   schema_version?: number;
   topic_card_count: number;
   source_shape: string;
@@ -230,7 +231,23 @@ export type AddPreset = {
   updated_at: string;
 };
 
+type ProgressStatus = "completed" | "failed" | "remaining" | "skipped";
+
+type JobProgress = {
+  counts: Record<ProgressStatus, number>;
+  active: { stage: string; label: string | null } | null;
+  items: Array<{
+    key: string;
+    label: string;
+    stage: string;
+    status: ProgressStatus;
+    error?: string | null;
+    resume_id?: string | null;
+  }>;
+};
+
 export type AddJob = {
+  progress?: JobProgress;
   job_id: string;
   normalize_mode?: NormalizeMode | null;
   mode?: string;

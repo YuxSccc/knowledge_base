@@ -88,12 +88,10 @@ export function LibraryPage({ confirmAction, hash }: {
   async function resumeItem(item: ItemSummary) {
     const id = item.item_id;
     if (submitting || submitted.includes(id)) return;
-    const stage = item.normalized_status === "succeeded" ? "index"
-      : item.normalized_status === "failed" ? "normalize" : "extract";
     setSubmitting(id);
     setError("");
     try {
-      await api.resumeItem(id, stage);
+      await api.resumeItem(id);
       setSubmitted(previous => [...previous, id]);
     } catch (err) {
       setError(String(err));

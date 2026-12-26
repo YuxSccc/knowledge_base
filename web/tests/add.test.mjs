@@ -12,32 +12,31 @@ function deferred() {
   return { promise, resolve };
 }
 
+function jobProgress(items = [], active = null) {
+  const counts = { completed: 0, failed: 0, remaining: 0, skipped: 0 };
+  for (const item of items) counts[item.status]++;
+  return { items, active, counts };
+}
+
 function job(jobId, status, fields = {}) {
   return {
     job_id: jobId, status, targets: [collection], current_target_index: 1, current_target: collection,
     options: { normalize: true, classify_series: true, index: true },
-    steps: [], results: [], errors: [], logs: [], created_at: timestamp, updated_at: timestamp,
+    progress: jobProgress(), steps: [], results: [], errors: [], logs: [], created_at: timestamp, updated_at: timestamp,
     ...fields,
   };
 }
 
 test("an active collection shows item progress and its current step above Add sources", async t => {
-  const rows = [
-    { item_id: "done", title: "Completed note", status: "downloaded" },
-    { item_id: "failed", title: "Failed note", status: "downloaded" },
-    { item_id: "active", title: "Active note", status: "downloaded" },
-    { item_id: "waiting", title: "Waiting note", status: "skipped", reason: "already_ingested" },
-    { source_url: "https://www.bilibili.com/video/unavailable", status: "failed", error: "Download rejected" },
-  ];
-  const steps = [
-    { name: "add", status: "failed", result: rows },
-    { name: "extract", item_id: "done", status: "succeeded" },
-    { name: "extract", item_id: "failed", status: "failed", error: "Transcript unavailable" },
-    { name: "extract", item_id: "active", status: "succeeded" },
-    { name: "normalize", item_id: "done", status: "succeeded" },
-    { name: "normalize", item_id: "active", status: "running" },
-  ];
-  const running = job("active-job", "running", { options: { classify_series: false, index: false }, steps });
+  const running = job("active-job", "running", {
+    progress: jobProgress([
+      { key: "done", label: "Completed note", status: "completed", stage: "normalize" },
+      { key: "failed", label: "Failed note", status: "failed", stage: "extract", error: "Transcript unavailable" },
+      { key: "active", label: "Active note", status: "remaining", stage: "normalize" },
+      { key: "waiting", label: "Waiting note", status: "remaining", stage: "extract" },
+      { key: "source:4", label: "Unavailable", status: "failed", stage: "add", error: "Download rejected" },
+    ], { stage: "normalize", label: "Active note" }),
+  });
   const page = await openConsole(t, "add", { "/api/add-jobs": { jobs: [job("older-job", "succeeded"), running] } });
   const pipeline = page.getByRole("region", { name: "Pipeline Status" });
   const first = pipeline.locator("article").first();
@@ -77,13 +76,10 @@ test("a running job can be canceled once while the current step finishes", async
 });
 
 test("Resume submits only the selected failed item and displays the returned job", async t => {
-  const failed = job("failed-collection", "completed_with_errors", { steps: [
-    { name: "add", status: "failed", result: [
-      { item_id: "retry-me", title: "Persisted note", status: "downloaded" },
-      { source_url: "https://www.bilibili.com/video/not-saved", status: "failed", error: "Source not saved" },
-    ] },
-    { name: "extract", item_id: "retry-me", status: "failed", error: "Extract failed" },
-  ] });
+  const failed = job("failed-collection", "completed_with_errors", { progress: jobProgress([
+    { key: "retry-me", label: "Persisted note", stage: "extract", status: "failed", error: "Extract failed", resume_id: "retry-me" },
+    { key: "source:1", label: "Missing source", stage: "add", status: "failed", error: "Source not saved" },
+  ]) });
   const requests = [];
   const page = await openConsole(t, "add", {
     "/api/add-jobs": req => {
@@ -108,12 +104,10 @@ test("Resume submits only the selected failed item and displays the returned job
 });
 
 test("a saved failed download can resume from Add without replaying its collection", async t => {
-  const failed = job("download", "completed_with_errors", { steps: [
-    { name: "add", status: "failed", result: [
-      { item_id: "part2", status: "failed", error: "Interrupted download" },
-      { status: "failed", error: "No record" },
-    ] },
-  ] });
+  const failed = job("download", "completed_with_errors", { progress: jobProgress([
+    { key: "part2", label: "Part 2", stage: "add", status: "failed", error: "Interrupted download", resume_id: "part2" },
+    { key: "source:1", label: "Missing source", stage: "add", status: "failed", error: "No record" },
+  ]) });
   const requests = [];
   const page = await openConsole(t, "add", {
     "/api/add-jobs": { jobs: [failed] },
@@ -127,7 +121,7 @@ test("a saved failed download can resume from Add without replaying its collecti
   assert.equal(await retry.count(), 1);
   await retry.click();
   await page.getByText("Queued", { exact: true }).first().waitFor();
-  assert.deepEqual(requests, [{ extract: true, normalize: true, classify_series: true, index: true }]);
+  assert.deepEqual(requests, [{ retry_job_id: "download" }]);
 });
 
 test("Add job polling stays single-flight and stops once the jobs finish", async t => {
@@ -200,10 +194,12 @@ test("a list request in flight keeps its other jobs and the newly returned job",
   assert.equal(await pipeline.getByText(newTarget, { exact: true }).isVisible(), true);
 });
 
-test("Retry starts at the failed stage and respects the job's disabled stages", async t => {
+test("Retry sends the original job id and leaves stage selection to the server", async t => {
   const failed = job("failed-normalize", "completed_with_errors", {
     options: { extract: true, normalize: true, classify_series: false, index: true },
-    steps: [{ name: "normalize", item_id: "one", status: "failed", error: "Interrupted" }],
+    progress: jobProgress([
+      { key: "one", label: "One", stage: "normalize", status: "failed", error: "Interrupted", resume_id: "one" },
+    ]),
   });
   const requests = [];
   const page = await openConsole(t, "add", {
@@ -215,7 +211,7 @@ test("Retry starts at the failed stage and respects the job's disabled stages", 
   });
   await page.getByRole("button", { name: "Resume item" }).click();
   await page.getByText("Queued", { exact: true }).first().waitFor();
-  assert.deepEqual(requests, [{ extract: false, normalize: true, classify_series: false, index: true }]);
+  assert.deepEqual(requests, [{ retry_job_id: "failed-normalize" }]);
 });
 
 test("consecutive Tencent meetings submit independent titles, speakers and organizations", async t => {
