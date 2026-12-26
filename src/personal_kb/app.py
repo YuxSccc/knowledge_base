@@ -14,7 +14,7 @@ from .bilibili import BilibiliIngestor, is_bilibili_creator_url
 from .config import AppPaths, Settings
 from .db import Database
 from .documents import LocalDocumentIngestor, LocalDocumentUserMeta, is_supported_document_path
-from .extract import ExtractionService
+from .extract import ExtractionService, extraction_lock
 from .exporter import Exporter
 from .ingest_common import ingestion_canceled, is_ready_item_status, is_skip_reingest_item_status
 from .local_video import LocalVideoIngestor, LocalVideoUserMeta, is_supported_local_video_path
@@ -363,10 +363,10 @@ class KnowledgeBaseApp:
         errors: list[dict[str, str]] = []
         note_count = 0
         store = self.normalizer.batch_store
-        with self.index_service.index_lock():
-            for item in items:
-                item_id = str(item["item_id"])
-                item_dir = item_paths(self.paths, item_id).item_dir
+        for item in items:
+            item_id = str(item["item_id"])
+            item_dir = item_paths(self.paths, item_id).item_dir
+            with extraction_lock(self.paths, item_id), self.index_service.index_lock():
                 with store.item_lock(item_id, blocking=True):
                     # Retain the row for retry even if only part of the tree could be removed.
                     try:

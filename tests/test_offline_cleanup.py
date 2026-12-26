@@ -10,6 +10,8 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from filelock import FileLock, Timeout
+
 SRC = Path(__file__).resolve().parents[1] / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
@@ -18,7 +20,7 @@ from personal_kb.app import KnowledgeBaseApp
 from personal_kb.ingest_common import register_file_asset
 from personal_kb.retrieval.embedding_identity import EmbeddingSpace
 from personal_kb.retrieval.local_index import LocalIndex
-from personal_kb.storage import item_paths, write_json
+from personal_kb.storage import item_paths, stable_id, write_json
 
 NOW = "2026-06-01T00:00:00+00:00"
 INDEX_CLIENT = "personal_kb.retrieval.indexing.LocalIndex"
@@ -86,6 +88,39 @@ class OfflineCleanupTests(unittest.TestCase):
             }
         )
         return raw_path
+
+    def test_extract_skips_deleted_snapshot_and_continues_with_next_item(self) -> None:
+        self._seed("item_removed")
+        self._seed("item_current")
+        snapshots = [self.app.db.get_item(item_id) for item_id in ("item_removed", "item_current")]
+        self.app.delete_item("item_removed")
+
+        removed, current = self.app.extractor.extract_items(snapshots, force=True)
+
+        self.assertFalse(item_paths(self.app.paths, "item_removed").item_dir.exists())
+        self.assertIsNone(self.app.db.get_item("item_removed"))
+        self.assertEqual(removed["status"], "skipped")
+        self.assertEqual(removed["reason"], "item_deleted")
+        self.assertEqual(current["status"], "extracted")
+
+    def test_item_delete_acquires_extraction_lock_before_index_lock(self) -> None:
+        self._seed("item_doc")
+        lock_name = stable_id("item", "item_doc", length=32)
+        extraction_lock = FileLock(self.app.paths.tool_cache_dir / "extract_locks" / f"{lock_name}.lock")
+        index_lock = self.app.index_service.index_lock
+
+        def check_lock_order():
+            with self.assertRaises(Timeout), extraction_lock.acquire(timeout=0):
+                pass
+            return index_lock()
+
+        with (
+            patch.object(self.app.index_service, "index_lock", side_effect=check_lock_order) as acquire,
+            patch.object(self.app.index_service, "delete_items_best_effort"),
+        ):
+            result = self.app.delete_item("item_doc")
+        acquire.assert_called_once()
+        self.assertEqual(result["count"], 1)
 
     def test_failed_file_delete_does_not_discard_note_or_index_state(self) -> None:
         path = self._seed("item_locked")

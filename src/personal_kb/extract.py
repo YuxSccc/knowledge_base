@@ -41,6 +41,13 @@ class _ExtractionStage:
     invalidate_note: bool = True
 
 
+def extraction_lock(paths: AppPaths, item_id: str) -> FileLock:
+    """Serialize extraction and full deletion before either takes the index lock."""
+    locks = paths.tool_cache_dir / "extract_locks"
+    locks.mkdir(parents=True, exist_ok=True)
+    return FileLock(locks / f"{stable_id('item', item_id, length=32)}.lock")
+
+
 class ExtractionService:
     """Rebuild extracted artifacts from already-ingested raw assets.
 
@@ -77,16 +84,23 @@ class ExtractionService:
 
     def extract_item(self, item: dict[str, Any], *, force: bool = False, visual: bool = True) -> dict[str, Any]:
         item_id = str(item["item_id"])
-        locks = self.paths.tool_cache_dir / "extract_locks"
-        locks.mkdir(parents=True, exist_ok=True)
-        with FileLock(locks / f"{stable_id('item', item_id, length=32)}.lock"):
+        with extraction_lock(self.paths, item_id):
             return self._extract_item(item, force=force, visual=visual)
 
     def _extract_item(self, item: dict[str, Any], *, force: bool, visual: bool) -> dict[str, Any]:
         item_id = str(item["item_id"])
         paths = item_paths(self.paths, item_id)
         cleanup = self._publish_extraction(item, paths.extracted_dir)
-        item = self.db.get_item(item_id) or item
+        current = self.db.get_item(item_id)
+        if current is None:
+            return {
+                "item_id": item_id,
+                "title": item.get("title"),
+                "source_type": item.get("source_type"),
+                "status": "skipped",
+                "reason": "item_deleted",
+            }
+        item = current
         source_type = str(item.get("source_type") or "")
         paths.ensure()
 
