@@ -595,7 +595,9 @@ localwebctl logs kb
 ### 页面与常用操作
 
 - [Ask](http://127.0.0.1:8000/#ask) 展示回答与历史记录。Evidence 按来源分组保留引用时的摘要，点击卡片可打开对应笔记。展开 Diagnostics 可查看 Retrieval 各阶段的候选标题和得分，以及 Schema 中的查询条件和可回答性。
-- [Library](http://127.0.0.1:8000/#library) 每页 50 条。搜索覆盖全库的标题、作者、摘要、来源类型和 item ID。按来源或作者缩小范围后，状态计数会随之更新。选择「待处理」或「失败」可查看需要处理的记录。Normalize 已成功的条目点「继续」只补索引。
+- [Library](http://127.0.0.1:8000/#library) 默认在「资料」中搜索标题、作者、摘要、来源类型和 item ID，每页 50 条。按来源或作者缩小范围后，状态计数会随之更新。选择「待处理」或「失败」可查看需要处理的记录。Normalize 已成功的条目点「继续」只补索引。
+- 切到「笔记」可搜 Normalize 后的正文、卡片和表格。「原文」搜已提取的文档或视频转写，尚未 Normalize 的内容也可查。多个关键词用空格分隔，须在同一篇内同时出现。点击片段定位上下文，原文包含页码或时间戳时会随结果显示。可复制浏览器地址分享给本机其他对话。
+- 全文搜索在服务进程中按需缓存，首次搜索原文时需要读盘，先限定作者或来源可以缩小范围。普通 Library 浏览不会预读原文。该功能不依赖模型或 Ask 的混合检索索引。
 - [Add](http://127.0.0.1:8000/#add) 支持链接、本地路径、文件上传和腾讯会议的 `Copy as cURL (bash)`。Pipeline Status 优先展示活动任务。获取合集的条目清单后显示逐项进度。对有 item ID 的失败步骤，可点 Resume item 从该步骤继续。未成功保存的来源可能需要重新添加。
 - [Series](http://127.0.0.1:8000/#series) 管理 series 定义并支持全量重扫。
 - [Settings](http://127.0.0.1:8000/#settings) 在 Models 中设置共用模型，在 Tasks 中确认 Query parsing、Answer、Normalize 和 Video 的实际选择。Connections 管理 API 和来源登录，Advanced 包含独立的 API 回答模型、Embedding、检索和运行参数。修改与 Reset 一起点 Save changes 保存。服务会先校验整组改动，校验失败时保留草稿和原配置。

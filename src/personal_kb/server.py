@@ -23,6 +23,7 @@ from .app import KnowledgeBaseApp
 from .auth import BilibiliAuthService, BilibiliQrSession, ZsxqAuthService
 from .config import NORMALIZE_MODES, AppPaths, NormalizeMode, Settings
 from .documents import SUPPORTED_DOCUMENT_SUFFIXES
+from .fulltext import register_fulltext_routes
 from .local_video import SUPPORTED_LOCAL_VIDEO_SUFFIXES
 from .library import Library, item_summary
 from .server_jobs import AddJobManager
@@ -117,6 +118,8 @@ def create_app(root: Path | None = None) -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    register_fulltext_routes(app, kb)
 
     @app.get("/api/health")
     def health() -> dict[str, Any]:

@@ -132,7 +132,7 @@ export const api = {
   }
 };
 
-async function request<T>(input: string, init?: RequestInit): Promise<T> {
+export async function request<T>(input: string, init?: RequestInit): Promise<T> {
   const response = await fetch(input, init);
   const contentType = response.headers.get("content-type") || "";
   if (!response.ok) {

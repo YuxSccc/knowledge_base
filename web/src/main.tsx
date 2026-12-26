@@ -11,7 +11,8 @@ import { type ConfirmRequest, ConfirmDialog } from "./controls";
 import "./styles.css";
 
 function App() {
-  const [page, setPage] = useState<Page>(() => pageFromHash());
+  const [hash, setHash] = useState(() => window.location.hash);
+  const page = pageFromHash(hash);
   const [theme, setTheme] = useState<"light" | "dark">(() => loadTheme());
   const [askItemId, setAskItemId] = useState<string | null>(null);
   const [askCardIndex, setAskCardIndex] = useState<number | null>(null);
@@ -34,7 +35,7 @@ function App() {
   }, [theme]);
 
   useEffect(() => {
-    const onHashChange = () => setPage(pageFromHash());
+    const onHashChange = () => setHash(window.location.hash);
     window.addEventListener("hashchange", onHashChange);
     if (!window.location.hash) {
       window.history.replaceState(null, "", "#ask");
@@ -156,7 +157,7 @@ function App() {
         />
       )}
 
-      {page === "library" && <LibraryPage confirmAction={confirmAction} />}
+      {page === "library" && <LibraryPage confirmAction={confirmAction} hash={hash} />}
       {page === "add" && <AddPage confirmAction={confirmAction} />}
       {page === "series" && <SeriesPage confirmAction={confirmAction} />}
       {page === "settings" && <SettingsPage />}
@@ -165,8 +166,9 @@ function App() {
   );
 }
 
-function pageFromHash(): Page {
-  const value = window.location.hash.replace(/^#/, "");
+function pageFromHash(hash: string): Page {
+  const value = hash.replace(/^#/, "");
+  if (value.startsWith("library?")) return "library";
   return value === "library" || value === "add" || value === "ask" || value === "series" || value === "settings" ? value : "ask";
 }
 
