@@ -45,20 +45,8 @@ class KnowledgeBaseApp:
         self.paths = AppPaths.from_root(self.root)
         self.paths.ensure()
         self.db = Database(self.paths.meta_db)
-        self.settings = self._load_settings()
-        self.bilibili = BilibiliIngestor(self.root, self.paths, self.settings, self.db)
-        self.documents = LocalDocumentIngestor(self.root, self.paths, self.settings, self.db)
-        self.local_video = LocalVideoIngestor(self.root, self.paths, self.settings, self.db)
-        self.xiaohongshu = XiaohongshuReplayIngestor(self.root, self.paths, self.settings, self.db)
-        self.youtube = YouTubeIngestor(self.root, self.paths, self.settings, self.db)
-        self.tencent_meeting = TencentMeetingRecordingIngestor(self.root, self.paths, self.settings, self.db)
-        self.zsxq = ZsxqIngestor(self.root, self.paths, self.settings, self.db, self.documents)
         self.exporter = Exporter()
-        self.normalizer = NormalizationService(root=self.root, paths=self.paths, settings=self.settings, db=self.db)
-        self.extractor = ExtractionService(root=self.root, paths=self.paths, settings=self.settings, db=self.db)
-        self._index_service: IndexService | None = None
-        self._retrieval_service: RetrievalService | None = None
-        self._answer_service: AnswerService | None = None
+        self.reload_settings()
         self._url_routes = [
             UrlRoute("bilibili_collection", self._is_bilibili_collection_url, self._add_bilibili_collection),
             UrlRoute("bilibili_space", self._is_bilibili_space_url, self._add_bilibili_space),
@@ -78,10 +66,13 @@ class KnowledgeBaseApp:
         self.tencent_meeting = TencentMeetingRecordingIngestor(self.root, self.paths, self.settings, self.db)
         self.zsxq = ZsxqIngestor(self.root, self.paths, self.settings, self.db, self.documents)
         self.normalizer = NormalizationService(root=self.root, paths=self.paths, settings=self.settings, db=self.db)
-        self.extractor = ExtractionService(root=self.root, paths=self.paths, settings=self.settings, db=self.db)
-        self._index_service = None
-        self._retrieval_service = None
-        self._answer_service = None
+        self.index_service = IndexService(paths=self.paths, settings=self.settings, db=self.db)
+        self.item_cleanup = ItemCleanup(self.paths, self.db, self.normalizer, self.index_service)
+        self.extractor = ExtractionService(
+            root=self.root, paths=self.paths, settings=self.settings, db=self.db, item_cleanup=self.item_cleanup,
+        )
+        self._retrieval_service: RetrievalService | None = None
+        self._answer_service: AnswerService | None = None
         return self.settings
 
     def _load_settings(self) -> Settings:
@@ -340,7 +331,7 @@ class KnowledgeBaseApp:
         return self.delete_resolved_notes(items)
 
     def delete_resolved_notes(self, items: list[dict[str, Any]]) -> dict[str, Any]:
-        return self._item_cleanup().delete_notes(items)
+        return self.item_cleanup.delete_notes(items)
 
     def delete_item(
         self, target: str | None = None, *, delete_all: bool = False, allow_multiple: bool = False
@@ -352,10 +343,7 @@ class KnowledgeBaseApp:
         return result
 
     def delete_resolved_items(self, items: list[dict[str, Any]]) -> dict[str, Any]:
-        return self._item_cleanup().delete_items(items)
-
-    def _item_cleanup(self) -> ItemCleanup:
-        return ItemCleanup(self.paths, self.db, self.normalizer, self.index_service)
+        return self.item_cleanup.delete_items(items)
 
     def classify_series(self, target: str | None = None) -> list[dict[str, Any]]:
         items = self._resolve_items(target)
@@ -591,12 +579,6 @@ class KnowledgeBaseApp:
 
     def _is_bilibili_video_url(self, url: str) -> bool:
         return "bilibili.com/video/" in url or "bilibili.com/cheese/play/" in url or "b23.tv/" in url
-
-    @property
-    def index_service(self) -> IndexService:
-        if self._index_service is None:
-            self._index_service = IndexService(paths=self.paths, settings=self.settings, db=self.db)
-        return self._index_service
 
     @property
     def retrieval_service(self) -> RetrievalService:

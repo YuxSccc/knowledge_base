@@ -22,7 +22,6 @@ from .pdf_images import PdfImageExtractionService
 from .retrieval.indexing import IndexService
 from .storage import item_paths, rel_path, sha256_file, write_json
 from .tencent_meeting import TencentMeetingRecordingIngestor
-from .transcription import Transcriber
 from .utils import utc_now_iso
 from .visual_extraction import VideoVisualExtractionService
 from .xiaohongshu import XiaohongshuReplayIngestor
@@ -48,12 +47,13 @@ class ExtractionService:
     frame selection and recognition stay in normalize batch stages.
     """
 
-    def __init__(self, *, root: Path, paths: AppPaths, settings: Settings, db: Database) -> None:
+    def __init__(
+        self, *, root: Path, paths: AppPaths, settings: Settings, db: Database, item_cleanup: ItemCleanup | None = None,
+    ) -> None:
         self.root = root
         self.paths = paths
         self.settings = settings
         self.db = db
-        self.transcriber = Transcriber(settings)
         self.bilibili = BilibiliIngestor(root, paths, settings, db)
         self.documents = LocalDocumentIngestor(root, paths, settings, db)
         self.local_video = LocalVideoIngestor(root, paths, settings, db)
@@ -62,9 +62,12 @@ class ExtractionService:
         self.tencent_meeting = TencentMeetingRecordingIngestor(root, paths, settings, db)
         self.visual = VideoVisualExtractionService(root=root, paths=paths, settings=settings, db=db)
         self.pdf_images = PdfImageExtractionService(root=root, paths=paths, db=db)
-        self.normalizer = NormalizationService(root=root, paths=paths, settings=settings, db=db)
-        self.indexer = IndexService(paths=paths, settings=settings, db=db)
-        self.item_cleanup = ItemCleanup(paths, db, self.normalizer, self.indexer)
+        # Standalone extraction has no application to supply these services.
+        self.item_cleanup = item_cleanup or ItemCleanup(
+            paths, db,
+            NormalizationService(root=root, paths=paths, settings=settings, db=db),
+            IndexService(paths=paths, settings=settings, db=db),
+        )
 
     def extract_items(
         self,

@@ -105,7 +105,7 @@ class ExtractTests(unittest.TestCase):
         register_file_asset(self.db, root=self.root, item_id="item_extract_doc", asset_type="raw_document", path=raw_path, metadata_json={"kind": "document"})
         self._write_succeeded_note("item_extract_doc")
 
-        with patch.object(self.service.indexer, "delete_items", return_value={"status": "deleted"}) as delete_mock:
+        with patch.object(self.service.item_cleanup.indexer, "delete_items", return_value={"status": "deleted"}) as delete_mock:
             results = self.service.extract_items([item])
 
         self.assertEqual(results[0]["status"], "extracted")
@@ -128,7 +128,7 @@ class ExtractTests(unittest.TestCase):
             patch.object(self.service.bilibili.media, "ensure_probe") as probe_mock,
             patch.object(self.service.bilibili.media, "ensure_transcript") as transcript_mock,
             patch.object(self.service.visual, "ensure_ocr_artifacts") as visual_mock,
-            patch.object(self.service.indexer, "delete_items", return_value={"status": "deleted"}) as delete_mock,
+            patch.object(self.service.item_cleanup.indexer, "delete_items", return_value={"status": "deleted"}) as delete_mock,
         ):
             results = self.service.extract_items([item])
 
@@ -159,7 +159,7 @@ class ExtractTests(unittest.TestCase):
             }
         )
 
-        with patch.object(self.service.indexer, "delete_items", return_value={"status": "deleted"}) as delete_mock:
+        with patch.object(self.service.item_cleanup.indexer, "delete_items", return_value={"status": "deleted"}) as delete_mock:
             result = self.service.extract_item(item)
 
         self.assertEqual(result["status"], "extracted")

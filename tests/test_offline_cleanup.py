@@ -35,6 +35,20 @@ class OfflineCleanupTests(unittest.TestCase):
         self.app = KnowledgeBaseApp(self.root)
         self.addCleanup(lambda: self.app.db.close())
 
+    def test_settings_reload_rebinds_one_cleanup_for_extract_and_manual_delete(self) -> None:
+        original = self.app.item_cleanup
+        self.assertIs(original, self.app.extractor.item_cleanup)
+        self.app.reload_settings()
+        cleanup = self.app.item_cleanup
+        self.assertIsNot(original, cleanup)
+        self.assertIs(cleanup, self.app.extractor.item_cleanup)
+        self.assertIs(cleanup.normalizer, self.app.normalizer)
+        self.assertIs(cleanup.indexer, self.app.index_service)
+        with patch.object(self.app.normalizer, "delete_notes", return_value={"count": 0}) as delete:
+            self.app.delete_resolved_notes([])
+            self.app.extractor.item_cleanup.remove_local_notes([], after_extraction=True)
+        self.assertEqual(delete.call_count, 2)
+
     def _seed(self, item_id: str, *, source_type: str = "text_document") -> Path:
         self.app.db.upsert_item(
             {
@@ -398,7 +412,7 @@ if phase == "between_renames":
     with patch.object(Path, "rename", interrupt_rename):
         app.extract("item_doc", force=True)
 elif phase == "before_note_invalidation":
-    with patch.object(app.extractor.normalizer, "delete_notes", side_effect=lambda item_ids: os._exit(19)):
+    with patch.object(app.normalizer, "delete_notes", side_effect=lambda item_ids: os._exit(19)):
         app.extract("item_doc", force=True)
 else:
     def interrupt_ready(path, payload):
