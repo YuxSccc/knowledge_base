@@ -29,6 +29,7 @@ from .youtube import YouTubeIngestor, is_youtube_video_url
 from .zsxq import ZsxqIngestor, extract_zsxq_group_id, is_zsxq_group_url
 
 logger = logging.getLogger(__name__)
+_ITEM_ID = re.compile(r"item_[0-9a-f]{16}")
 
 
 @dataclass(frozen=True)
@@ -305,7 +306,7 @@ class KnowledgeBaseApp:
                 raise ValueError("normalize --collect-only does not support target; it only collects pending batch results")
             return self.normalizer.collect_batch_updates()
         items = self._resolve_items(target)
-        if not items and target is not None:
+        if not items and target is not None and not _ITEM_ID.fullmatch(target):
             logger.info("normalize target not ingested yet; adding first target=%s", target)
             self.add(target)
             items = self._resolve_items(target)
@@ -471,6 +472,13 @@ class KnowledgeBaseApp:
         if target is None:
             return self.db.list_items()
 
+        # A worker passes a resolved ID. Even after deletion it must not turn
+        # into a folder, an author or a fresh import. Use ./ for a literal path.
+        if target.startswith("item_"):
+            item = self.db.get_item(target)
+            if item or _ITEM_ID.fullmatch(target):
+                return [item] if item else []
+
         path = self._resolve_existing_local_path(target)
         if path is not None:
             if path.is_dir():
@@ -506,8 +514,7 @@ class KnowledgeBaseApp:
                     return [item] if item else []
 
         if target.startswith("item_"):
-            item = self.db.get_item(target)
-            return [item] if item else []
+            return []
 
         tencent_meeting_id = self._extract_tencent_meeting_recording_id(target)
         if tencent_meeting_id:
