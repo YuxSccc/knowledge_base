@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from personal_kb.app import KnowledgeBaseApp
 from personal_kb.fulltext import register_fulltext_routes
+from personal_kb.library import Library
 
 
 STAMP = "2026-09-01T16:30:00+00:00"
@@ -62,7 +63,7 @@ def _item(kb, item_id="doc", *, source="pdf_document", published=STAMP):
     return extracted
 
 
-def _note(kb, item_id="doc", *, version=3, summary="稳健", status="succeeded"):
+def _note(kb, item_id="doc", *, version=3, summary="稳健", status="succeeded", creator="Alpha 研究组"):
     kb.db.upsert_normalized_note(
         {
             "note_id": "note_" + item_id,
@@ -76,7 +77,7 @@ def _note(kb, item_id="doc", *, version=3, summary="稳健", status="succeeded")
             "note_json": {
                 "schema_version": version,
                 "canonical_title": "研究纪要",
-                "inferred_creator": "Alpha 研究组",
+                "inferred_creator": creator,
                 "source_url": "private",
                 "doc_summary": summary,
                 "canonical_terms": ["利差"],
@@ -168,6 +169,24 @@ def test_unprocessed_video_and_text_fallback_support_exact_paging(kb):
     assert client.get(SEARCH, params={"scope": "source", "q": "GPU"}).json()["total"] == 0
 
 
+@pytest.mark.parametrize("scope", ["meta", "note", "source"])
+def test_creator_matches_library_display_name_and_optional_contiguous_substring(kb, scope):
+    for i, name in enumerate(["John Lee", "John Lee II", "Lee John", "John Kay Lee", "john lee"]):
+        path = _item(kb, str(i))
+        (path / "source_text.txt").write_text("稳健", encoding="utf-8")
+        _note(kb, str(i), creator=name)
+    library = Library(kb.db).list_items(page=1, creator="John Lee")
+    expected = {row["item_id"] for row in library["items"]}
+    assert expected == {"0"}
+    client = _client(kb)
+    params = {"q": "稳健", "scope": scope, "creator": "John Lee"}
+    result = client.get(SEARCH, params=params).json()
+    assert {row["item_id"] for row in result["hits"]} == expected
+    partial = client.get(SEARCH, params={**params, "creator_match": "contains"}).json()
+    assert {row["item_id"] for row in partial["hits"]} == {"0", "1", "4"}
+    assert client.get(SEARCH, params={**params, "creator_match": "other"}).status_code == 422
+
+
 def test_meta_filter_by_inclusive_shanghai_day_and_page(kb):
     for i, published in enumerate(["2026-09-01T15:59:59Z", STAMP, "2026-09-02T15:59:59Z", "2026-09-02T16:00:00Z"]):
         _item(kb, str(i), published=published)
@@ -179,6 +198,7 @@ def test_meta_filter_by_inclusive_shanghai_day_and_page(kb):
         params={
             "scope": "meta",
             "creator": "pHa",
+            "creator_match": "contains",
             "after": "2026-09-02",
             "before": "2026-09-02",
             "source": "pdf_document",

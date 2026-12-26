@@ -31,7 +31,10 @@ export function FullTextResults({
   const [state, setState] = useState<SearchState>();
   const keyword = query.trim();
   const params = new URLSearchParams({ q: keyword, scope, limit: String(PAGE_SIZE), offset: String(offset) });
-  if (creator) params.set("creator", creator);
+  if (creator) {
+    params.set("creator", creator);
+    params.set("creator_match", "exact");
+  }
   if (source) params.set("source", source);
   const paramString = params.toString();
   const key = paramString + "#" + refreshIndex;

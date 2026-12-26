@@ -71,11 +71,16 @@ class Reader:
         page["url"] = self._link(page, around)
         return page
 
-    def by_creator(self, creator: str) -> Iterator[str]:
+    def by_creator(self, creator: str, *, creator_match: str = "exact") -> Iterator[str]:
         offset = 0
         while True:
-            page = self.search(scope="meta", creator=creator, offset=offset, limit=200)
+            page = self.search(scope="meta", creator=creator, creator_match=creator_match, offset=offset, limit=200)
             for hit in page["hits"]:
+                # Older servers ignore creator_match. Verify all pages before writing any files.
+                name = hit["creator"]
+                matches = name == creator if creator_match == "exact" else creator.casefold() in name.casefold()
+                if not matches:
+                    raise ValueError("Unexpected creator in search results. Check the server version before exporting.")
                 yield hit["item_id"]
             offset += len(page["hits"])
             if not page["hits"] or offset >= page["total"]:
@@ -101,12 +106,20 @@ class Reader:
         return target
 
 
+def _add_creator_filter(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--creator", help="Creator display name, as shown in Library")
+    parser.add_argument(
+        "--creator-match", choices=("exact", "contains"), default="exact",
+        help="Match the full name (default) or a case-insensitive substring",
+    )
+
+
 def add_reader_commands(parser: argparse.ArgumentParser) -> None:
     commands = parser.add_subparsers(dest="reader_action", required=True)
     search = commands.add_parser("search", help="Search local KB text without calling any model")
     search.add_argument("query", nargs="?", default="")
     search.add_argument("--scope", choices=("meta", "note", "source", "all"), default="note")
-    search.add_argument("--creator", help="Creator name or substring")
+    _add_creator_filter(search)
     search.add_argument("--source", help="Exact source type, e.g. bilibili_video")
     search.add_argument("--after", help="Inclusive publication date YYYY-MM-DD (Asia/Shanghai)")
     search.add_argument("--before", help="Inclusive publication date YYYY-MM-DD (Asia/Shanghai)")
@@ -121,7 +134,7 @@ def add_reader_commands(parser: argparse.ArgumentParser) -> None:
         read.add_argument("--limit", type=int, default=8000, help="Up to 64000 characters")
     export = commands.add_parser("export-notes", help="Save selected normalized notes as Markdown")
     export.add_argument("item_ids", nargs="*")
-    export.add_argument("--creator", help="Export all notes matching this creator substring")
+    _add_creator_filter(export)
     export.add_argument("--output-dir", type=Path, required=True)
 
 
@@ -135,6 +148,7 @@ def run_reader(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int
                 q=args.query,
                 scope=args.scope,
                 creator=args.creator,
+                creator_match=args.creator_match,
                 source=args.source,
                 after=args.after,
                 before=args.before,
@@ -150,7 +164,7 @@ def run_reader(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int
             creator = (args.creator or "").strip()
             if bool(creator) == bool(args.item_ids):
                 parser.error("specify item IDs or a nonempty --creator, exclusively")
-            ids = dict.fromkeys(args.item_ids or reader.by_creator(creator))
+            ids = dict.fromkeys(args.item_ids or reader.by_creator(creator, creator_match=args.creator_match))
             if not ids:
                 raise ValueError("No matching items")
             args.output_dir.mkdir(parents=True, exist_ok=True)

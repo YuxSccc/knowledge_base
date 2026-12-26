@@ -107,6 +107,7 @@ def test_search_from_another_project_and_read_context(monkeypatch, tmp_path, cap
         (hit,) = json.loads(capsys.readouterr().out)["hits"]
         assert "#library?item=a&scope=source&start=3" in hit["url"]
         assert calls[0][1]["q"] == "执行 偏差" and calls[0][1]["creator"] == "讲者"
+        assert calls[0][1]["creator_match"] == "exact"
         assert calls[0][1]["after"] == "2026-01-01"
         assert cli.main(["reader", "source", "a", "--start", "3", "--limit", "4"]) == 0
         assert json.loads(capsys.readouterr().out)["text"] == "原文正文"
@@ -117,8 +118,9 @@ def test_search_from_another_project_and_read_context(monkeypatch, tmp_path, cap
 
 
 def test_bulk_export_pages_names_and_no_overwrite(monkeypatch, tmp_path, capsys):
-    with api(monkeypatch):
+    with api(monkeypatch) as calls:
         assert cli.main(["reader", "export-notes", "--creator", "讲者", "--output-dir", str(tmp_path)]) == 0
+        assert [args["creator_match"] for path, args in calls if path.endswith("/search")] == ["exact", "exact"]
         files = list(tmp_path.glob("*.md"))
         assert len(files) == 2
         assert all("时间😀原文正文" in path.read_text(encoding="utf-8") for path in files)
@@ -127,6 +129,19 @@ def test_bulk_export_pages_names_and_no_overwrite(monkeypatch, tmp_path, capsys)
         assert main(["export-notes", "a", "missing", "--output-dir", str(tmp_path)]) != 0
         assert all(path.read_text() == "preserve" for path in files)
         assert "missing" in str(capsys.readouterr())
+
+
+def test_export_rejects_unexpected_authors_from_an_older_server(monkeypatch, tmp_path, capsys):
+    with api(monkeypatch) as calls:
+        arguments = ["export-notes", "--creator", "讲", "--output-dir", str(tmp_path)]
+        assert main(arguments) == 1
+        assert "creator" in capsys.readouterr().err
+        assert not list(tmp_path.iterdir())
+        assert all(path.endswith("/search") for path, _ in calls)
+        assert main([*arguments, "--creator-match", "contains"]) == 0
+        assert len(list(tmp_path.glob("*.md"))) == 2
+        assert main(["search", "--scope", "meta", "--creator", "讲", "--creator-match", "contains"]) == 0
+        assert calls[-1][1]["creator_match"] == "contains"
 
 
 def test_reader_only_accepts_local_destinations_and_known_ids(monkeypatch, capsys):

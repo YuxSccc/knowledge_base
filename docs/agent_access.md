@@ -41,6 +41,7 @@ wsl.exe --exec $reader search "波动率 偏度" --scope note
 
 ```bash
 kb-reader search --scope meta --creator "讲者" --after 2026-01-01
+kb-reader search --scope meta --creator "讲" --creator-match contains
 kb-reader search "波动率 偏度" --scope note --limit 10
 kb-reader search "偏度" --scope source --source bilibili_video
 kb-reader read ITEM_ID --limit 4000
@@ -48,7 +49,8 @@ kb-reader source ITEM_ID --around 12000 --limit 2000
 kb-reader export-notes ITEM_ID1 ITEM_ID2 --output-dir ./notes
 ```
 
-- `GET /api/kb/search` 支持 `q`、`scope`、`creator`、`source`、`after`、`before`、`offset` 和 `limit`（1–200）。`meta` 支持空查询，`note` 搜笔记，`source` 搜提取后的正文或转写，`all` 搜后两者。日期按上海时间计算，包含起止日。
+- `GET /api/kb/search` 支持 `q`、`scope`、`creator`、`creator_match`、`source`、`after`、`before`、`offset` 和 `limit`（1–200）。`meta` 支持空查询，`note` 搜笔记，`source` 搜提取后的正文或转写，`all` 搜后两者。日期按上海时间计算，包含起止日。
+- 作者筛选与 Library 一致，默认匹配完整显示名，区分大小写，包含从笔记推断的作者。仅知道部分名称时，CLI 加 `--creator-match contains`，HTTP 加 `creator_match=contains`，按连续子串查找，忽略大小写。旧脚本若依赖部分名称匹配，需要显式加此选项。
 - 关键词按字面匹配，忽略大小写，空格分词后在同一篇、同一范围内取交集。每个范围每篇显示一处命中，优先展示多个词相邻的位置。结果按发布时间倒序。命令附上的 `url` 能在 Library 打开对应内容。重新提取或改写笔记后，原先的位置可能改变。
 - `GET /api/kb/read/{item_id}` 接受 `scope=note|source`、`start`、`limit`（1–64000）。位置从 0 开始，单位为 Unicode 字符。沿用相同范围的 `next_start` 可连续翻页。缺少笔记或原文时返回 404。
-- `export-notes` 只保存 Normalize 笔记。可用 `--creator` 代替一组 ID，按作者名称包含的文字匹配。先用相同条件查 `meta` 确认范围。已有文件或缺少笔记时，保留其他已导出的文件，返回失败清单和非零退出码。
+- `export-notes` 只保存 Normalize 笔记。可用 `--creator` 代替一组 ID，匹配方式与搜索一致。先用相同条件查 `meta` 确认范围。已有文件或缺少笔记时，保留其他已导出的文件，返回失败清单和非零退出码。

@@ -55,6 +55,7 @@ test("Search filters and pages through source hits, keeping results after readin
   assert.equal(searches.at(-1).scope, "source");
   assert.equal(searches.at(-1).q, "增长 (Delta)");
   assert.equal(searches.at(-1).creator, "Alex");
+  assert.equal(searches.at(-1).creator_match, "exact");
   assert.equal(searches.at(-1).source, "pdf_document");
   assert.deepEqual(await page.locator("mark").allTextContents(), ["增长", "(Delta)"]);
   await page.getByText("Alex · PDF · 2026-12-01 · 第 7 页", { exact: true }).waitFor();
@@ -66,14 +67,14 @@ test("Search filters and pages through source hits, keeping results after readin
   assert.equal(await secondHit.getAttribute("href"), "#search?item=sample&scope=source&start=" + matchStart);
   await secondHit.click();
 
-  await page.locator("mark").getByText("增长", { exact: true }).waitFor();
+  const reading = page.getByRole("region", { name: "原文正文" });
+  await reading.locator("mark").getByText("增长", { exact: true }).waitFor();
   await page.getByText(/定位之前。/).waitFor();
   await page.getByText(/定位之后。/).waitFor();
   assert.equal(reads[0].scope, "source");
   assert.ok(reads[0].start < matchStart);
 
   await page.getByRole("button", { name: "下一页", exact: true }).click();
-  const reading = page.getByRole("region", { name: "原文正文" });
   await reading.getByText(/后续原文内容。/).waitFor();
   assert.equal(await reading.locator("mark").count(), 0);
   assert.equal(reads[1].start, reads[0].start + reads[0].limit);

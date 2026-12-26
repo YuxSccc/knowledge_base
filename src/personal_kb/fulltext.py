@@ -358,6 +358,7 @@ def register_fulltext_routes(app: FastAPI, kb: KnowledgeBaseApp) -> None:
         q: str = Query("", max_length=512),
         scope: Scope = "note",
         creator: str = "",
+        creator_match: Literal["exact", "contains"] = "exact",
         source: str = "",
         after: str = "",
         before: str = "",
@@ -370,14 +371,19 @@ def register_fulltext_routes(app: FastAPI, kb: KnowledgeBaseApp) -> None:
         lower, upper = _day(after), _day(before)
         if lower and upper and lower > upper:
             raise HTTPException(422, "after must be on or before before")
-        authors = creator.casefold().split()
+        creator = creator.strip()
+        folded_creator = creator.casefold()
         items = catalog.load()
         selected = []
         for key, item in items.items():
             if source and item.fields["source_type"] != source:
                 continue
-            if authors and not all(word in item.fields["creator"].casefold() for word in authors):
-                continue
+            if creator:
+                name = item.fields["creator"]
+                if creator_match == "exact" and name != creator:
+                    continue
+                if creator_match == "contains" and folded_creator not in name.casefold():
+                    continue
             published = item.published.date() if item.published else None
             if lower and (not published or published < lower):
                 continue
